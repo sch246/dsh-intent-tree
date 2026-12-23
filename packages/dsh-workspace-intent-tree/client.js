@@ -866,7 +866,7 @@ window.__ModuleLoader__.load({
   place-items: center;
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.dsh-it-node:hover .dsh-it-medallion-wrap,
+.dsh-it-node:hover:not(:has(.dsh-it-collapse-btn:hover)) .dsh-it-medallion-wrap,
 .dsh-it-node.is-selected .dsh-it-medallion-wrap {
   transform: scale(1.1);
 }
@@ -1208,7 +1208,7 @@ window.__ModuleLoader__.load({
   gap: 3px;
   z-index: 4;
 }
-.dsh-it-node:hover .dsh-it-label-stack,
+.dsh-it-node:hover:not(:has(.dsh-it-collapse-btn:hover)) .dsh-it-label-stack,
 .dsh-it-node.is-selected .dsh-it-label-stack {
   z-index: 7;
 }
@@ -1301,11 +1301,11 @@ window.__ModuleLoader__.load({
   border-color: rgba(16, 185, 129, 0.72);
   background: rgba(16, 185, 129, 0.2);
 }
-.dsh-it-node:hover .dsh-it-label,
+.dsh-it-node:hover:not(:has(.dsh-it-collapse-btn:hover)) .dsh-it-label,
 .dsh-it-node.is-selected .dsh-it-label {
   opacity: 0;
 }
-.dsh-it-node:hover .dsh-it-label-expand,
+.dsh-it-node:hover:not(:has(.dsh-it-collapse-btn:hover)) .dsh-it-label-expand,
 .dsh-it-node.is-selected .dsh-it-label-expand {
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1325,7 +1325,7 @@ window.__ModuleLoader__.load({
 .dsh-it-world[data-layout-dir="lr"] .dsh-it-node.is-root .dsh-it-label {
   max-width: 114px;
 }
-.dsh-it-world[data-layout-dir="lr"] .dsh-it-node:hover .dsh-it-label-expand,
+.dsh-it-world[data-layout-dir="lr"] .dsh-it-node:hover:not(:has(.dsh-it-collapse-btn:hover)) .dsh-it-label-expand,
 .dsh-it-world[data-layout-dir="lr"] .dsh-it-node.is-selected .dsh-it-label-expand {
   max-width: 184px;
 }
@@ -7457,7 +7457,6 @@ window.__ModuleLoader__.load({
                           'aria-expanded': !isArchiveCollapsed,
                           'aria-label': `${n.title} · 归档根（${n.archiveTotalTrees} 棵根树 / ${n.archiveTotalNodes} 节点）`,
                           onPointerDown: (ev) => ev.stopPropagation(),
-                          onMouseEnter: () => { if (!isDragging) setHoveredId(n.id) },
                           onMouseLeave: () => setHoveredId(prev => (prev === n.id ? null : prev)),
                           onClick: (ev) => {
                             ev.stopPropagation()
@@ -7474,7 +7473,10 @@ window.__ModuleLoader__.load({
                             }
                           },
                         },
-                          h('div', { className: 'dsh-it-medallion-wrap' },
+                          h('div', {
+                            className: 'dsh-it-medallion-wrap',
+                            onMouseEnter: () => { if (!isDragging) setHoveredId(n.id) },
+                          },
                             h('div', { className: 'dsh-it-archive-ring' }),
                             h('span', { className: 'dsh-it-archive-badge' }, n.id === 'rule:completed' ? '归档' : '规则'),
                             h('div', { className: 'dsh-it-medallion' },
@@ -7482,7 +7484,10 @@ window.__ModuleLoader__.load({
                             ),
                           ),
                           h('div', { className: 'dsh-it-label-stack' },
-                            h('div', { className: 'dsh-it-label-slot' },
+                            h('div', {
+                              className: 'dsh-it-label-slot',
+                              onMouseEnter: () => { if (!isDragging) setHoveredId(n.id) },
+                            },
                               h('div', { className: 'dsh-it-label', title: n.title }, n.title),
                               h('div', { className: 'dsh-it-label-expand', 'aria-hidden': 'true' }, n.title),
                             ),
@@ -7495,6 +7500,10 @@ window.__ModuleLoader__.load({
                                 ? `展开「${n.title}」归档根（共 ${n.archiveTotalTrees} 棵根树 / ${n.archiveTotalNodes} 节点）`
                                 : `收起「${n.title}」归档根`,
                               onPointerDown: (ev) => ev.stopPropagation(),
+                              onMouseEnter: (ev) => {
+                                ev.stopPropagation()
+                                setHoveredId(prev => (prev === n.id ? null : prev))
+                              },
                               onClick: (ev) => {
                                 ev.stopPropagation()
                                 ev.preventDefault()
@@ -7530,7 +7539,6 @@ window.__ModuleLoader__.load({
                         role: 'button',
                         'aria-label': `${n.title} · ${(STATUS_META[vStatus] || STATUS_META.debt).label}`,
                         onPointerDown: (ev) => ev.stopPropagation(),
-                        onMouseEnter: () => { if (!isDragging) setHoveredId(n.id) },
                         onMouseLeave: () => setHoveredId(prev => (prev === n.id ? null : prev)),
                         onClick: (ev) => {
                           ev.stopPropagation()
@@ -7542,7 +7550,10 @@ window.__ModuleLoader__.load({
                           if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); setSelectedId(n.id) }
                         },
                       },
-                        h('div', { className: 'dsh-it-medallion-wrap' },
+                        h('div', {
+                          className: 'dsh-it-medallion-wrap',
+                          onMouseEnter: () => { if (!isDragging) setHoveredId(n.id) },
+                        },
                           isRoot && h('div', { className: 'dsh-it-root-ring' }),
                           pendingChildCount > 0 && h('span', { className: 'dsh-it-micro-pill child-decision' }, `子项待拍板 (${pendingChildCount})`),
                           vStatus === 'accepted' && h('span', { className: 'dsh-it-seal dsh-it-seal-check' }, h(Glyph, { name: 'checkMini', size: 10 })),
@@ -7575,7 +7586,10 @@ window.__ModuleLoader__.load({
                           ),
                         ),
                         h('div', { className: 'dsh-it-label-stack' },
-                          h('div', { className: 'dsh-it-label-slot' },
+                          h('div', {
+                            className: 'dsh-it-label-slot',
+                            onMouseEnter: () => { if (!isDragging) setHoveredId(n.id) },
+                          },
                             h('div', { className: 'dsh-it-label', title: n.title }, n.title),
                             h('div', { className: 'dsh-it-label-expand', 'aria-hidden': 'true' }, n.title),
                           ),
@@ -7590,6 +7604,10 @@ window.__ModuleLoader__.load({
                                   ? `展开子树（已完成 ${stat.accepted}/${stat.total}，仅画布视图折叠）`
                                   : `收起子树（已完成 ${stat.accepted}/${stat.total}，不改动账本）`),
                             onPointerDown: (ev) => ev.stopPropagation(),
+                            onMouseEnter: (ev) => {
+                              ev.stopPropagation()
+                              setHoveredId(prev => (prev === n.id ? null : prev))
+                            },
                             onClick: (ev) => {
                               ev.stopPropagation()
                               ev.preventDefault()
