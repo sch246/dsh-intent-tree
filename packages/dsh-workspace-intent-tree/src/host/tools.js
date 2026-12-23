@@ -4,7 +4,14 @@
  * Enforces `actorRole: 'agent'` so AI sessions can never spoof boss-only `decide` actions.
  */
 
-import { HORIZON_CHILDREN_MODES, INTENT_TREE_ACTIONS, RULE_ROOT_OPS, RULE_ROOT_SCOPES, SNAPSHOT_DETAILS } from '../schema.js'
+import {
+  GLOBAL_WORKSPACE_ID,
+  HORIZON_CHILDREN_MODES,
+  INTENT_TREE_ACTIONS,
+  RULE_ROOT_OPS,
+  SNAPSHOT_DETAILS,
+  isGlobalWorkspaceId,
+} from '../schema.js'
 
 function readSessionId(exec) {
   return exec?.agent?.session?.id ?? exec?.agent?.session?.header?.id ?? null
@@ -32,7 +39,7 @@ export function registerIntentTreeTool(ctx, { service }) {
   const tool = {
     name: 'intent_tree',
     description:
-      'Unified workspace Intent Tree ledger tool — a living cognitive map, NOT a stone tablet. Original userQuote facts are immutable, while physical structure (parentId) should be boldly refactored with wrap/merge/update. Built-in auto-archiving applies ONLY to "rule:completed" (已完成, matching roots whose entire subtree is accepted); unstarted debt and quiet trees stay visible on the main canvas (custom archive rule roots can be created explicitly via action="rule_root" op="upsert"). Snapshots returned to AI tools default to detail="horizon", which is 1-to-1 isomorphic with the boss’s canvas fold state (.intent-tree/view.json): visibleTree[] mirrors expanded/collapsed branches, archiveRoots[] renders collapsed archive roots as 1 line and expanded ones with their children, plus urgent[] details and 1-line referencedAccepted foundations (pass detail="tiered" or detail="full" when explicitly needed). Use action="read" with nodeId/id (plus optional depth=1..2) to inspect any collapsed subtree, or ruleRootId to inspect an archive root without changing canvas view state. Use action="triage" on mixed messages to split open[] (keep 90% open), active nodes[], and deferred debt[]. Other actions: snapshot, read, rule_root, inbox, open, canon (read-only), create, assign, split, update, finish (requires verifiable disk file or completed inspectionId), decide (boss/Web-UI only), inspect, complete_inspect, handoff, promote_open, archive.',
+      'Unified workspace & global federated Intent Tree ledger tool — a living cognitive map, NOT a stone tablet. Supports single-workspace trees (default scope="workspace") AND the Federated Global Forest (scope="global" or workspace="__global__"): call scope="global" with action="snapshot"|"overview"|"read" to get the compact human-agent isomorphic global horizon across all workspaces + the ✦ 全局 ledger (matching global-view.json), or call scope="global" with mutation actions (create/triage/update/open/finish/etc.) to write global cross-repo intents & opens (with ws:<workspace>::<nodeId> cross-workspace links). Original userQuote facts are immutable, while physical structure (parentId) should be boldly refactored with wrap/merge/update. Built-in auto-archiving applies ONLY to "rule:completed" (已完成, matching roots whose entire subtree is accepted); unstarted debt and quiet trees stay visible on the main canvas (custom archive rule roots can be created explicitly via action="rule_root" op="upsert"). Snapshots returned to AI tools default to detail="horizon", which is 1-to-1 isomorphic with the boss’s canvas fold state (.intent-tree/view.json): visibleTree[] mirrors expanded/collapsed branches, archiveRoots[] renders collapsed archive roots as 1 line and expanded ones with their children, plus urgent[] details and 1-line referencedAccepted foundations (pass detail="tiered" or detail="full" when explicitly needed). Use action="read" with nodeId/id (plus optional depth=1..2) to inspect any collapsed subtree, or ruleRootId to inspect an archive root without changing canvas view state. Use action="triage" on mixed messages to split open[] (keep 90% open), active nodes[], and deferred debt[]. Other actions: snapshot, overview, read, rule_root, inbox, open, canon (read-only), create, assign, split, update, finish (requires verifiable disk file or completed inspectionId), decide (boss/Web-UI only), inspect, complete_inspect, handoff, promote_open, archive.',
     parameters: {
       type: 'object',
       required: ['action'],
@@ -44,7 +51,11 @@ export function registerIntentTreeTool(ctx, { service }) {
         },
         workspace: {
           type: 'string',
-          description: 'Target workspace root path (defaults to current session working directory).',
+          description: 'Target workspace root path, or "__global__" for the global ledger (defaults to current session working directory).',
+        },
+        scope: {
+          type: 'string',
+          description: 'Target scope: "workspace" (default) or "global" (read federated global horizon on snapshot/overview/read, or mutate the "__global__" ledger). Also used for rule_root scope ("roots" | "nodes") and inspect scope text.',
         },
         detail: {
           type: 'string',
@@ -100,11 +111,6 @@ export function registerIntentTreeTool(ctx, { service }) {
         enabled: {
           type: 'boolean',
           description: 'Whether a rule root is enabled (action="rule_root" op="upsert").',
-        },
-        scope: {
-          type: 'string',
-          enum: [...RULE_ROOT_SCOPES],
-          description: 'Rule root matching scope: "roots" (matches whole semantic root trees and can fold from main horizon) or "nodes" (non-exclusive node reference collection).',
         },
         foldFromMain: {
           type: 'boolean',
@@ -234,7 +240,6 @@ export function registerIntentTreeTool(ctx, { service }) {
         },
         text: { type: 'string', description: 'Open idea text (for action="open").' },
         inspector: { type: 'string', description: 'Independent inspector label (for action="inspect").' },
-        scope: { type: 'string', description: 'Inspection scope (for action="inspect").' },
         needsDecision: { type: 'string', description: 'Legacy short question alias requiring boss ruling; prefer decisionQuestion + decisionOptions.' },
         decisionOnly: {
           type: 'boolean',
@@ -295,10 +300,14 @@ export function registerIntentTreeTool(ctx, { service }) {
     async execute(args = {}, exec) {
       const sessionId = readSessionId(exec) || 'agent'
       const cwd = await resolveWorkingDir(ctx, exec)
+      const isGlobalScope = typeof args.scope === 'string' && args.scope.trim().toLowerCase() === 'global'
+      const resolvedWorkspace = isGlobalScope || isGlobalWorkspaceId(args.workspace)
+        ? GLOBAL_WORKSPACE_ID
+        : (args.workspace || cwd)
       return service.execute({
         ...args,
         detail: args.detail !== undefined ? args.detail : 'horizon',
-        workspace: args.workspace || cwd,
+        workspace: resolvedWorkspace,
         cwd,
         actor: sessionId,
         sessionId,

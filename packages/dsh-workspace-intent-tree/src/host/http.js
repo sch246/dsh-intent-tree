@@ -357,10 +357,12 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
           })
         }
 
-        // 2. Lightweight fs.watch fallback for out-of-process writers appending directly to .intent-tree/
-        const intentTreeDir = path.join(canonicalWs, '.intent-tree')
+        // 2. Lightweight fs.watch fallback for out-of-process writers appending directly to .intent-tree/ (or global intent-tree/)
+        const intentTreeDir = typeof service.getIntentTreeDir === 'function'
+          ? service.getIntentTreeDir(canonicalWs)
+          : path.join(canonicalWs, '.intent-tree')
         try {
-          if (fs.existsSync(intentTreeDir)) {
+          if (intentTreeDir && fs.existsSync(intentTreeDir)) {
             fsWatcher = fs.watch(intentTreeDir, { persistent: false }, (_eventType, filename) => {
               if (closed) return
               if (filename && filename !== 'ledger.events.jsonl' && filename !== 'snapshot.json') return
@@ -369,7 +371,10 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
                 fsDebounceTimer = null
                 if (closed) return
                 try {
-                  const snap = loadWorkspaceSnapshot(canonicalWs)
+                  const snap = loadWorkspaceSnapshot(
+                    canonicalWs,
+                    typeof service.getDshHome === 'function' ? { dshHome: service.getDshHome() } : undefined,
+                  )
                   if ((snap.revision ?? 0) > lastRevision) {
                     lastRevision = snap.revision
                     sendEvent('revision', {
@@ -466,6 +471,31 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
 
   // POST /api/dsh-intent-tree.mutate — lightweight structure & relation mutation route (update/wrap/merge/anchor_open)
   mount('/api/dsh-intent-tree.mutate', ['POST'], handlePostMutation)
+
+  // GET /api/dsh-intent-tree.global?detail=full|horizon&refresh=1 — federated multi-workspace + __global__ forest
+  mount('/api/dsh-intent-tree.global', ['GET'], async (req, url) => {
+    const detail = url.searchParams.get('detail') || 'full'
+    const refreshRaw = (url.searchParams.get('refresh') || '').trim().toLowerCase()
+    const refresh = refreshRaw === '1' || refreshRaw === 'true'
+    const res = service.getGlobalFederation({ detail, refresh })
+    return jsonResponse(res, 200, maybeUiTokenHeader(req))
+  })
+
+  // POST /api/dsh-intent-tree.global-view — persist federated global fold state to <dshHome>/intent-tree/global-view.json (Web UI Boss auth)
+  mount('/api/dsh-intent-tree.global-view', ['POST'], async (req) => {
+    const body = await readJsonBody(req)
+    const bossAuth = verifyBossWebRequest(req, body, uiSessionToken)
+    if (!bossAuth.ok) {
+      throw new IntentTreeError(
+        'FORBIDDEN_VIEW_WRITE',
+        '保存全局联邦视图折叠状态（global-view）需要可信的 DSH Web UI 老板会话鉴权，已拒绝未鉴权或代理发起的请求',
+        { reason: bossAuth.reason },
+      )
+    }
+    const { actorRole: _ignoredBodyRole, ...safeBody } = body
+    const res = service.saveGlobalViewState(safeBody)
+    return jsonResponse(res)
+  })
 
   // POST /api/dsh-intent-tree.view — persist shared canvas fold state to .intent-tree/view.json (Web UI Boss auth)
   mount('/api/dsh-intent-tree.view', ['POST'], async (req) => {

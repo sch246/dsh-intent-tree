@@ -8,10 +8,12 @@
  */
 
 import { IntentTreeService } from './src/service.js'
+import { GLOBAL_WORKSPACE_ID } from './src/schema.js'
 import { registerIntentTreeTool } from './src/host/tools.js'
 import { registerIntentTreePrompt } from './src/host/prompt.js'
 import { registerIntentTreeHttpRoutes } from './src/host/http.js'
 
+export { GLOBAL_WORKSPACE_ID }
 export const name = 'dsh-workspace-intent-tree'
 export const inject = []
 
@@ -19,6 +21,8 @@ export async function apply(ctx, config = {}) {
   const service = new IntentTreeService({
     ctx,
     defaultWorkspace: config.defaultWorkspace || process.cwd(),
+    dshHome: config.dshHome,
+    extraWorkspaces: config.extraWorkspaces,
   })
 
   if (typeof ctx.effect === 'function') {

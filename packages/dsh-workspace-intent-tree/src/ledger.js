@@ -22,17 +22,23 @@ import {
   BUILTIN_RULE_ROOTS,
   BUILTIN_RULE_ROOT_MAP,
   DECIDE_ACTION_SET,
+  GLOBAL_WORKSPACE_ID,
   INSPECTION_STATUS_SET,
   NODE_STATUS_SET,
   SCHEMA_VERSION,
   IntentTreeError,
   cloneRuleRootDef,
+  isCrossWorkspaceRef,
+  isGlobalWorkspaceId,
   normalizeDecisionOptions,
   normalizeHorizonChildrenMode,
   normalizeNodeStatus,
   normalizeSnapshotDetail,
   normalizeText,
+  parseCrossWorkspaceRef,
 } from './schema.js'
+
+export { GLOBAL_WORKSPACE_ID, isGlobalWorkspaceId, isCrossWorkspaceRef, parseCrossWorkspaceRef }
 
 const LOCK_TIMEOUT_MS = 4000
 const STALE_LOCK_MS = 15000
@@ -49,11 +55,51 @@ function makeShortId(prefix) {
 }
 
 /**
- * Resolve canonical workspace identity using fs.realpathSync.
+ * Resolve DSH home directory for storing the global ledger & global-view.json.
+ * Precedence: explicit opts.dshHome -> process.env.DSH_HOME -> ctx.dshHome -> ~/.dsh
  */
-export function resolveWorkspaceIdentity(workspacePath) {
+export function resolveDshHome(opts = {}) {
+  if (opts && typeof opts.dshHome === 'string' && opts.dshHome.trim()) {
+    return path.resolve(opts.dshHome.trim())
+  }
+  if (typeof process.env.DSH_HOME === 'string' && process.env.DSH_HOME.trim()) {
+    return path.resolve(process.env.DSH_HOME.trim())
+  }
+  const ctx = opts?.ctx
+  if (ctx) {
+    let fromCtx = null
+    if (typeof ctx.get === 'function') {
+      try { fromCtx = ctx.get('dshHome') } catch {}
+    }
+    if (!fromCtx && typeof ctx.dshHome === 'string') fromCtx = ctx.dshHome
+    if (typeof fromCtx === 'string' && fromCtx.trim()) {
+      return path.resolve(fromCtx.trim())
+    }
+  }
+  return path.join(os.homedir(), '.dsh')
+}
+
+export function getGlobalIntentTreeDir(opts = {}) {
+  return path.join(resolveDshHome(opts), 'intent-tree')
+}
+
+/**
+ * Resolve canonical workspace identity using fs.realpathSync (or global sentinel).
+ */
+export function resolveWorkspaceIdentity(workspacePath, opts = {}) {
   if (!workspacePath || typeof workspacePath !== 'string' || !workspacePath.trim()) {
     throw new IntentTreeError('INVALID_INPUT', 'workspace path is required')
+  }
+  if (isGlobalWorkspaceId(workspacePath)) {
+    const intentTreeDir = getGlobalIntentTreeDir(opts)
+    return {
+      workspacePath: GLOBAL_WORKSPACE_ID,
+      workspaceId: GLOBAL_WORKSPACE_ID,
+      workspaceName: '全局',
+      isGlobal: true,
+      baseDir: intentTreeDir,
+      intentTreeDir,
+    }
   }
   const resolvedInput = path.resolve(workspacePath.trim())
   if (!fs.existsSync(resolvedInput)) {
@@ -70,6 +116,9 @@ export function resolveWorkspaceIdentity(workspacePath) {
     workspacePath: realPath,
     workspaceId: `${slug}-${hash}`,
     workspaceName: path.basename(realPath) || realPath,
+    isGlobal: false,
+    baseDir: realPath,
+    intentTreeDir: path.join(realPath, '.intent-tree'),
   }
 }
 
@@ -77,6 +126,7 @@ export function resolveWorkspaceIdentity(workspacePath) {
  * Detect existing catnest root inside a workspace without mutating it.
  */
 export function detectCatnestRoot(workspacePath) {
+  if (isGlobalWorkspaceId(workspacePath)) return null
   const dotCatnestBoot = path.join(workspacePath, '.catnest', 'boot.md')
   if (fs.existsSync(dotCatnestBoot)) {
     return path.join(workspacePath, '.catnest')
@@ -89,18 +139,20 @@ export function detectCatnestRoot(workspacePath) {
 }
 
 /**
- * Ensure <workspace>/.intent-tree/ exists idempotently. Never copies business source files.
+ * Ensure <workspace>/.intent-tree/ (or <dshHome>/intent-tree/ for __global__) exists idempotently.
+ * Never copies business source files.
  */
-export function ensureWorkspaceLedger(workspacePath) {
-  const identity = resolveWorkspaceIdentity(workspacePath)
-  const intentTreeDir = path.join(identity.workspacePath, '.intent-tree')
+export function ensureWorkspaceLedger(workspacePath, opts = {}) {
+  const identity = resolveWorkspaceIdentity(workspacePath, opts)
+  const intentTreeDir = identity.intentTreeDir
+  const baseDir = identity.baseDir
   const eventsFile = path.join(intentTreeDir, 'ledger.events.jsonl')
   const snapshotFile = path.join(intentTreeDir, 'snapshot.json')
   const viewFile = path.join(intentTreeDir, 'view.json')
   const reportsDir = path.join(intentTreeDir, 'reports')
   const lockFile = path.join(intentTreeDir, '.ledger.lock')
 
-  const catnestRoot = detectCatnestRoot(identity.workspacePath)
+  const catnestRoot = identity.isGlobal ? null : detectCatnestRoot(identity.workspacePath)
   const catnestOpenDir = catnestRoot ? path.join(catnestRoot, 'open') : null
   const usesCatnestOpen = Boolean(catnestRoot && fs.existsSync(catnestOpenDir))
   const openDir = usesCatnestOpen ? catnestOpenDir : path.join(intentTreeDir, 'open')
@@ -123,6 +175,7 @@ export function ensureWorkspaceLedger(workspacePath) {
 
   return {
     ...identity,
+    baseDir,
     intentTreeDir,
     eventsFile,
     snapshotFile,
@@ -161,12 +214,13 @@ export function normalizeViewState(raw = null) {
 }
 
 /**
- * Load lightweight canvas fold view state from <workspace>/.intent-tree/view.json.
+ * Load lightweight canvas fold view state from <workspace>/.intent-tree/view.json
+ * (or <dshHome>/intent-tree/view.json for __global__).
  * Kept strictly separate from ledger.events.jsonl so folding/unfolding never bumps revision.
  */
-export function loadWorkspaceViewState(workspacePath) {
-  const identity = resolveWorkspaceIdentity(workspacePath)
-  const viewFile = path.join(identity.workspacePath, '.intent-tree', 'view.json')
+export function loadWorkspaceViewState(workspacePath, opts = {}) {
+  const identity = resolveWorkspaceIdentity(workspacePath, opts)
+  const viewFile = path.join(identity.intentTreeDir, 'view.json')
   if (!fs.existsSync(viewFile)) {
     return normalizeViewState(null)
   }
@@ -182,9 +236,9 @@ export function loadWorkspaceViewState(workspacePath) {
  * Persist lightweight canvas fold view state to <workspace>/.intent-tree/view.json.
  * Never appends ledger events and never modifies ledger revision.
  */
-export function saveWorkspaceViewState(workspacePath, patch = {}) {
-  const meta = ensureWorkspaceLedger(workspacePath)
-  const existing = loadWorkspaceViewState(meta.workspacePath)
+export function saveWorkspaceViewState(workspacePath, patch = {}, opts = {}) {
+  const meta = ensureWorkspaceLedger(workspacePath, opts)
+  const existing = loadWorkspaceViewState(meta.workspacePath, opts)
   const next = normalizeViewState({
     version: 1,
     expandedRuleRootIds: patch.expandedRuleRootIds !== undefined ? patch.expandedRuleRootIds : existing.expandedRuleRootIds,
@@ -193,6 +247,85 @@ export function saveWorkspaceViewState(workspacePath, patch = {}) {
     updatedAt: nowIso(),
   })
   atomicWriteJson(meta.viewFile, next)
+  return next
+}
+
+function normalizeNodeIdMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out = {}
+  for (const [k, v] of Object.entries(raw)) {
+    const cleanKey = String(k ?? '').trim()
+    if (!cleanKey) continue
+    const list = normalizeIdArray(v)
+    if (list.length > 0) out[cleanKey] = list
+  }
+  return out
+}
+
+export function normalizeGlobalViewState(raw = null) {
+  const updatedAt = typeof raw?.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
+    ? raw.updatedAt
+    : 0
+  return {
+    expandedWorkspaces: normalizeIdArray(raw?.expandedWorkspaces),
+    collapsedWorkspaces: normalizeIdArray(raw?.collapsedWorkspaces),
+    expandedArchiveWorkspaces: Boolean(raw?.expandedArchiveWorkspaces),
+    collapsedNodes: normalizeNodeIdMap(raw?.collapsedNodes),
+    expandedNodes: normalizeNodeIdMap(raw?.expandedNodes),
+    updatedAt,
+  }
+}
+
+export function loadGlobalViewState(opts = {}) {
+  const globalDir = getGlobalIntentTreeDir(opts)
+  const viewFile = path.join(globalDir, 'global-view.json')
+  if (!fs.existsSync(viewFile)) {
+    return normalizeGlobalViewState(null)
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(viewFile, 'utf8'))
+    return normalizeGlobalViewState(parsed)
+  } catch {
+    return normalizeGlobalViewState(null)
+  }
+}
+
+export function saveGlobalViewState(patch = {}, opts = {}) {
+  const globalDir = getGlobalIntentTreeDir(opts)
+  if (!fs.existsSync(globalDir)) {
+    fs.mkdirSync(globalDir, { recursive: true })
+  }
+  const existing = loadGlobalViewState(opts)
+
+  let nextExpanded = patch.expandedWorkspaces !== undefined
+    ? normalizeIdArray(patch.expandedWorkspaces)
+    : existing.expandedWorkspaces
+  let nextCollapsed = patch.collapsedWorkspaces !== undefined
+    ? normalizeIdArray(patch.collapsedWorkspaces)
+    : existing.collapsedWorkspaces
+
+  // Keep partial workspace toggle patches mutually consistent
+  if (patch.expandedWorkspaces !== undefined && patch.collapsedWorkspaces === undefined) {
+    const expSet = new Set(nextExpanded)
+    nextCollapsed = nextCollapsed.filter(w => !expSet.has(w))
+  } else if (patch.collapsedWorkspaces !== undefined && patch.expandedWorkspaces === undefined) {
+    const colSet = new Set(nextCollapsed)
+    nextExpanded = nextExpanded.filter(w => !colSet.has(w))
+  }
+
+  const next = normalizeGlobalViewState({
+    expandedWorkspaces: nextExpanded,
+    collapsedWorkspaces: nextCollapsed,
+    expandedArchiveWorkspaces: patch.expandedArchiveWorkspaces !== undefined
+      ? Boolean(patch.expandedArchiveWorkspaces)
+      : existing.expandedArchiveWorkspaces,
+    collapsedNodes: patch.collapsedNodes !== undefined ? patch.collapsedNodes : existing.collapsedNodes,
+    expandedNodes: patch.expandedNodes !== undefined ? patch.expandedNodes : existing.expandedNodes,
+    updatedAt: Date.now(),
+  })
+
+  const viewFile = path.join(globalDir, 'global-view.json')
+  atomicWriteJson(viewFile, next)
   return next
 }
 
@@ -266,19 +399,34 @@ function atomicWriteJson(filePath, data) {
 }
 
 /**
- * Validate dependsOn edges: same-workspace existing nodes, no self-edge, no duplicates, no cycles.
+ * Validate dependsOn edges: same-workspace existing nodes (or ws:<workspace>::<nodeId> cross-workspace refs),
+ * no self-edge, no duplicates, no local cycles.
  */
-export function validateDependsOn(nodesById, nodeId, dependsOn) {
+export function validateDependsOn(nodesById, nodeId, dependsOn, opts = {}) {
   if (!Array.isArray(dependsOn)) {
     throw new IntentTreeError('INVALID_INPUT', 'dependsOn must be an array of node IDs')
   }
+  const currentWs = opts?.workspacePath || null
   const seen = new Set()
   const cleaned = []
+  const localDeps = []
   for (const rawDep of dependsOn) {
     const depId = String(rawDep ?? '').trim()
     if (!depId) continue
     if (depId === nodeId) {
       throw new IntentTreeError('DEPENDENCY_SELF', `Node "${nodeId}" cannot depend on itself`)
+    }
+    const cross = parseCrossWorkspaceRef(depId)
+    if (cross) {
+      if (currentWs && cross.workspace === currentWs && cross.nodeId === nodeId) {
+        throw new IntentTreeError('DEPENDENCY_SELF', `Node "${nodeId}" cannot depend on itself`)
+      }
+      if (seen.has(cross.raw)) {
+        throw new IntentTreeError('DEPENDENCY_DUPLICATE', `Duplicate dependency "${cross.raw}" on node "${nodeId}"`)
+      }
+      seen.add(cross.raw)
+      cleaned.push(cross.raw)
+      continue
     }
     if (seen.has(depId)) {
       throw new IntentTreeError('DEPENDENCY_DUPLICATE', `Duplicate dependency "${depId}" on node "${nodeId}"`)
@@ -288,6 +436,7 @@ export function validateDependsOn(nodesById, nodeId, dependsOn) {
     }
     seen.add(depId)
     cleaned.push(depId)
+    localDeps.push(depId)
   }
 
   // Cycle detection: if adding edges (dep -> nodeId) makes nodeId reachable from itself, reject.
@@ -302,6 +451,7 @@ export function validateDependsOn(nodesById, nodeId, dependsOn) {
     const curNode = nodesById.get(curId)
     if (curNode) {
       for (const nextDep of curNode.dependsOn ?? []) {
+        if (isCrossWorkspaceRef(nextDep)) continue
         if (reachesNode(nextDep)) return true
       }
     }
@@ -310,7 +460,7 @@ export function validateDependsOn(nodesById, nodeId, dependsOn) {
     return false
   }
 
-  for (const depId of cleaned) {
+  for (const depId of localDeps) {
     if (reachesNode(depId)) {
       throw new IntentTreeError(
         'DEPENDENCY_CYCLE',
@@ -324,18 +474,28 @@ export function validateDependsOn(nodesById, nodeId, dependsOn) {
 }
 
 /**
- * Validate relatesTo soft-relation edges: same-workspace existing nodes, deduped, never self, never blocks.
+ * Validate relatesTo soft-relation edges: same-workspace existing nodes (or ws:<workspace>::<nodeId>
+ * cross-workspace refs), deduped, never self, never blocks.
  */
-export function validateRelatesTo(nodesById, nodeId, relatesTo) {
+export function validateRelatesTo(nodesById, nodeId, relatesTo, opts = {}) {
   if (relatesTo === undefined || relatesTo === null) return []
   if (!Array.isArray(relatesTo)) {
     throw new IntentTreeError('INVALID_INPUT', 'relatesTo must be an array of node IDs')
   }
+  const currentWs = opts?.workspacePath || null
   const seen = new Set()
   const cleaned = []
   for (const rawRel of relatesTo) {
     const relId = String(rawRel ?? '').trim()
     if (!relId || relId === nodeId) continue
+    const cross = parseCrossWorkspaceRef(relId)
+    if (cross) {
+      if (currentWs && cross.workspace === currentWs && cross.nodeId === nodeId) continue
+      if (seen.has(cross.raw)) continue
+      seen.add(cross.raw)
+      cleaned.push(cross.raw)
+      continue
+    }
     if (seen.has(relId)) continue
     if (!nodesById.has(relId)) {
       throw new IntentTreeError('DEPENDENCY_MISSING', `Related node "${relId}" does not exist in this workspace`)
@@ -885,6 +1045,7 @@ function scanFilesystemOpenAndInbox(meta, existingOpenById) {
       .filter(Boolean),
   )
 
+  const baseDir = meta.baseDir || meta.workspacePath
   if (fs.existsSync(meta.openDir)) {
     try {
       const files = fs.readdirSync(meta.openDir)
@@ -893,7 +1054,7 @@ function scanFilesystemOpenAndInbox(meta, existingOpenById) {
         .slice(0, 40)
       for (const file of files) {
         const absPath = path.join(meta.openDir, file)
-        const relPath = path.relative(meta.workspacePath, absPath)
+        const relPath = path.relative(baseDir, absPath)
         if (existingPaths.has(relPath)) continue
         const raw = fs.readFileSync(absPath, 'utf8')
         const lines = raw.split('\n').map(l => l.trim()).filter(Boolean)
@@ -946,15 +1107,16 @@ function scanFilesystemOpenAndInbox(meta, existingOpenById) {
 /**
  * Read-only bounded listing of workspace canon/ (catnest compatible).
  */
-export function readWorkspaceCanon(workspacePath) {
-  const meta = ensureWorkspaceLedger(workspacePath)
-  const canonRoot = meta.catnestRoot ? path.join(meta.catnestRoot, 'canon') : path.join(meta.workspacePath, 'canon')
+export function readWorkspaceCanon(workspacePath, opts = {}) {
+  const meta = ensureWorkspaceLedger(workspacePath, opts)
+  const baseDir = meta.baseDir || meta.workspacePath
+  const canonRoot = meta.catnestRoot ? path.join(meta.catnestRoot, 'canon') : path.join(baseDir, 'canon')
   if (!fs.existsSync(canonRoot)) {
     return {
       workspaceId: meta.workspaceId,
       workspacePath: meta.workspacePath,
       catnestRoot: meta.catnestRoot,
-      canonPath: path.relative(meta.workspacePath, canonRoot),
+      canonPath: path.relative(baseDir, canonRoot),
       exists: false,
       items: [],
     }
@@ -971,7 +1133,7 @@ export function readWorkspaceCanon(workspacePath) {
       if (ent.isDirectory()) {
         walk(full)
       } else if (ent.isFile() && /\.(md|txt|json|yml|yaml)$/i.test(ent.name)) {
-        const rel = path.relative(meta.workspacePath, full)
+        const rel = path.relative(baseDir, full)
         let preview = ''
         try {
           preview = fs.readFileSync(full, 'utf8').slice(0, MAX_CANON_PREVIEW)
@@ -990,7 +1152,7 @@ export function readWorkspaceCanon(workspacePath) {
     workspaceId: meta.workspaceId,
     workspacePath: meta.workspacePath,
     catnestRoot: meta.catnestRoot,
-    canonPath: path.relative(meta.workspacePath, canonRoot),
+    canonPath: path.relative(baseDir, canonRoot),
     exists: true,
     readOnly: true,
     items,
@@ -1300,7 +1462,7 @@ export function buildSnapshot(state) {
     refCount: refCountById.get(n.id) ?? 0,
     heat: heatResult.heatById.get(n.id) ?? 'cold',
     relatesTo: Array.isArray(n.relatesTo)
-      ? n.relatesTo.filter(rid => rid !== n.id && nodesById.has(rid) && !nodesById.get(rid).archivedReason)
+      ? n.relatesTo.filter(rid => rid !== n.id && (isCrossWorkspaceRef(rid) || (nodesById.has(rid) && !nodesById.get(rid).archivedReason)))
       : [],
     originSession: n.originSession ?? null,
     mergedQuotes: Array.isArray(n.mergedQuotes) ? [...n.mergedQuotes] : [],
@@ -1370,19 +1532,20 @@ export function buildSnapshot(state) {
     }
   }
 
+  const baseDir = meta.baseDir || meta.workspacePath
   return {
     schemaVersion: SCHEMA_VERSION,
     detail: 'full',
     workspaceId: meta.workspaceId,
     workspaceName: meta.workspaceName,
     workspacePath: meta.workspacePath,
-    storagePath: path.relative(meta.workspacePath, meta.intentTreeDir),
+    storagePath: meta.isGlobal ? meta.intentTreeDir : path.relative(meta.workspacePath, meta.intentTreeDir),
     eventsFile: 'ledger.events.jsonl',
     catnestCompat: {
       detected: Boolean(meta.catnestRoot),
-      catnestRoot: meta.catnestRoot ? path.relative(meta.workspacePath, meta.catnestRoot) || '.' : null,
+      catnestRoot: meta.catnestRoot ? path.relative(baseDir, meta.catnestRoot) || '.' : null,
       usesCatnestOpen: meta.usesCatnestOpen,
-      openDir: path.relative(meta.workspacePath, meta.openDir),
+      openDir: path.relative(baseDir, meta.openDir),
     },
     initialized: meta.initialized,
     revision,
@@ -2279,8 +2442,8 @@ export function buildRuleRootReadEntry(snapshot, ruleRootId) {
   }
 }
 
-export function loadWorkspaceSnapshot(workspacePath) {
-  const meta = ensureWorkspaceLedger(workspacePath)
+export function loadWorkspaceSnapshot(workspacePath, opts = {}) {
+  const meta = ensureWorkspaceLedger(workspacePath, opts)
   const events = readEvents(meta.eventsFile)
   const state = replayEvents(meta, events)
   const snapshot = buildSnapshot(state)
@@ -2308,7 +2471,7 @@ export function loadWorkspaceSnapshot(workspacePath) {
  * Execute an atomic, locked, optimistic-concurrency guarded mutation on the workspace ledger.
  */
 export async function mutateWorkspaceLedger(workspacePath, options, mutator) {
-  const meta = ensureWorkspaceLedger(workspacePath)
+  const meta = ensureWorkspaceLedger(workspacePath, { dshHome: options?.dshHome, ctx: options?.ctx })
   return withFileLock(meta.lockFile, async () => {
     const events = readEvents(meta.eventsFile)
     const state = replayEvents(meta, events)
@@ -2401,8 +2564,9 @@ export function validateCreatePayload(state, args) {
   const userQuote = normalizeText(args.userQuote ?? args.quote ?? '', { maxLen: 300, field: 'userQuote' })
   const parentId = validateParent(state.nodesById, id, args.parentId)
   const belongsTo = args.belongsTo !== undefined ? validateParent(state.nodesById, id, args.belongsTo) : parentId
-  const dependsOn = args.dependsOn ? validateDependsOn(state.nodesById, id, args.dependsOn) : []
-  const relatesTo = args.relatesTo ? validateRelatesTo(state.nodesById, id, args.relatesTo) : []
+  const depOpts = { workspacePath: state.meta?.workspacePath || null }
+  const dependsOn = args.dependsOn ? validateDependsOn(state.nodesById, id, args.dependsOn, depOpts) : []
+  const relatesTo = args.relatesTo ? validateRelatesTo(state.nodesById, id, args.relatesTo, depOpts) : []
   const originSession = args.originSession !== undefined && args.originSession !== null && String(args.originSession).trim()
     ? normalizeText(args.originSession, { maxLen: 120 })
     : null
@@ -2467,7 +2631,8 @@ function stripLineAnchor(raw) {
 }
 
 function getAllowedEvidenceRoots(meta) {
-  const roots = [meta.workspacePath]
+  const baseDir = meta.baseDir || meta.workspacePath
+  const roots = [baseDir]
   try {
     roots.push(fs.realpathSync(os.tmpdir()))
   } catch {
@@ -2483,6 +2648,7 @@ function getAllowedEvidenceRoots(meta) {
 export function resolveVerifiedFileEvidence(meta, rawCandidate) {
   const candidate = stripLineAnchor(rawCandidate)
   if (!candidate || candidate.includes('\n')) return null
+  const baseDir = meta.baseDir || meta.workspacePath
 
   let absPath
   if (path.isAbsolute(candidate)) {
@@ -2495,12 +2661,12 @@ export function resolveVerifiedFileEvidence(meta, rawCandidate) {
     if (!inAllowed) return null
     absPath = realPath
   } else {
-    const resolved = path.resolve(meta.workspacePath, candidate)
-    if (!isPathInside(meta.workspacePath, resolved)) return null
+    const resolved = path.resolve(baseDir, candidate)
+    if (!isPathInside(baseDir, resolved)) return null
     if (!fs.existsSync(resolved)) return null
     let realPath
     try { realPath = fs.realpathSync(resolved) } catch { return null }
-    if (!isPathInside(meta.workspacePath, realPath)) return null
+    if (!isPathInside(baseDir, realPath)) return null
     absPath = realPath
   }
 
@@ -2517,8 +2683,8 @@ export function resolveVerifiedFileEvidence(meta, rawCandidate) {
     }
   }
 
-  return isPathInside(meta.workspacePath, absPath)
-    ? path.relative(meta.workspacePath, absPath)
+  return isPathInside(baseDir, absPath)
+    ? path.relative(baseDir, absPath)
     : absPath
 }
 
@@ -2531,12 +2697,13 @@ export function verifyInspectionReportFile(meta, rawReportPath) {
       { reportPath: rawReportPath ?? null },
     )
   }
+  const baseDir = meta.baseDir || meta.workspacePath
 
   const resolved = path.isAbsolute(candidate)
     ? path.resolve(candidate)
-    : path.resolve(meta.workspacePath, candidate)
+    : path.resolve(baseDir, candidate)
 
-  if (!isPathInside(meta.workspacePath, resolved)) {
+  if (!isPathInside(baseDir, resolved)) {
     throw new IntentTreeError(
       'INSPECTION_REPORT_MISSING',
       `督察报告路径必须位于当前工作区内：${candidate}`,
@@ -2552,7 +2719,7 @@ export function verifyInspectionReportFile(meta, rawReportPath) {
   }
 
   const realPath = fs.realpathSync(resolved)
-  if (!isPathInside(meta.workspacePath, realPath)) {
+  if (!isPathInside(baseDir, realPath)) {
     throw new IntentTreeError(
       'INSPECTION_REPORT_MISSING',
       `督察报告符号链接越界工作区：${candidate}`,
@@ -2578,7 +2745,7 @@ export function verifyInspectionReportFile(meta, rawReportPath) {
 
   return {
     absPath: realPath,
-    relPath: path.relative(meta.workspacePath, realPath),
+    relPath: path.relative(baseDir, realPath),
     size: stat.size,
   }
 }
@@ -2796,13 +2963,13 @@ export function writeOpenIdeaFile(meta, { id, title, text, userQuote, source }) 
     lines.push('', `> ${userQuote}`)
   }
   fs.writeFileSync(absPath, `${lines.join('\n')}\n`, 'utf8')
-  return path.relative(meta.workspacePath, absPath)
+  return path.relative(meta.baseDir || meta.workspacePath, absPath)
 }
 
 export function resolveInspectionReportPath(meta, { inspectionId, nodeId }) {
   const fileName = `${String(inspectionId).toLowerCase()}-${String(nodeId).toLowerCase()}.md`
   const absPath = path.join(meta.reportsDir, fileName)
-  return path.relative(meta.workspacePath, absPath)
+  return path.relative(meta.baseDir || meta.workspacePath, absPath)
 }
 
 export function validateArchiveReason(reason) {

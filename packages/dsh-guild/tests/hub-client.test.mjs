@@ -820,8 +820,7 @@ test('4. Plugin apply(ctx) wires sidebar panel, main slot, and session menu lega
       })
       const panelIcon = registered.find((r) => r.meta.name === 'sidebar.panellist')
       const mainSlot = registered.find((r) => r.meta.name === 'main')
-      assert.ok(panelIcon && panelIcon.meta.id === 'dsh-guild')
-      assert.equal(panelIcon.meta.label(), '集散枢纽')
+      assert.equal(panelIcon, undefined, '集散枢纽不再在左侧注册重复导航入口，统一收拢进全局意图树')
       assert.ok(mainSlot && mainSlot.meta.key === 'dsh-guild')
       dispose()
     } finally {
@@ -852,8 +851,7 @@ test('4. Plugin apply(ctx) wires sidebar panel, main slot, and session menu lega
 
     const panelIcon = registered.find((r) => r.meta.name === 'sidebar.panellist')
     const mainSlot = registered.find((r) => r.meta.name === 'main')
-    assert.ok(panelIcon && panelIcon.meta.id === 'dsh-guild')
-    assert.equal(panelIcon.meta.label(), '集散枢纽')
+    assert.equal(panelIcon, undefined, '集散枢纽不再在左侧注册重复导航入口，统一收拢进全局意图树')
     assert.ok(mainSlot && mainSlot.meta.key === 'dsh-guild')
     assert.ok(env.dom.window.document.head.querySelector('style[data-dsh-guild-styles="1"]'))
 

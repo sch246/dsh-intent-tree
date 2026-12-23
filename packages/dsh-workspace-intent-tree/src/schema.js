@@ -11,6 +11,33 @@
 
 export const SCHEMA_VERSION = 1
 
+export const GLOBAL_WORKSPACE_ID = '__global__'
+
+export function isGlobalWorkspaceId(value) {
+  return typeof value === 'string' && value.trim() === GLOBAL_WORKSPACE_ID
+}
+
+export function parseCrossWorkspaceRef(raw) {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('ws:')) return null
+  const rest = trimmed.slice(3)
+  const sepIdx = rest.lastIndexOf('::')
+  if (sepIdx <= 0) return null
+  const workspace = rest.slice(0, sepIdx).trim()
+  const nodeId = rest.slice(sepIdx + 2).trim()
+  if (!workspace || !nodeId) return null
+  return {
+    workspace,
+    nodeId,
+    raw: `ws:${workspace}::${nodeId}`,
+  }
+}
+
+export function isCrossWorkspaceRef(raw) {
+  return parseCrossWorkspaceRef(raw) !== null
+}
+
 export const NODE_STATUSES = Object.freeze([
   'debt',
   'running',
@@ -82,6 +109,7 @@ export const BUILTIN_RULE_ROOT_MAP = new Map(BUILTIN_RULE_ROOTS.map(r => [r.id, 
 
 export const INTENT_TREE_ACTIONS = Object.freeze([
   'snapshot',
+  'overview',
   'read',
   'inbox',
   'open',

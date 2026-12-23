@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
+  GLOBAL_WORKSPACE_ID,
   assertExpectedEpoch,
   assertNodeExists,
   buildNodeReadEntry,
@@ -14,14 +15,21 @@ import {
   buildSnapshot,
   ensureWorkspaceLedger,
   generateDemoSeedEvents,
+  getGlobalIntentTreeDir,
+  isCrossWorkspaceRef,
+  isGlobalWorkspaceId,
+  loadGlobalViewState,
   loadWorkspaceSnapshot,
   loadWorkspaceViewState,
   mutateWorkspaceLedger,
   normalizeViewState,
+  parseCrossWorkspaceRef,
   projectSnapshot,
   readWorkspaceCanon,
+  resolveDshHome,
   resolveEffectiveRuleRoots,
   resolveInspectionReportPath,
+  saveGlobalViewState,
   saveWorkspaceViewState,
   validateArchiveReason,
   validateCreatePayload,
@@ -186,15 +194,40 @@ function buildDecisionNotificationText({
 }
 
 export class IntentTreeService {
-  constructor({ ctx = null, defaultWorkspace = null, inspectorDispatcher = null, sessionNotifier = null } = {}) {
+  constructor({
+    ctx = null,
+    defaultWorkspace = null,
+    dshHome = null,
+    extraWorkspaces = [],
+    inspectorDispatcher = null,
+    sessionNotifier = null,
+  } = {}) {
     this.ctx = ctx
     this.defaultWorkspace = defaultWorkspace || process.cwd()
+    this.dshHome = dshHome || null
+    this.extraWorkspaces = Array.isArray(extraWorkspaces) ? [...extraWorkspaces] : []
     this.inspectorDispatcher = typeof inspectorDispatcher === 'function' ? inspectorDispatcher : null
     this.sessionNotifier = typeof sessionNotifier === 'function' ? sessionNotifier : null
     this._listeners = new Map()
     this._allListeners = new Set()
     this.liveSessionTracker = new LiveSessionTracker(ctx)
     this.liveSessionTracker.start()
+  }
+
+  getDshHome() {
+    return resolveDshHome({ dshHome: this.dshHome, ctx: this.ctx })
+  }
+
+  _ledgerOpts() {
+    return { dshHome: this.dshHome, ctx: this.ctx }
+  }
+
+  getIntentTreeDir(workspacePath) {
+    if (isGlobalWorkspaceId(workspacePath)) {
+      return getGlobalIntentTreeDir(this._ledgerOpts())
+    }
+    const canonical = this._canonicalizePath(workspacePath)
+    return canonical ? path.join(canonical, '.intent-tree') : ''
   }
 
   dispose() {
@@ -245,7 +278,7 @@ export class IntentTreeService {
       }
     }
 
-    const intentDir = path.join(canonicalWs, '.intent-tree')
+    const intentDir = this.getIntentTreeDir(canonicalWs)
     const hasLedger =
       fs.existsSync(path.join(intentDir, 'ledger.events.jsonl')) ||
       fs.existsSync(path.join(intentDir, 'snapshot.json'))
@@ -261,7 +294,7 @@ export class IntentTreeService {
     }
 
     try {
-      const snapshot = loadWorkspaceSnapshot(canonicalWs)
+      const snapshot = loadWorkspaceSnapshot(canonicalWs, this._ledgerOpts())
       const bindings = computeSessionBindings(snapshot, liveState.runningSet, liveState.metaBySession)
       return {
         ok: true,
@@ -287,6 +320,7 @@ export class IntentTreeService {
     if (!rawPath || typeof rawPath !== 'string') return ''
     const trimmed = rawPath.trim()
     if (!trimmed) return ''
+    if (isGlobalWorkspaceId(trimmed)) return GLOBAL_WORKSPACE_ID
     try {
       return fs.realpathSync(path.resolve(trimmed))
     } catch {
@@ -343,7 +377,7 @@ export class IntentTreeService {
   }
 
   async _mutate(workspacePath, opts, mutator, actionName = null) {
-    const res = await mutateWorkspaceLedger(workspacePath, opts, mutator)
+    const res = await mutateWorkspaceLedger(workspacePath, { ...this._ledgerOpts(), ...opts }, mutator)
     if (res && !res.idempotent && res.snapshot?.workspacePath) {
       this._emitChange({
         type: 'revision',
@@ -480,6 +514,12 @@ export class IntentTreeService {
   }
 
   resolveWorkspacePath(args = {}) {
+    if (isGlobalWorkspaceId(args.workspace) || isGlobalWorkspaceId(args.workspaceId)) {
+      return GLOBAL_WORKSPACE_ID
+    }
+    if (typeof args.scope === 'string' && args.scope.trim().toLowerCase() === 'global') {
+      return GLOBAL_WORKSPACE_ID
+    }
     if (args.workspace && String(args.workspace).trim()) {
       return String(args.workspace).trim()
     }
@@ -627,11 +667,587 @@ export class IntentTreeService {
       expandedRuleRootIds: args.expandedRuleRootIds,
       collapsedNodeIds: args.collapsedNodeIds,
       expandedOverrideNodeIds: args.expandedOverrideNodeIds,
-    })
+    }, this._ledgerOpts())
     return { ok: true, workspacePath, viewState }
   }
 
+  saveGlobalViewState(patch = {}) {
+    const viewState = saveGlobalViewState(patch, this._ledgerOpts())
+    return { ok: true, viewState }
+  }
+
+  loadGlobalViewState() {
+    return loadGlobalViewState(this._ledgerOpts())
+  }
+
+  _discoverDshHomeWorkspaces() {
+    const found = []
+    const dshHome = this.getDshHome()
+    if (!dshHome || !fs.existsSync(dshHome)) return found
+
+    // 1. <dshHome>/storages/workspace.json (DSH durable workspace registry)
+    const wsJsonPath = path.join(dshHome, 'storages', 'workspace.json')
+    if (fs.existsSync(wsJsonPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(wsJsonPath, 'utf8'))
+        const tableWs = parsed?.tables?.workspaces
+        if (tableWs && typeof tableWs === 'object') {
+          for (const rec of Object.values(tableWs)) {
+            if (rec?.path && typeof rec.path === 'string') {
+              found.push({ path: rec.path, name: rec.title || rec.name || '' })
+            }
+          }
+        }
+        if (Array.isArray(parsed?.workspaces)) {
+          for (const rec of parsed.workspaces) {
+            if (rec?.path && typeof rec.path === 'string') {
+              found.push({ path: rec.path, name: rec.title || rec.name || '' })
+            }
+          }
+        }
+      } catch {}
+    }
+
+    // 2. <dshHome>/workspaces/ (optional workspace metadata/dirs)
+    const wsDir = path.join(dshHome, 'workspaces')
+    if (fs.existsSync(wsDir)) {
+      try {
+        const entries = fs.readdirSync(wsDir, { withFileTypes: true }).slice(0, 80)
+        for (const ent of entries) {
+          const full = path.join(wsDir, ent.name)
+          if (ent.isFile() && ent.name.endsWith('.json')) {
+            try {
+              const rec = JSON.parse(fs.readFileSync(full, 'utf8'))
+              if (rec?.path && typeof rec.path === 'string') {
+                found.push({ path: rec.path, name: rec.title || rec.name || '' })
+              }
+            } catch {}
+          } else if (ent.isDirectory() && fs.existsSync(path.join(full, '.intent-tree'))) {
+            found.push({ path: full, name: ent.name })
+          }
+        }
+      } catch {}
+    }
+
+    // 3. <dshHome>/sessions/ (read only the first JSONL header line per session dir for cwd)
+    const sessionsDir = path.join(dshHome, 'sessions')
+    if (fs.existsSync(sessionsDir)) {
+      try {
+        const dirs = fs.readdirSync(sessionsDir, { withFileTypes: true })
+          .filter(ent => ent.isDirectory() && !ent.name.startsWith('.'))
+          .slice(0, 60)
+        for (const ent of dirs) {
+          const subDir = path.join(sessionsDir, ent.name)
+          try {
+            const files = fs.readdirSync(subDir).filter(f => f.endsWith('.jsonl')).sort().reverse()
+            if (files.length === 0) continue
+            const fd = fs.openSync(path.join(subDir, files[0]), 'r')
+            try {
+              const buf = Buffer.alloc(4096)
+              const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0)
+              const firstLine = buf.subarray(0, bytesRead).toString('utf8').split('\n')[0]
+              if (firstLine && firstLine.trim().startsWith('{')) {
+                const header = JSON.parse(firstLine)
+                const cwd = header?.cwd || header?.header?.cwd
+                if (typeof cwd === 'string' && cwd.trim()) {
+                  found.push({ path: cwd.trim(), name: '' })
+                }
+              }
+            } finally {
+              fs.closeSync(fd)
+            }
+          } catch {}
+        }
+      } catch {}
+    }
+
+    return found
+  }
+
+  discoverFederatedWorkspaces(globalSnapshot = null) {
+    const map = new Map()
+    const tryAdd = (rawPath, name = '') => {
+      if (!rawPath || typeof rawPath !== 'string') return
+      const trimmed = rawPath.trim()
+      if (!trimmed || isGlobalWorkspaceId(trimmed)) return
+      try {
+        const real = fs.realpathSync(path.resolve(trimmed))
+        const stat = fs.statSync(real)
+        if (!stat.isDirectory()) return
+        const intentDir = path.join(real, '.intent-tree')
+        if (!fs.existsSync(intentDir) || !fs.statSync(intentDir).isDirectory()) return
+        if (!map.has(real)) {
+          map.set(real, {
+            workspace: real,
+            name: (typeof name === 'string' && name.trim()) ? name.trim() : (path.basename(real) || real),
+          })
+        }
+      } catch {}
+    }
+
+    for (const kw of this.listKnownWorkspaces()) {
+      tryAdd(kw.path, kw.name)
+    }
+    for (const ew of this.extraWorkspaces) {
+      if (typeof ew === 'string') tryAdd(ew)
+      else if (ew && typeof ew === 'object' && ew.path) tryAdd(ew.path, ew.name)
+    }
+    for (const hw of this._discoverDshHomeWorkspaces()) {
+      tryAdd(hw.path, hw.name)
+    }
+
+    // Also include any existing workspace referenced via ws:<ws>::<nodeId> in the global ledger
+    if (globalSnapshot && Array.isArray(globalSnapshot.nodes)) {
+      for (const n of globalSnapshot.nodes) {
+        for (const ref of [...(n.dependsOn ?? []), ...(n.relatesTo ?? [])]) {
+          const parsed = parseCrossWorkspaceRef(ref)
+          if (parsed && !isGlobalWorkspaceId(parsed.workspace)) {
+            tryAdd(parsed.workspace)
+          }
+        }
+      }
+    }
+
+    return Array.from(map.values())
+  }
+
+  _computeLastActivityAt(snapshot, workspacePath) {
+    let maxMs = 0
+    const bumpIso = (iso) => {
+      if (!iso || typeof iso !== 'string') return
+      const ms = Date.parse(iso)
+      if (Number.isFinite(ms) && ms > maxMs) maxMs = ms
+    }
+    for (const n of snapshot?.nodes ?? []) {
+      bumpIso(n.updatedAt)
+      bumpIso(n.createdAt)
+    }
+    for (const n of snapshot?.archivedNodes ?? []) {
+      bumpIso(n.archivedAt)
+      bumpIso(n.updatedAt)
+      bumpIso(n.createdAt)
+    }
+    for (const o of snapshot?.open ?? []) {
+      bumpIso(o.createdAt)
+    }
+    if ((snapshot?.revision ?? 0) > 0) {
+      try {
+        const intentDir = this.getIntentTreeDir(workspacePath)
+        const eventsFile = path.join(intentDir, 'ledger.events.jsonl')
+        if (fs.existsSync(eventsFile)) {
+          const mtimeMs = Math.floor(fs.statSync(eventsFile).mtimeMs)
+          if (mtimeMs > maxMs) maxMs = mtimeMs
+        }
+      } catch {}
+    }
+    return maxMs
+  }
+
+  _computeWorkspaceStats(snapshot) {
+    const activeNodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : []
+    const open = Array.isArray(snapshot?.open) ? snapshot.open : []
+    const activeIdSet = new Set(activeNodes.map(n => n.id))
+    const openUnanchored = open.filter(o => !o?.anchorNodeId || !activeIdSet.has(o.anchorNodeId)).length
+    const activeRoots = Array.isArray(snapshot?.mainRootIds)
+      ? snapshot.mainRootIds.length
+      : activeNodes.filter(n => !n.parentId || !activeIdSet.has(n.parentId)).length
+
+    const runningCount = snapshot?.counts?.running ?? activeNodes.filter(n => n.status === 'running').length
+    const needsDecisionCount = snapshot?.counts?.needs_decision ?? activeNodes.filter(n => n.status === 'needs_decision').length
+    const debtCount = snapshot?.counts?.debt ?? activeNodes.filter(n => n.status === 'debt').length
+    const acceptedCount = snapshot?.counts?.accepted ?? activeNodes.filter(n => n.status === 'accepted').length
+
+    const stats = {
+      totalNodes: activeNodes.length,
+      activeRoots,
+      runningCount,
+      needsDecisionCount,
+      debtCount,
+      acceptedCount,
+      openTotal: open.length,
+      openUnanchored,
+    }
+    const isEmpty = stats.totalNodes === 0 && stats.openTotal === 0
+    const isDormant = !isEmpty &&
+      stats.runningCount === 0 &&
+      stats.needsDecisionCount === 0 &&
+      stats.activeRoots === 0 &&
+      stats.openUnanchored === 0
+    const defaultExpanded = stats.runningCount > 0 || stats.needsDecisionCount > 0
+
+    return { stats, isEmpty, isDormant, defaultExpanded }
+  }
+
+  _extractCrossWorkspaceLinks(globalSnapshot, workspaceEntries) {
+    const links = []
+    const seen = new Set()
+    const sources = [
+      { workspace: GLOBAL_WORKSPACE_ID, snapshot: globalSnapshot },
+      ...workspaceEntries.map(w => ({ workspace: w.workspace, snapshot: w.snapshot })),
+    ]
+
+    for (const src of sources) {
+      const nodes = Array.isArray(src.snapshot?.nodes) ? src.snapshot.nodes : []
+      for (const n of nodes) {
+        if (!n || !n.id || n.archivedReason) continue
+        const pushRef = (rawRef, kind) => {
+          const parsed = parseCrossWorkspaceRef(rawRef)
+          if (!parsed) return
+          const toWorkspace = isGlobalWorkspaceId(parsed.workspace)
+            ? GLOBAL_WORKSPACE_ID
+            : this._canonicalizePath(parsed.workspace)
+          const prefix = kind === 'depends_on' ? 'xdep' : 'xrel'
+          const id = `${prefix}:${src.workspace}::${n.id}->${toWorkspace}::${parsed.nodeId}`
+          if (seen.has(id)) return
+          seen.add(id)
+          links.push({
+            id,
+            fromWorkspace: src.workspace,
+            fromNodeId: n.id,
+            toWorkspace,
+            toNodeId: parsed.nodeId,
+            kind,
+          })
+        }
+        for (const dep of n.dependsOn ?? []) pushRef(dep, 'depends_on')
+        for (const rel of n.relatesTo ?? []) pushRef(rel, 'relates_to')
+      }
+    }
+    return links
+  }
+
+  _buildWorkspaceOneLineSummary(name, stats, { isEmpty, isDormant, liveRunningCount = 0 } = {}) {
+    if (isEmpty) return `${name} · 空工作区`
+    const parts = []
+    if (stats.runningCount > 0) parts.push(`${stats.runningCount}施工`)
+    if (stats.needsDecisionCount > 0) parts.push(`${stats.needsDecisionCount}待拍板`)
+    if (stats.debtCount > 0) parts.push(`${stats.debtCount}待点亮`)
+    if (stats.acceptedCount > 0) parts.push(`${stats.acceptedCount}已完工`)
+    if (stats.openTotal > 0) parts.push(`${stats.openTotal}灵感`)
+    if (liveRunningCount > 0) parts.push(`${liveRunningCount}在线会话`)
+    if (isDormant) parts.push('静默归档')
+    return `${name} · ${parts.join(' · ') || '0活跃'}`
+  }
+
+  _buildExpandedWorkspaceHorizon(wsEntry, viewState) {
+    const snap = wsEntry.snapshot
+    const activeNodes = Array.isArray(snap?.nodes) ? snap.nodes : []
+    const byId = new Map(activeNodes.map(n => [n.id, n]))
+    const wsKey = wsEntry.workspace
+
+    // Merge workspace-local view.json with global-view.json node-level overrides
+    let localView = normalizeViewState(null)
+    try {
+      localView = loadWorkspaceViewState(wsKey, this._ledgerOpts())
+    } catch {}
+
+    const globalCollapsed = Array.isArray(viewState?.collapsedNodes?.[wsKey])
+      ? viewState.collapsedNodes[wsKey]
+      : []
+    const globalExpanded = Array.isArray(viewState?.expandedNodes?.[wsKey])
+      ? viewState.expandedNodes[wsKey]
+      : []
+    const mergedCollapsed = [...new Set([...localView.collapsedNodeIds, ...globalCollapsed])]
+      .filter(id => !globalExpanded.includes(id))
+    const mergedExpanded = [...new Set([...localView.expandedOverrideNodeIds, ...globalExpanded])]
+      .filter(id => !globalCollapsed.includes(id))
+
+    const mergedViewState = normalizeViewState({
+      ...localView,
+      collapsedNodeIds: mergedCollapsed,
+      expandedOverrideNodeIds: mergedExpanded,
+    })
+
+    const horizonSnap = projectSnapshot(snap, 'horizon', { viewState: mergedViewState })
+
+    const mainRootIds = Array.isArray(horizonSnap.mainRootIds) ? horizonSnap.mainRootIds : []
+    const activeRoots = mainRootIds
+      .map(rid => byId.get(rid))
+      .filter(Boolean)
+      .map(r => {
+        const entry = {
+          id: r.id,
+          title: r.title,
+          status: r.status,
+        }
+        if (r.summary) entry.summary = r.summary.length > 90 ? `${r.summary.slice(0, 89)}…` : r.summary
+        if (mergedCollapsed.includes(r.id)) entry.collapsed = true
+        return entry
+      })
+
+    const frontier = activeNodes
+      .filter(n => n.status === 'running' || n.status === 'needs_decision' || n.status === 'correction' || n.status === 'blocked')
+      .map(n => {
+        const item = {
+          id: n.id,
+          title: n.title,
+          status: n.status,
+          parentId: n.parentId ?? null,
+        }
+        if (n.holder) item.holder = n.holder
+        if (n.summary) item.summary = n.summary.length > 120 ? `${n.summary.slice(0, 119)}…` : n.summary
+        if (n.status === 'needs_decision') {
+          const dq = (n.decisionQuestion || n.needsDecision || '').trim()
+          if (dq) item.decisionQuestion = dq
+          if (Array.isArray(n.decisionOptions) && n.decisionOptions.length > 0) {
+            item.decisionOptions = n.decisionOptions
+          }
+        }
+        if (Array.isArray(n.unmetDependencies) && n.unmetDependencies.length > 0) {
+          item.unmetDependencies = n.unmetDependencies
+        }
+        return item
+      })
+
+    const hotOpens = (Array.isArray(horizonSnap.open) ? horizonSnap.open : [])
+      .slice(0, 8)
+
+    return {
+      workspace: wsEntry.workspace,
+      name: wsEntry.name,
+      expanded: true,
+      isEmpty: wsEntry.isEmpty,
+      isDormant: wsEntry.isDormant,
+      defaultExpanded: wsEntry.defaultExpanded,
+      stats: wsEntry.stats,
+      liveRunningIds: wsEntry.liveRunningIds,
+      lastActivityAt: wsEntry.lastActivityAt,
+      activeRoots,
+      frontier,
+      hotOpens,
+      visibleTree: horizonSnap.visibleTree ?? [],
+      ...(Array.isArray(horizonSnap.archiveRoots) && horizonSnap.archiveRoots.length > 0
+        ? { archiveRoots: horizonSnap.archiveRoots }
+        : {}),
+    }
+  }
+
+  buildGlobalHorizonProjection({ globalSnapshot, workspaces, crossLinks, viewState }) {
+    const expandedSet = new Set(viewState?.expandedWorkspaces ?? [])
+    const collapsedSet = new Set(viewState?.collapsedWorkspaces ?? [])
+
+    const isWorkspaceExpanded = (wsEntry) => {
+      if (expandedSet.has(wsEntry.workspace)) return true
+      if (collapsedSet.has(wsEntry.workspace)) return false
+      return Boolean(wsEntry.defaultExpanded)
+    }
+
+    // Global ledger projection (expanded by default unless explicitly collapsed)
+    const globalMeta = this._computeWorkspaceStats(globalSnapshot)
+    const globalExpanded = expandedSet.has(GLOBAL_WORKSPACE_ID)
+      ? true
+      : (collapsedSet.has(GLOBAL_WORKSPACE_ID) ? false : true)
+    const globalEntryBase = {
+      workspace: GLOBAL_WORKSPACE_ID,
+      name: '✦ 全局',
+      snapshot: globalSnapshot,
+      liveRunningIds: [],
+      lastActivityAt: this._computeLastActivityAt(globalSnapshot, GLOBAL_WORKSPACE_ID),
+      ...globalMeta,
+    }
+    const globalHorizon = globalExpanded
+      ? this._buildExpandedWorkspaceHorizon(globalEntryBase, viewState)
+      : {
+          workspace: GLOBAL_WORKSPACE_ID,
+          name: '✦ 全局',
+          expanded: false,
+          isEmpty: globalMeta.isEmpty,
+          isDormant: globalMeta.isDormant,
+          stats: globalMeta.stats,
+          lastActivityAt: globalEntryBase.lastActivityAt,
+          summary: this._buildWorkspaceOneLineSummary('✦ 全局', globalMeta.stats, globalMeta),
+        }
+
+    let expandedCount = 0
+    let collapsedCount = 0
+    let dormantCount = 0
+    let emptyCount = 0
+    let totalRunning = globalMeta.stats.runningCount
+    let totalNeedsDecision = globalMeta.stats.needsDecisionCount
+
+    const projectedWorkspaces = workspaces.map(ws => {
+      totalRunning += ws.stats.runningCount
+      totalNeedsDecision += ws.stats.needsDecisionCount
+      if (ws.isEmpty) emptyCount += 1
+      if (ws.isDormant) dormantCount += 1
+
+      const expanded = isWorkspaceExpanded(ws)
+      if (expanded) {
+        expandedCount += 1
+        return this._buildExpandedWorkspaceHorizon(ws, viewState)
+      }
+      collapsedCount += 1
+      return {
+        workspace: ws.workspace,
+        name: ws.name,
+        expanded: false,
+        isEmpty: ws.isEmpty,
+        isDormant: ws.isDormant,
+        defaultExpanded: ws.defaultExpanded,
+        stats: ws.stats,
+        liveRunningCount: ws.liveRunningIds.length,
+        lastActivityAt: ws.lastActivityAt,
+        summary: this._buildWorkspaceOneLineSummary(ws.name, ws.stats, {
+          isEmpty: ws.isEmpty,
+          isDormant: ws.isDormant,
+          liveRunningCount: ws.liveRunningIds.length,
+        }),
+      }
+    })
+
+    return {
+      detail: 'horizon',
+      globalWorkspaceId: GLOBAL_WORKSPACE_ID,
+      global: globalHorizon,
+      workspaces: projectedWorkspaces,
+      crossLinks,
+      viewState,
+      summary: {
+        totalWorkspaces: workspaces.length,
+        expandedCount,
+        collapsedCount,
+        dormantCount,
+        emptyCount,
+        totalRunning,
+        totalNeedsDecision,
+        globalNodes: globalMeta.stats.totalNodes,
+        globalOpens: globalMeta.stats.openTotal,
+        crossLinkCount: crossLinks.length,
+      },
+      drilldownHint: 'Human-agent isomorphic global horizon matching global-view.json. Collapsed workspaces are 1-line summaries; call intent_tree(action="snapshot", workspace="<path>") or intent_tree(action="read", workspace="<path>", nodeId="...") to inspect any collapsed workspace, or use scope="global" to create/triage global intents & opens.',
+    }
+  }
+
+  getGlobalFederation({ detail = 'full', refresh = false } = {}) {
+    const normalizedDetail = normalizeSnapshotDetail(detail, 'full')
+    const opts = this._ledgerOpts()
+    const liveState = this.liveSessionTracker.getLiveState()
+
+    const rawGlobalSnapshot = loadWorkspaceSnapshot(GLOBAL_WORKSPACE_ID, opts)
+    const globalLinks = this.computeSnapshotSessionLinks(rawGlobalSnapshot)
+    const globalSnapshot = {
+      ...rawGlobalSnapshot,
+      liveSessions: globalLinks.liveSessions,
+      sessionBindings: globalLinks.sessionBindings,
+    }
+
+    const viewState = loadGlobalViewState(opts)
+    const discovered = this.discoverFederatedWorkspaces(globalSnapshot)
+
+    const workspaces = []
+    for (const item of discovered) {
+      try {
+        const snapshot = loadWorkspaceSnapshot(item.workspace, opts)
+        const bindings = computeSessionBindings(snapshot, liveState.runningSet, liveState.metaBySession)
+
+        const wsRunningSet = new Set()
+        for (const sid of Object.keys(bindings.bySessionId)) {
+          if (liveState.runningSet.has(sid)) wsRunningSet.add(sid)
+        }
+        for (const sid of liveState.runningIds) {
+          const meta = liveState.metaBySession.get(sid)
+          if (meta?.cwd && this._canonicalizePath(meta.cwd) === item.workspace) {
+            wsRunningSet.add(sid)
+          }
+        }
+        const liveRunningIds = Array.from(wsRunningSet).sort()
+        const { stats, isEmpty, isDormant, defaultExpanded } = this._computeWorkspaceStats(snapshot)
+        const lastActivityAt = this._computeLastActivityAt(snapshot, item.workspace)
+
+        workspaces.push({
+          workspace: item.workspace,
+          name: path.basename(item.workspace) || item.name || item.workspace,
+          snapshot: {
+            ...snapshot,
+            liveSessions: { runningIds: liveRunningIds },
+            sessionBindings: { byNodeId: bindings.byNodeId, bySessionId: bindings.bySessionId },
+          },
+          liveRunningIds,
+          sessionLinks: {
+            byNodeId: bindings.byNodeId,
+            bySessionId: bindings.bySessionId,
+            runningSessionIds: liveRunningIds,
+          },
+          stats,
+          isEmpty,
+          isDormant,
+          defaultExpanded,
+          lastActivityAt,
+        })
+      } catch {
+        // Skip unreadable or broken workspace cleanly
+      }
+    }
+
+    // Order: active/defaultExpanded first, then non-dormant non-empty, then dormant, then empty; tie-break by lastActivityAt desc
+    const rankOf = (w) => {
+      if (w.defaultExpanded) return 0
+      if (!w.isEmpty && !w.isDormant) return 1
+      if (w.isDormant) return 2
+      return 3
+    }
+    workspaces.sort((a, b) => {
+      const dr = rankOf(a) - rankOf(b)
+      if (dr !== 0) return dr
+      if (b.lastActivityAt !== a.lastActivityAt) return b.lastActivityAt - a.lastActivityAt
+      return a.name.localeCompare(b.name)
+    })
+
+    const crossLinks = this._extractCrossWorkspaceLinks(globalSnapshot, workspaces)
+
+    const result = {
+      ok: true,
+      globalWorkspaceId: GLOBAL_WORKSPACE_ID,
+      globalSnapshot,
+      workspaces,
+      crossLinks,
+      viewState,
+    }
+
+    if (normalizedDetail === 'horizon') {
+      result.horizon = this.buildGlobalHorizonProjection({
+        globalSnapshot,
+        workspaces,
+        crossLinks,
+        viewState,
+      })
+    }
+
+    return result
+  }
+
   async execute(args = {}) {
+    const rawAction = String(args.action || 'snapshot').trim()
+    const isGlobalScope = typeof args.scope === 'string' && args.scope.trim().toLowerCase() === 'global'
+    const hasSpecificReadTarget = Boolean(
+      args.nodeId || args.id || (Array.isArray(args.nodeIds) && args.nodeIds.length > 0) ||
+      args.openId || (Array.isArray(args.openIds) && args.openIds.length > 0) ||
+      args.ruleRootId || args.ruleId,
+    )
+
+    // Global federated horizon read via scope="global" + action="snapshot"|"overview"|"read" (without specific node/open ID)
+    // or action="overview" on workspace="__global__"
+    if (
+      (isGlobalScope && (rawAction === 'snapshot' || rawAction === 'overview' || (rawAction === 'read' && !hasSpecificReadTarget))) ||
+      (rawAction === 'overview' && isGlobalWorkspaceId(args.workspace))
+    ) {
+      const fed = this.getGlobalFederation({ detail: 'horizon', refresh: Boolean(args.refresh) })
+      return {
+        ok: true,
+        action: rawAction,
+        scope: 'global',
+        globalWorkspaceId: GLOBAL_WORKSPACE_ID,
+        horizon: fed.horizon,
+        viewState: fed.viewState,
+        crossLinks: fed.crossLinks,
+      }
+    }
+
+    if (rawAction === 'overview') {
+      // Single-workspace overview maps to horizon snapshot
+      return this.execute({ ...args, action: 'snapshot', detail: args.detail || 'horizon' })
+    }
+
     const detail = normalizeSnapshotDetail(args.detail, 'full')
     const res = await this._executeCore(args)
     if (res && typeof res === 'object' && res.snapshot) {
@@ -653,7 +1269,7 @@ export class IntentTreeService {
       }
       const viewState = args.viewState !== undefined
         ? normalizeViewState(args.viewState)
-        : loadWorkspaceViewState(res.snapshot.workspacePath)
+        : loadWorkspaceViewState(res.snapshot.workspacePath, this._ledgerOpts())
       const snapshotWithView = { ...res.snapshot, viewState }
       const projected = projectSnapshot(snapshotWithView, detail, {
         focusId: args.focusId,
@@ -697,7 +1313,7 @@ export class IntentTreeService {
     }
 
     if (action === 'snapshot') {
-      const snapshot = loadWorkspaceSnapshot(workspacePath)
+      const snapshot = loadWorkspaceSnapshot(workspacePath, this._ledgerOpts())
       return { ok: true, action, snapshot }
     }
 
@@ -750,7 +1366,7 @@ export class IntentTreeService {
         throw new IntentTreeError('INVALID_INPUT', 'read requires id, nodeId, nodeIds[], openId, openIds[], or ruleRootId')
       }
 
-      const fullSnapshot = loadWorkspaceSnapshot(workspacePath)
+      const fullSnapshot = loadWorkspaceSnapshot(workspacePath, this._ledgerOpts())
 
       if (effectiveRuleRootId && requestedNodeIds.length === 0 && requestedOpenIds.length === 0) {
         const ruleRoot = buildRuleRootReadEntry(fullSnapshot, effectiveRuleRootId)
@@ -857,7 +1473,7 @@ export class IntentTreeService {
       }
 
       if (op === 'list') {
-        const snapshot = loadWorkspaceSnapshot(workspacePath)
+        const snapshot = loadWorkspaceSnapshot(workspacePath, this._ledgerOpts())
         return {
           ok: true,
           action,
@@ -878,7 +1494,11 @@ export class IntentTreeService {
           const rawId = args.ruleId ?? args.ruleRootId ?? args.id ?? null
           const existing = rawId ? existingList.find(r => r.id === String(rawId).trim()) || null : null
           const generatedId = rawId ? null : `rule:custom-${randomUUID().slice(0, 8)}`
-          const ruleRoot = normalizeRuleRootInput(args, existing, generatedId)
+      const ruleRoot = normalizeRuleRootInput(
+            args.scope === 'global' ? { ...args, scope: undefined } : args,
+            existing,
+            generatedId,
+          )
           return {
             event: {
               type: 'rule_root.upserted',
@@ -943,12 +1563,12 @@ export class IntentTreeService {
       if (args.write || args.content || args.text) {
         throw new IntentTreeError('FORBIDDEN_CANON_WRITE', 'canon/ is read-only via intent_tree; workers cannot mutate canon directly')
       }
-      const canon = readWorkspaceCanon(workspacePath)
+      const canon = readWorkspaceCanon(workspacePath, this._ledgerOpts())
       return { ok: true, action, canon }
     }
 
     if (action === 'inbox') {
-      const snapshot = loadWorkspaceSnapshot(workspacePath)
+      const snapshot = loadWorkspaceSnapshot(workspacePath, this._ledgerOpts())
       return {
         ok: true,
         action,
@@ -991,7 +1611,7 @@ export class IntentTreeService {
           const entry = typeof item === 'string' ? { title: item } : (item && typeof item === 'object' ? item : null)
           if (!entry) throw new IntentTreeError('INVALID_INPUT', 'triage nodes[] entries must be objects or strings')
           const payload = validateCreatePayload(
-            { nodesById: shadowNodes },
+            { nodesById: shadowNodes, meta },
             {
               ...entry,
               parentId: entry.parentId !== undefined ? entry.parentId : defaultParentId,
@@ -1010,7 +1630,7 @@ export class IntentTreeService {
           const entry = typeof item === 'string' ? { title: item } : (item && typeof item === 'object' ? item : null)
           if (!entry) throw new IntentTreeError('INVALID_INPUT', 'triage debt[] entries must be objects or strings')
           const payload = validateCreatePayload(
-            { nodesById: shadowNodes },
+            { nodesById: shadowNodes, meta },
             {
               ...entry,
               parentId: entry.parentId !== undefined ? entry.parentId : defaultParentId,
@@ -1072,7 +1692,7 @@ export class IntentTreeService {
     if (action === 'open') {
       const hasWriteText = Boolean((args.title && String(args.title).trim()) || (args.text && String(args.text).trim()))
       if (!hasWriteText) {
-        const snapshot = loadWorkspaceSnapshot(workspacePath)
+        const snapshot = loadWorkspaceSnapshot(workspacePath, this._ledgerOpts())
         return {
           ok: true,
           action,
@@ -1350,7 +1970,7 @@ export class IntentTreeService {
         }
         const mergedRelSet = new Set((target.relatesTo ?? []).filter(r => r !== sourceId && r !== targetId))
         for (const sr of source.relatesTo ?? []) {
-          if (sr !== sourceId && sr !== targetId && state.nodesById.has(sr) && !state.nodesById.get(sr).archivedReason) {
+          if (sr !== sourceId && sr !== targetId && (isCrossWorkspaceRef(sr) || (state.nodesById.has(sr) && !state.nodesById.get(sr).archivedReason))) {
             mergedRelSet.add(sr)
           }
         }
@@ -1480,7 +2100,7 @@ export class IntentTreeService {
       if (tasks.length === 0) {
         throw new IntentTreeError('INVALID_INPUT', 'split requires a non-empty tasks[] array')
       }
-      const res = await this._mutate(workspacePath, baseOpts, (state) => {
+      const res = await this._mutate(workspacePath, baseOpts, (state, meta) => {
         const parent = assertNodeExists(state, args.id || args.parentId)
         assertExpectedEpoch(parent, args.expectedEpoch)
         const events = []
@@ -1490,7 +2110,7 @@ export class IntentTreeService {
         for (const item of tasks) {
           const entry = typeof item === 'string' ? { title: item } : item
           const payload = validateCreatePayload(
-            { nodesById: shadowNodes },
+            { nodesById: shadowNodes, meta },
             {
               ...entry,
               parentId: parent.id,
@@ -1524,7 +2144,7 @@ export class IntentTreeService {
           patch.belongsTo = nextParentId
         }
         if (args.relatesTo !== undefined) {
-          patch.relatesTo = validateRelatesTo(state.nodesById, node.id, args.relatesTo)
+          patch.relatesTo = validateRelatesTo(state.nodesById, node.id, args.relatesTo, { workspacePath: state.meta?.workspacePath })
         }
         if (args.originSession !== undefined) {
           patch.originSession = args.originSession ? normalizeText(args.originSession, { maxLen: 120 }) : null
@@ -1538,7 +2158,7 @@ export class IntentTreeService {
         if (args.decisionOnly !== undefined) patch.decisionOnly = Boolean(args.decisionOnly)
         if (args.kind !== undefined) patch.kind = args.kind === 'decision' ? 'decision' : 'task'
         if (args.dependsOn !== undefined) {
-          patch.dependsOn = validateDependsOn(state.nodesById, node.id, args.dependsOn)
+          patch.dependsOn = validateDependsOn(state.nodesById, node.id, args.dependsOn, { workspacePath: state.meta?.workspacePath })
         }
         if (args.decisionQuestion !== undefined || args.question !== undefined) {
           patch.decisionQuestion = normalizeText(args.decisionQuestion ?? args.question ?? '', { maxLen: 240 })
@@ -1887,15 +2507,18 @@ export class IntentTreeService {
           actorRole,
         })
         const inspectionId = shortId('INSP')
+        const rawInspectScope = args.scope && String(args.scope).trim().toLowerCase() !== 'global'
+          ? args.scope
+          : ''
         const scope = normalizeText(
-          args.scope || '核查目标范围守恒、前置依赖、老板原话锚点与未授权限制',
+          rawInspectScope || '核查目标范围守恒、前置依赖、老板原话锚点与未授权限制',
           { maxLen: 240 },
         )
         const reportPath = resolveInspectionReportPath(meta, { inspectionId, nodeId: node.id })
         targetNodeSnapshot = { ...node }
         plannedInspectionId = inspectionId
         plannedReportPath = reportPath
-        plannedAbsReportPath = path.join(meta.workspacePath, reportPath)
+        plannedAbsReportPath = path.join(meta.baseDir || meta.workspacePath, reportPath)
         plannedInspector = inspector
         plannedRequestedBy = requestedBy
         plannedScope = scope
@@ -2147,7 +2770,7 @@ export class IntentTreeService {
     }
 
     if (action === 'handoff') {
-      const res = await this._mutate(workspacePath, baseOpts, (state) => {
+      const res = await this._mutate(workspacePath, baseOpts, (state, meta) => {
         const node = assertNodeExists(state, args.id)
         assertExpectedEpoch(node, args.expectedEpoch)
         const rawPath = String(args.handoffPath ?? args.path ?? '').trim()
@@ -2158,7 +2781,7 @@ export class IntentTreeService {
           throw new IntentTreeError('INVALID_INPUT', 'handoffPath must be a concise file path, not file contents')
         }
         const relPath = path.isAbsolute(rawPath)
-          ? path.relative(ensureWorkspaceLedger(workspacePath).workspacePath, rawPath)
+          ? path.relative(meta.baseDir || meta.workspacePath, rawPath)
           : rawPath
         const summary = normalizeText(args.summary ?? args.reply ?? '', { maxLen: 320 })
         const evidence = normalizeText(args.evidence ?? '', { maxLen: 240 })

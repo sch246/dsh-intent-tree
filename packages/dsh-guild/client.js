@@ -6621,18 +6621,6 @@ window.__ModuleLoader__.load({
           ),
         )
 
-        const disposePanelIcon = ctx.slots.inject('sidebar.panellist', () =>
-          ctx.slots.register(
-            {
-              name: 'sidebar.panellist',
-              id: PANEL_ID,
-              order: 15,
-              label: () => '集散枢纽',
-            },
-            () => h(HubSigilIcon, { size: 16 }),
-          ),
-        )
-
         const disposeTrailing = ctx.slots.inject('sidebar.session.row.trailing', () =>
           ctx.slots.register(
             { name: 'sidebar.session.row.trailing', id: 'dsh-guild-badge', order: 40 },
@@ -6661,7 +6649,7 @@ window.__ModuleLoader__.load({
             document.removeEventListener('visibilitychange', onFocus)
           }
           if (typeof offReset === 'function') offReset()
-          for (const d of [disposeMain, disposePanelIcon, disposeTrailing, disposeHover, disposeMenu]) {
+          for (const d of [disposeMain, disposeTrailing, disposeHover, disposeMenu]) {
             try {
               if (typeof d === 'function') d()
             } catch {}
