@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "check": "node --check index.js && node --check client.js && node --check src/host/guild-core.js && node --check src/host/http.js && node --check src/host/index-cache.js && node --check src/host/notices.js && node --check src/host/presence.js && node --check src/host/tools.js && node --check src/hub/store.js && node --check src/hub/registry.js && node --check src/hub/service.js && node --check src/hub/http.js && node --check src/hub/tools.js && node --check src/hub/adapters/intent-tree.js && node --check src/hub/adapters/daily-awareness.js && node --check src/hub/adapters/sediment.js && node --check src/hub/adapters/session.js && node --check tests/unit.test.mjs && node --check tests/host.test.mjs && node --check tests/real-core.smoke.test.mjs && node --check tests/hub.test.mjs",
     "test": "node --test tests/*.test.mjs"
   },
   "description": "Adventurers Guild collaboration awareness, native tools, and Web board for DeepSeek Harness.",

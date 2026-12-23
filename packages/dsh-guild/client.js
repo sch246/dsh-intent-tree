@@ -1193,7 +1193,1110 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-primary, #1f2328);
   margin-bottom: 2px;
 }
+
+.dsh-guild-app.is-embedded {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+
+/* ======================================================================
+   INTENT TREE · GUILD HUB (Warm Botanical Parchment / Night Ledger)
+   ====================================================================== */
+.dsh-hub-app {
+  --hub-font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "WenQuanYi Zen Hei", system-ui, -apple-system, sans-serif;
+  --hub-font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+
+  /* Default Light: 手账庭院 (Botanical Parchment) */
+  --hub-shell-bg: linear-gradient(180deg, #fcf9f2 0%, #f7f1e5 56%, #f2eadb 100%);
+  --hub-chrome-bg: rgba(252, 249, 242, 0.96);
+  --hub-card-bg: rgba(255, 253, 248, 0.92);
+  --hub-card-subtle: rgba(148, 126, 92, 0.065);
+  --hub-input-bg: #fffdf9;
+  --hub-border: #e3dac8;
+  --hub-border-strong: #cfc1a7;
+  --hub-text: #2d251c;
+  --hub-text-2: #685c4d;
+  --hub-text-muted: #938572;
+  --hub-gold: #a97728;
+  --hub-gold-soft: rgba(176, 128, 48, 0.13);
+  --hub-gold-border: rgba(176, 128, 48, 0.34);
+  --hub-hover: rgba(148, 126, 92, 0.10);
+  --hub-shadow: 0 2px 10px rgba(64, 48, 26, 0.05);
+  --hub-shadow-hover: 0 6px 18px rgba(64, 48, 26, 0.09);
+
+  --hub-c-done: #1d8a64;
+  --hub-c-active: #2a7bb0;
+  --hub-c-decision: #c96f0e;
+  --hub-c-corr: #844cb6;
+  --hub-c-blocked: #b84452;
+  --hub-c-muted: #8a7c69;
+
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  font-family: var(--hub-font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--hub-text);
+  background: var(--hub-shell-bg);
+  container: guildhub / inline-size;
+  -webkit-font-smoothing: antialiased;
+  box-sizing: border-box;
+}
+
+.dsh-hub-app *, .dsh-hub-app *::before, .dsh-hub-app *::after {
+  box-sizing: border-box;
+}
+
+.dsh-hub-app[data-hub-theme="starlight"] {
+  --hub-shell-bg: linear-gradient(180deg, #101729 0%, #0b1120 56%, #090e1b 100%);
+  --hub-chrome-bg: rgba(14, 21, 38, 0.95);
+  --hub-card-bg: rgba(19, 28, 49, 0.88);
+  --hub-card-subtle: rgba(148, 175, 224, 0.07);
+  --hub-input-bg: rgba(15, 23, 42, 0.92);
+  --hub-border: rgba(148, 175, 224, 0.18);
+  --hub-border-strong: rgba(230, 195, 115, 0.34);
+  --hub-text: #edf2fc;
+  --hub-text-2: #a5b4d2;
+  --hub-text-muted: #7688ab;
+  --hub-gold: #e6c373;
+  --hub-gold-soft: rgba(230, 195, 115, 0.15);
+  --hub-gold-border: rgba(230, 195, 115, 0.36);
+  --hub-hover: rgba(164, 188, 232, 0.11);
+  --hub-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --hub-shadow-hover: 0 8px 22px rgba(0, 0, 0, 0.42);
+
+  --hub-c-done: #34d399;
+  --hub-c-active: #60c6ff;
+  --hub-c-decision: #fbbf24;
+  --hub-c-corr: #c084fc;
+  --hub-c-blocked: #f87171;
+  --hub-c-muted: #8495b8;
+}
+
+/* Header & Navigation */
+.dsh-hub-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 18px;
+  background: var(--hub-chrome-bg);
+  border-bottom: 1px solid var(--hub-border);
+  backdrop-filter: blur(10px);
+  flex-wrap: wrap;
+  z-index: 6;
+}
+
+.dsh-hub-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.dsh-hub-sigil {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--hub-gold-soft);
+  border: 1px solid var(--hub-gold-border);
+  color: var(--hub-gold);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.dsh-hub-title-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dsh-hub-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: var(--hub-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dsh-hub-subtitle {
+  font-size: 11.5px;
+  color: var(--hub-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dsh-hub-nav-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dsh-hub-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--hub-card-subtle);
+  border: 1px solid var(--hub-border);
+}
+
+.dsh-hub-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--hub-text-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.dsh-hub-tab:hover {
+  color: var(--hub-text);
+  background: var(--hub-hover);
+}
+
+.dsh-hub-tab.is-active {
+  background: var(--hub-card-bg);
+  color: var(--hub-text);
+  font-weight: 600;
+  border-color: var(--hub-border);
+  box-shadow: 0 1px 4px rgba(64, 48, 26, 0.08);
+}
+
+.dsh-hub-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--hub-gold-soft);
+  color: var(--hub-gold);
+}
+
+/* Hub Buttons & Pills */
+.dsh-hub-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-card-bg);
+  color: var(--hub-text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.dsh-hub-btn:hover:not(:disabled) {
+  background: var(--hub-hover);
+  border-color: var(--hub-border-strong);
+}
+
+.dsh-hub-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.dsh-hub-btn.is-primary {
+  background: var(--hub-gold);
+  border-color: transparent;
+  color: #fffdf9;
+  font-weight: 600;
+}
+
+.dsh-hub-app[data-hub-theme="starlight"] .dsh-hub-btn.is-primary {
+  color: #161108;
+}
+
+.dsh-hub-btn.is-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.dsh-hub-btn.is-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--hub-text-2);
+}
+
+.dsh-hub-btn.is-ghost:hover:not(:disabled) {
+  background: var(--hub-hover);
+  color: var(--hub-text);
+}
+
+.dsh-hub-btn.is-xs {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  border-radius: 6px;
+}
+
+.dsh-hub-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-card-bg);
+  color: var(--hub-text-2);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.dsh-hub-icon-btn:hover {
+  background: var(--hub-hover);
+  color: var(--hub-text);
+  border-color: var(--hub-border-strong);
+}
+
+/* Quick Drop + Piercing Search Dock */
+.dsh-hub-dock {
+  flex: none;
+  padding: 12px 18px 10px;
+  border-bottom: 1px solid var(--hub-border);
+  background: color-mix(in srgb, var(--hub-chrome-bg) 88%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.dsh-hub-dock-inputs {
+  display: grid;
+  grid-template-columns: minmax(260px, 1.45fr) minmax(220px, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+
+@container guildhub (max-width: 760px) {
+  .dsh-hub-dock-inputs {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dsh-hub-drop-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--hub-gold-border);
+  background: var(--hub-input-bg);
+  box-shadow: 0 1px 4px rgba(169, 119, 40, 0.08);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.dsh-hub-drop-box:focus-within {
+  border-color: var(--hub-gold);
+  box-shadow: 0 0 0 3px var(--hub-gold-soft);
+}
+
+.dsh-hub-drop-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--hub-text);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  padding: 5px 0;
+  outline: none;
+}
+
+.dsh-hub-drop-input::placeholder {
+  color: var(--hub-text-muted);
+}
+
+.dsh-hub-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-input-bg);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.dsh-hub-search-box:focus-within {
+  border-color: var(--hub-c-active);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--hub-c-active) 14%, transparent);
+}
+
+.dsh-hub-search-icon {
+  color: var(--hub-text-muted);
+  display: inline-flex;
+  align-items: center;
+  margin-right: 7px;
+  flex: none;
+}
+
+.dsh-hub-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--hub-text);
+  font-family: inherit;
+  font-size: 12.5px;
+  padding: 7px 0;
+  outline: none;
+}
+
+.dsh-hub-search-input::placeholder {
+  color: var(--hub-text-muted);
+}
+
+.dsh-hub-search-clear {
+  border: none;
+  background: transparent;
+  color: var(--hub-text-muted);
+  cursor: pointer;
+  padding: 2px 5px;
+  font-size: 14px;
+  line-height: 1;
+  border-radius: 4px;
+}
+
+.dsh-hub-search-clear:hover {
+  color: var(--hub-text);
+  background: var(--hub-hover);
+}
+
+/* Adapter Strip */
+.dsh-hub-adapters {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.dsh-hub-adapter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-card-bg);
+  font-size: 11.5px;
+  color: var(--hub-text-2);
+}
+
+.dsh-hub-adapter-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--hub-c-done);
+  flex: none;
+}
+
+.dsh-hub-adapter-role {
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--hub-gold-soft);
+  color: var(--hub-gold);
+  font-weight: 600;
+}
+
+.dsh-hub-adapter-summary {
+  color: var(--hub-text-muted);
+}
+
+/* Fallback & Toast Banners */
+.dsh-hub-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--hub-gold-border);
+  background: var(--hub-gold-soft);
+  color: var(--hub-text);
+  font-size: 12.5px;
+  flex-wrap: wrap;
+}
+
+.dsh-hub-banner.is-error {
+  border-bottom-color: color-mix(in srgb, var(--hub-c-blocked) 40%, var(--hub-border));
+  background: color-mix(in srgb, var(--hub-c-blocked) 10%, var(--hub-card-bg));
+}
+
+.dsh-hub-banner-text {
+  flex: 1;
+  min-width: 200px;
+}
+
+/* Scrollable Main Content */
+.dsh-hub-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 16px 18px 40px;
+}
+
+/* Piercing Search Overlay Panel */
+.dsh-hub-search-panel {
+  margin-bottom: 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--hub-c-active) 34%, var(--hub-border));
+  background: var(--hub-card-bg);
+  box-shadow: var(--hub-shadow);
+  overflow: hidden;
+}
+
+.dsh-hub-search-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--hub-border);
+  background: color-mix(in srgb, var(--hub-c-active) 7%, var(--hub-card-bg));
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--hub-text);
+}
+
+.dsh-hub-hit-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.dsh-hub-hit-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--hub-border);
+}
+
+.dsh-hub-hit-row:last-child {
+  border-bottom: none;
+}
+
+.dsh-hub-hit-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.dsh-hub-hit-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.dsh-hub-hit-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--hub-text);
+  word-break: break-word;
+}
+
+.dsh-hub-hit-excerpt {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--hub-text-2);
+  word-break: break-word;
+}
+
+.dsh-hub-hit-meta {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--hub-text-muted);
+  font-family: var(--hub-font-mono);
+}
+
+/* Two-column Hub Grid */
+.dsh-hub-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(300px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.dsh-hub-grid.is-even {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+@container guildhub (max-width: 880px) {
+  .dsh-hub-grid,
+  .dsh-hub-grid.is-even {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dsh-hub-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* Section Card Shell */
+.dsh-hub-section {
+  border-radius: 13px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-card-bg);
+  box-shadow: var(--hub-shadow);
+  overflow: hidden;
+}
+
+.dsh-hub-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--hub-border);
+  background: var(--hub-card-subtle);
+  flex-wrap: wrap;
+}
+
+.dsh-hub-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--hub-text);
+}
+
+.dsh-hub-section-sub {
+  font-size: 11.5px;
+  color: var(--hub-text-muted);
+}
+
+.dsh-hub-section-body {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Inbox Entry Card */
+.dsh-hub-entry {
+  border-radius: 10px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-input-bg);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 130ms ease, box-shadow 130ms ease;
+}
+
+.dsh-hub-entry:hover {
+  border-color: var(--hub-border-strong);
+  box-shadow: var(--hub-shadow-hover);
+}
+
+.dsh-hub-entry-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dsh-hub-entry-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dsh-hub-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  background: var(--hub-card-subtle);
+  color: var(--hub-text-2);
+  border: 1px solid var(--hub-border);
+}
+
+.dsh-hub-badge.is-gold {
+  background: var(--hub-gold-soft);
+  color: var(--hub-gold);
+  border-color: var(--hub-gold-border);
+}
+
+.dsh-hub-badge.is-active {
+  background: color-mix(in srgb, var(--hub-c-active) 13%, var(--hub-card-bg));
+  color: var(--hub-c-active);
+  border-color: color-mix(in srgb, var(--hub-c-active) 34%, var(--hub-border));
+}
+
+.dsh-hub-badge.is-done {
+  background: color-mix(in srgb, var(--hub-c-done) 13%, var(--hub-card-bg));
+  color: var(--hub-c-done);
+  border-color: color-mix(in srgb, var(--hub-c-done) 34%, var(--hub-border));
+}
+
+.dsh-hub-badge.is-decision {
+  background: color-mix(in srgb, var(--hub-c-decision) 15%, var(--hub-card-bg));
+  color: var(--hub-c-decision);
+  border-color: color-mix(in srgb, var(--hub-c-decision) 38%, var(--hub-border));
+}
+
+.dsh-hub-badge.is-missing {
+  background: color-mix(in srgb, var(--hub-c-muted) 12%, var(--hub-card-bg));
+  color: var(--hub-text-muted);
+  border-color: var(--hub-border);
+}
+
+.dsh-hub-entry-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--hub-text);
+  word-break: break-word;
+}
+
+.dsh-hub-entry-text {
+  font-size: 12.5px;
+  color: var(--hub-text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.dsh-hub-entry-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dsh-hub-action-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Inline Route Box */
+.dsh-hub-route-box {
+  margin-top: 2px;
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--hub-gold-border);
+  background: var(--hub-card-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dsh-hub-sink-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.dsh-hub-sink-pill {
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-card-bg);
+  color: var(--hub-text-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dsh-hub-sink-pill.is-selected {
+  background: var(--hub-gold-soft);
+  border-color: var(--hub-gold);
+  color: var(--hub-gold);
+  font-weight: 600;
+}
+
+.dsh-hub-route-controls {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.dsh-hub-select, .dsh-hub-inline-input {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-input-bg);
+  color: var(--hub-text);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+  min-width: 140px;
+}
+
+.dsh-hub-select:focus, .dsh-hub-inline-input:focus {
+  border-color: var(--hub-gold);
+}
+
+.dsh-hub-inline-input {
+  flex: 1;
+  min-width: 120px;
+}
+
+/* Collapsible Drawer-like Subsections (Routed & Dormant) */
+.dsh-hub-collapse-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border: none;
+  background: var(--hub-card-subtle);
+  color: var(--hub-text);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.dsh-hub-collapse-head:hover {
+  background: var(--hub-hover);
+}
+
+.dsh-hub-routed-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-input-bg);
+  flex-wrap: wrap;
+}
+
+.dsh-hub-peek-lamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1.5px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--hub-border);
+}
+
+.dsh-hub-peek-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.dsh-hub-peek-lamp.is-active {
+  color: var(--hub-c-active);
+  background: color-mix(in srgb, var(--hub-c-active) 12%, var(--hub-card-bg));
+  border-color: color-mix(in srgb, var(--hub-c-active) 35%, var(--hub-border));
+}
+.dsh-hub-peek-lamp.is-active .dsh-hub-peek-dot { background: var(--hub-c-active); }
+
+.dsh-hub-peek-lamp.is-done {
+  color: var(--hub-c-done);
+  background: color-mix(in srgb, var(--hub-c-done) 12%, var(--hub-card-bg));
+  border-color: color-mix(in srgb, var(--hub-c-done) 35%, var(--hub-border));
+}
+.dsh-hub-peek-lamp.is-done .dsh-hub-peek-dot { background: var(--hub-c-done); }
+
+.dsh-hub-peek-lamp.is-missing {
+  color: var(--hub-text-muted);
+  background: var(--hub-card-subtle);
+  border-color: var(--hub-border);
+}
+.dsh-hub-peek-lamp.is-missing .dsh-hub-peek-dot { background: var(--hub-text-muted); }
+
+.dsh-hub-peek-lamp.is-unknown {
+  color: var(--hub-gold);
+  background: var(--hub-gold-soft);
+  border-color: var(--hub-gold-border);
+}
+.dsh-hub-peek-lamp.is-unknown .dsh-hub-peek-dot { background: var(--hub-gold); }
+
+/* Quiet Dormant Capsule */
+.dsh-hub-dormant-capsule {
+  border-radius: 12px;
+  border: 1px dashed var(--hub-border);
+  background: color-mix(in srgb, var(--hub-card-bg) 70%, transparent);
+  overflow: hidden;
+}
+
+/* Federated Workspace Cards */
+.dsh-hub-ws-card {
+  border-radius: 11px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-input-bg);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dsh-hub-ws-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dsh-hub-ws-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--hub-text);
+}
+
+.dsh-hub-root-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dsh-hub-root-item {
+  border-radius: 8px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-card-bg);
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dsh-hub-root-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+}
+
+.dsh-hub-root-trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--hub-text);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dsh-hub-root-trigger:hover {
+  color: var(--hub-gold);
+}
+
+.dsh-hub-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--hub-c-muted);
+}
+
+.dsh-hub-status-dot.s-running { background: var(--hub-c-active); }
+.dsh-hub-status-dot.s-accepted { background: var(--hub-c-done); }
+.dsh-hub-status-dot.s-needs_decision { background: var(--hub-c-decision); }
+.dsh-hub-status-dot.s-blocked { background: var(--hub-c-blocked); }
+.dsh-hub-status-dot.s-correction { background: var(--hub-c-corr); }
+
+.dsh-hub-decision-hint {
+  font-size: 11.5px;
+  color: var(--hub-c-decision);
+  padding-left: 15px;
+}
+
+.dsh-hub-l1-list {
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border-left: 1.5px solid var(--hub-border);
+  margin-left: 3px;
+}
+
+.dsh-hub-l1-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--hub-text-2);
+}
+
+.dsh-hub-l1-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-hub-rule-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding-top: 3px;
+  border-top: 1px dashed var(--hub-border);
+}
+
+.dsh-hub-rule-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--hub-card-subtle);
+  color: var(--hub-text-2);
+}
+
+.dsh-hub-empty {
+  padding: 24px 16px;
+  text-align: center;
+  border-radius: 10px;
+  border: 1px dashed var(--hub-border);
+  color: var(--hub-text-muted);
+  font-size: 12.5px;
+}
 `
+
+    // ---- Hub Inline SVG Icons ----
+    function HubSigilIcon({ size = 16 }) {
+      return h(
+        'svg',
+        { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+        h('circle', { cx: '8', cy: '4', r: '2.1', stroke: 'currentColor', strokeWidth: '1.35' }),
+        h('circle', { cx: '3.8', cy: '11.8', r: '1.8', stroke: 'currentColor', strokeWidth: '1.3' }),
+        h('circle', { cx: '12.2', cy: '11.8', r: '1.8', stroke: 'currentColor', strokeWidth: '1.3' }),
+        h('path', {
+          d: 'M8 6.1V8.4M8 8.4L5 10.5M8 8.4L11 10.5',
+          stroke: 'currentColor',
+          strokeWidth: '1.3',
+          strokeLinecap: 'round',
+        }),
+      )
+    }
+
+    function SunMoonIcon({ size = 14 }) {
+      return h(
+        'svg',
+        { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+        h('path', {
+          d: 'M12.6 9.8A5 5 0 0 1 6.2 3.4a5.2 5.2 0 1 0 6.4 6.4Z',
+          stroke: 'currentColor',
+          strokeWidth: '1.35',
+          strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    function RouteIcon({ size = 13 }) {
+      return h(
+        'svg',
+        { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+        h('path', {
+          d: 'M2.5 8H12.5M9.5 5L12.8 8L9.5 11',
+          stroke: 'currentColor',
+          strokeWidth: '1.4',
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    function LeafBookIcon({ size = 14 }) {
+      return h(
+        'svg',
+        { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+        h('path', {
+          d: 'M3 3.5C5.2 3.5 7 4.2 8 5.4C9 4.2 10.8 3.5 13 3.5V12C10.8 12 9 12.6 8 13.5C7 12.6 5.2 12 3 12V3.5Z',
+          stroke: 'currentColor',
+          strokeWidth: '1.3',
+          strokeLinejoin: 'round',
+        }),
+        h('path', { d: 'M8 5.4V13.4', stroke: 'currentColor', strokeWidth: '1.2' }),
+      )
+    }
+
+    function SparkInboxIcon({ size = 14 }) {
+      return h(
+        'svg',
+        { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+        h('path', {
+          d: 'M2.5 9.2L4.2 3.5H11.8L13.5 9.2V12.5H2.5V9.2Z',
+          stroke: 'currentColor',
+          strokeWidth: '1.3',
+          strokeLinejoin: 'round',
+        }),
+        h('path', {
+          d: 'M2.8 9.2H5.8L6.7 10.6H9.3L10.2 9.2H13.2',
+          stroke: 'currentColor',
+          strokeWidth: '1.3',
+          strokeLinejoin: 'round',
+        }),
+      )
+    }
 
     // ---- Crisp Inline SVG Icons ----
     function ShieldTreeIcon({ size = 16 }) {
@@ -2417,7 +3520,7 @@ window.__ModuleLoader__.load({
               : h('input', {
                   className: 'dsh-guild-input',
                   value: cwd,
-                  placeholder: '/root/work/...',
+                  placeholder: '/path/to/workspace',
                   onChange: (e) => setCwd(e.target.value),
                 }),
           ),
@@ -3289,8 +4392,8 @@ window.__ModuleLoader__.load({
       )
     }
 
-    // ---- Main V2 Guild Board Page ----
-    function GuildBoardPage({ store, onOpenSession }) {
+    // ---- Main V2 Guild Board Page (Legacy Compatibility Board) ----
+    function GuildBoardPage({ store, onOpenSession, embedded = false }) {
       const uiState = useStore(store)
       const [showSubmitModal, setShowSubmitModal] = useState(false)
       const [showFrontdeskDrawer, setShowFrontdeskDrawer] = useState(false)
@@ -3428,7 +4531,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { className: 'dsh-guild-app' },
+        { className: `dsh-guild-app${embedded ? ' is-embedded' : ''}` },
         // 1. Top Header Bar
         h(
           'header',
@@ -3869,10 +4972,1594 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // ======================================================================
+    // INTENT TREE · GUILD HUB (Global Intake, Routing, Awareness & Sediment)
+    // ======================================================================
+    const HUB_THEME_STORAGE_KEY = 'dsh-guild-hub-theme'
+
+    function readInitialHubTheme() {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          const saved = localStorage.getItem(HUB_THEME_STORAGE_KEY)
+          if (saved === 'parchment' || saved === 'starlight') return saved
+          const itTheme = localStorage.getItem('dsh-it-theme')
+          if (itTheme === 'parchment' || itTheme === 'starlight') return itTheme
+        }
+      } catch {}
+      return 'parchment'
+    }
+
+    function saveHubTheme(theme) {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(HUB_THEME_STORAGE_KEY, theme)
+        }
+      } catch {}
+    }
+
+    function baseNameOfPath(p) {
+      if (!p) return ''
+      const clean = String(p).replace(/[\\/]+$/, '')
+      const idx = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'))
+      return idx >= 0 ? clean.slice(idx + 1) : clean
+    }
+
+    function normalizeSourceLabel(sourceKind) {
+      const k = String(sourceKind || '').toLowerCase()
+      if (!k || k === 'user' || k === 'manual' || k === 'quick' || k === 'quick-drop') return '随手记'
+      if (k === 'daily' || k === 'weekly' || k === 'awareness' || k === 'daily-report') return '觉照断点'
+      if (k === 'sediment' || k === 'note' || k === 'notes' || k === 'inbox') return '沉淀反哺'
+      if (k === 'workspace-intent-tree' || k === 'intent-tree' || k === 'workspace') return '意图树回流'
+      if (k === 'session') return '会话'
+      if (k === 'hub') return '集散池'
+      return sourceKind
+    }
+
+    function normalizeAdapterRoles(roles) {
+      const list = Array.isArray(roles) ? roles.map(r => String(r).toLowerCase()) : []
+      const hasSource = list.includes('source')
+      const hasSink = list.includes('sink')
+      if (hasSource && hasSink) return '来⇄去'
+      if (hasSource) return '来处'
+      if (hasSink) return '去处'
+      return '观察'
+    }
+
+    function resolveSinkId(adapters, category) {
+      const list = Array.isArray(adapters) ? adapters : []
+      const sinks = list.filter(a => !Array.isArray(a?.roles) || a.roles.includes('sink'))
+      if (category === 'workspace') {
+        const hit = sinks.find(a => /intent|workspace/i.test(String(a?.id || '')))
+        return hit?.id || 'intent-tree'
+      }
+      if (category === 'sediment') {
+        const hit = sinks.find(a => /sediment|note|inbox|river/i.test(String(a?.id || '')))
+        return hit?.id || 'sediment'
+      }
+      if (category === 'session') {
+        const hit = sinks.find(a => /session|chat/i.test(String(a?.id || '')))
+        return hit?.id || 'session'
+      }
+      return category
+    }
+
+    function detectSuggestedCategory(suggestedSink) {
+      const s = String(suggestedSink || '').toLowerCase()
+      if (!s) return null
+      if (/intent|workspace/.test(s)) return 'workspace'
+      if (/sediment|note|inbox/.test(s)) return 'sediment'
+      if (/session/.test(s)) return 'session'
+      return null
+    }
+
+    function formatSuggestedSinkLabel(suggestedSink) {
+      const cat = detectSuggestedCategory(suggestedSink)
+      if (cat === 'workspace') return '建议 → 工作区意图树'
+      if (cat === 'sediment') return '建议 → 沉淀整理'
+      if (cat === 'session') return '建议 → 会话待收'
+      return suggestedSink ? `建议 → ${suggestedSink}` : ''
+    }
+
+    function normalizePeek(entry) {
+      const routes = Array.isArray(entry?.routes) ? entry.routes : []
+      const lastRoute = routes.length > 0 ? routes[routes.length - 1] : (entry?.route || entry?.lastRoute || null)
+      const raw = entry?.peek || lastRoute?.peek || null
+      const statusRaw = String(raw?.status || raw?.state || '').toLowerCase()
+      const summary = raw?.summary || raw?.detail || raw?.label || ''
+
+      if (['active', 'running', 'open', 'in_progress', 'pending', 'needs_decision', 'alive', 'queued', 'debt', 'blocked'].includes(statusRaw)) {
+        return { kind: 'active', label: raw?.label || (statusRaw === 'debt' ? '待点亮' : '活跃'), summary }
+      }
+      if (['completed', 'done', 'accepted', 'finished', 'resolved', 'settled'].includes(statusRaw)) {
+        return { kind: 'done', label: raw?.label || '已完成', summary }
+      }
+      if (['missing', 'gone', 'deleted', 'not_found', 'lost', 'archived', 'uninitialized'].includes(statusRaw) || raw?.exists === false) {
+        return { kind: 'missing', label: raw?.label || '已消失', summary }
+      }
+      return { kind: 'unknown', label: raw?.label || '已流转', summary }
+    }
+
+    function normalizeRouteSummary(entry) {
+      const routes = Array.isArray(entry?.routes) ? entry.routes : []
+      const r = routes.length > 0 ? routes[routes.length - 1] : (entry?.route || entry?.lastRoute || null)
+      if (!r) return '已分流'
+      const cat = detectSuggestedCategory(r.sinkId)
+      const sinkName = cat === 'workspace'
+        ? '工作区意图树'
+        : cat === 'sediment'
+          ? '沉淀整理'
+          : cat === 'session'
+            ? '会话待收'
+            : (r.sinkLabel || r.sinkId || '目标')
+      const targetName = r.targetLabel || baseNameOfPath(r.target) || r.target || ''
+      const modeName = r.mode === 'open' ? '开放灵感' : r.mode === 'node' ? '意图节点' : ''
+      return [sinkName, targetName, modeName].filter(Boolean).join(' · ')
+    }
+
+    function normalizeHit(hit, idx) {
+      const kind = String(hit?.kind || hit?.sourceKind || hit?.source || hit?.adapterId || 'hub').toLowerCase()
+      const title = hit?.title || hit?.text || hit?.label || hit?.id || `结果 ${idx + 1}`
+      const rawExcerpt = hit?.excerpt || hit?.snippet || (hit?.title && hit?.text && hit.text !== hit.title ? hit.text : '')
+      const location = hit?.workspaceName || baseNameOfPath(hit?.workspace) || baseNameOfPath(hit?.path || hit?.sourceFile) || ''
+      const sessionId = hit?.sessionId || (kind === 'session' ? hit?.id : null)
+      return {
+        key: hit?.id || `${kind}-${idx}`,
+        kind,
+        kindLabel: normalizeSourceLabel(kind),
+        title: String(title),
+        excerpt: String(rawExcerpt || ''),
+        location,
+        path: hit?.path || hit?.sourceFile || hit?.workspace || '',
+        sessionId,
+        raw: hit,
+      }
+    }
+
+    function createHubStore() {
+      let state = {
+        loading: false,
+        loaded: false,
+        error: null,
+        legacyFallback: false,
+        activeTab: 'hub', // 'hub' | 'awareness' | 'legacy'
+        overview: null,
+        query: '',
+        queryLoading: false,
+        queryHits: [],
+        queryError: null,
+        toast: null, // { text, type: 'info' | 'error' }
+        busyKey: null,
+      }
+      const listeners = new Set()
+      let inflightOverview = null
+      let querySeq = 0
+
+      function emit() {
+        for (const fn of listeners) {
+          try { fn(state) } catch {}
+        }
+      }
+
+      function setState(patch) {
+        state = { ...state, ...patch }
+        emit()
+      }
+
+      async function requestHubJson(url, opts = {}) {
+        const res = await fetch(url, {
+          credentials: 'same-origin',
+          ...opts,
+          headers: {
+            'content-type': 'application/json',
+            ...(opts.headers || {}),
+          },
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok || data.ok === false) {
+          const err = new Error(data?.error?.message || `HTTP ${res.status}`)
+          err.status = res.status
+          err.code = data?.error?.code
+          throw err
+        }
+        return data
+      }
+
+      async function fetchOverview({ silent = false, q = '', status = '' } = {}) {
+        if (inflightOverview) return inflightOverview
+        if (!silent && !state.loaded) setState({ loading: true, error: null })
+        const params = new URLSearchParams()
+        if (q) params.set('q', q)
+        if (status) params.set('status', status)
+        const qs = params.toString()
+        const url = `/api/dsh-guild/hub/overview${qs ? `?${qs}` : ''}`
+
+        inflightOverview = (async () => {
+          try {
+            const data = await requestHubJson(url)
+            const patch = {
+              loading: false,
+              loaded: true,
+              error: null,
+              legacyFallback: false,
+              overview: data,
+            }
+            if (q && data?.query && Array.isArray(data.query.hits)) {
+              patch.queryHits = data.query.hits
+            }
+            setState(patch)
+            return data
+          } catch (err) {
+            if (err && (err.status === 404 || err.status === 501)) {
+              setState({
+                loading: false,
+                loaded: true,
+                error: null,
+                legacyFallback: true,
+              })
+              return null
+            }
+            setState({
+              loading: false,
+              error: err instanceof Error ? err.message : String(err),
+            })
+            return null
+          } finally {
+            inflightOverview = null
+          }
+        })()
+        return inflightOverview
+      }
+
+      async function emitEntry(payload) {
+        setState({ busyKey: 'emit' })
+        try {
+          const res = await requestHubJson('/api/dsh-guild/hub/emit', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          })
+          await fetchOverview({ silent: true })
+          return res
+        } finally {
+          setState({ busyKey: null })
+        }
+      }
+
+      async function routeEntry(payload) {
+        setState({ busyKey: `route:${payload.entryId}` })
+        try {
+          const res = await requestHubJson('/api/dsh-guild/hub/route', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          })
+          await fetchOverview({ silent: true })
+          return res
+        } finally {
+          setState({ busyKey: null })
+        }
+      }
+
+      async function setEntryState(payload) {
+        setState({ busyKey: `state:${payload.entryId}` })
+        try {
+          const res = await requestHubJson('/api/dsh-guild/hub/state', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          })
+          await fetchOverview({ silent: true })
+          return res
+        } finally {
+          setState({ busyKey: null })
+        }
+      }
+
+      async function scanDaily(payload = {}) {
+        setState({ busyKey: payload.keys?.length === 1 ? `daily:${payload.keys[0]}` : 'daily:all' })
+        try {
+          const res = await requestHubJson('/api/dsh-guild/hub/scan-daily', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          })
+          await fetchOverview({ silent: true })
+          return res
+        } finally {
+          setState({ busyKey: null })
+        }
+      }
+
+      async function runQuery(rawQuery) {
+        const q = String(rawQuery ?? '')
+        setState({ query: q })
+        const trimmed = q.trim()
+        if (!trimmed) {
+          querySeq += 1
+          setState({ queryLoading: false, queryHits: [], queryError: null })
+          return { ok: true, q: '', hits: [] }
+        }
+        const seq = ++querySeq
+        setState({ queryLoading: true, queryError: null })
+        try {
+          const data = await requestHubJson(`/api/dsh-guild/hub/query?q=${encodeURIComponent(trimmed)}`)
+          if (seq === querySeq) {
+            setState({
+              queryLoading: false,
+              queryHits: Array.isArray(data.hits) ? data.hits : [],
+              queryError: null,
+            })
+          }
+          return data
+        } catch (err) {
+          if (seq === querySeq) {
+            setState({
+              queryLoading: false,
+              queryError: err instanceof Error ? err.message : String(err),
+            })
+          }
+          return null
+        }
+      }
+
+      function showToast(text, type = 'info') {
+        setState({ toast: text ? { text, type } : null })
+      }
+
+      async function retryHub() {
+        setState({ legacyFallback: false, activeTab: 'hub', error: null })
+        return fetchOverview({ silent: false })
+      }
+
+      function subscribe(fn) {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      }
+
+      return {
+        getState: () => state,
+        setState,
+        subscribe,
+        fetchOverview,
+        emitEntry,
+        routeEntry,
+        setEntryState,
+        scanDaily,
+        runQuery,
+        showToast,
+        retryHub,
+      }
+    }
+
+    function useHubStore(hubStore) {
+      const [, force] = useState(0)
+      useEffect(() => hubStore.subscribe(() => force(n => n + 1)), [hubStore])
+      return hubStore.getState()
+    }
+
+    // ---- Hub Inbox Entry Card with 1-click Inline Routing ----
+    function HubInboxEntryCard({ entry, overview, busyKey, onRoute, onSetState }) {
+      const suggestedCat = detectSuggestedCategory(entry.suggestedSink)
+      const [routingOpen, setRoutingOpen] = useState(false)
+      const [sinkCat, setSinkCat] = useState(suggestedCat || 'workspace')
+      const workspaces = overview?.workspaces || []
+      const sedimentTargets = (overview?.sediment?.targets && overview.sediment.targets.length > 0)
+        ? overview.sediment.targets
+        : [{ id: 'inbox', label: '顺手便签 (inbox.md)' }]
+      const sessions = overview?.sessions || []
+
+      const [wsTarget, setWsTarget] = useState(() => workspaces[0]?.workspace || '')
+      const [wsMode, setWsMode] = useState('node')
+      const [sedTarget, setSedTarget] = useState(() => sedimentTargets[0]?.id || 'inbox')
+      const [sessTarget, setSessTarget] = useState(() => {
+        const active = sessions.find(s => s.isActive)
+        return active?.id || sessions[0]?.id || ''
+      })
+      const [note, setNote] = useState('')
+
+      useEffect(() => {
+        if (!wsTarget && workspaces[0]?.workspace) setWsTarget(workspaces[0].workspace)
+      }, [workspaces, wsTarget])
+
+      useEffect(() => {
+        if (!sedTarget && sedimentTargets[0]?.id) setSedTarget(sedimentTargets[0].id)
+      }, [sedimentTargets, sedTarget])
+
+      useEffect(() => {
+        if (!sessTarget && sessions[0]?.id) {
+          const active = sessions.find(s => s.isActive)
+          setSessTarget(active?.id || sessions[0].id)
+        }
+      }, [sessions, sessTarget])
+
+      const isBusy = busyKey === `route:${entry.id}` || busyKey === `state:${entry.id}`
+      const showSeparateText = entry.text && entry.title && entry.text.trim() !== entry.title.trim()
+
+      async function handleConfirmRoute() {
+        const sinkId = resolveSinkId(overview?.adapters, sinkCat)
+        let target = ''
+        let mode = undefined
+        if (sinkCat === 'workspace') {
+          target = wsTarget || workspaces[0]?.workspace || ''
+          mode = wsMode
+        } else if (sinkCat === 'sediment') {
+          target = sedTarget || sedimentTargets[0]?.id || 'inbox'
+        } else if (sinkCat === 'session') {
+          target = sessTarget || sessions[0]?.id || ''
+        }
+        if (!target) return
+        const ok = await onRoute({
+          entryId: entry.id,
+          sinkId,
+          target,
+          ...(mode ? { mode } : {}),
+          ...(note.trim() ? { note: note.trim() } : {}),
+        })
+        if (ok) {
+          setRoutingOpen(false)
+          setNote('')
+        }
+      }
+
+      const currentTargetReady = sinkCat === 'workspace'
+        ? Boolean(wsTarget || workspaces[0]?.workspace)
+        : sinkCat === 'sediment'
+          ? Boolean(sedTarget || sedimentTargets[0]?.id)
+          : Boolean(sessTarget || sessions[0]?.id)
+
+      return h(
+        'article',
+        { className: 'dsh-hub-entry', 'data-hub-entry-id': entry.id },
+        h(
+          'div',
+          { className: 'dsh-hub-entry-top' },
+          h(
+            'div',
+            { className: 'dsh-hub-entry-badges' },
+            h('span', { className: 'dsh-hub-badge' }, normalizeSourceLabel(entry.sourceKind)),
+            entry.suggestedSink && h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-hub-badge is-gold',
+                style: { cursor: 'pointer' },
+                onClick: () => {
+                  if (suggestedCat) setSinkCat(suggestedCat)
+                  setRoutingOpen(true)
+                },
+                title: '点击按建议去处展开分流',
+              },
+              formatSuggestedSinkLabel(entry.suggestedSink),
+            ),
+          ),
+          entry.createdAt && h('span', { className: 'dsh-hub-section-sub' }, formatShortTime(entry.createdAt)),
+        ),
+        h('div', { className: 'dsh-hub-entry-title' }, entry.title || entry.text),
+        showSeparateText && h('div', { className: 'dsh-hub-entry-text' }, entry.text),
+        h(
+          'div',
+          { className: 'dsh-hub-entry-actions' },
+          h(
+            'div',
+            { className: 'dsh-hub-action-row' },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: `dsh-hub-btn is-xs${routingOpen ? ' is-primary' : ''}`,
+                disabled: isBusy,
+                onClick: () => setRoutingOpen(v => !v),
+              },
+              h(RouteIcon, { size: 12 }),
+              routingOpen ? '收起分流' : '就地分流',
+            ),
+          ),
+          h(
+            'div',
+            { className: 'dsh-hub-action-row' },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-hub-btn is-xs is-ghost',
+                disabled: isBusy,
+                onClick: () => onSetState(entry.id, 'dormant'),
+                title: '暂不处理，安静沉睡收纳',
+              },
+              '沉睡',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-hub-btn is-xs is-ghost',
+                disabled: isBusy,
+                onClick: () => onSetState(entry.id, 'dismissed'),
+                title: '直接收起，不再占视觉位置',
+              },
+              '收起',
+            ),
+          ),
+        ),
+
+        routingOpen && h(
+          'div',
+          { className: 'dsh-hub-route-box', 'data-hub-route-box': entry.id },
+          h(
+            'div',
+            { className: 'dsh-hub-sink-pills', role: 'radiogroup', 'aria-label': '选择分流去处' },
+            [
+              { id: 'workspace', label: '工作区意图树' },
+              { id: 'sediment', label: '沉淀整理' },
+              { id: 'session', label: '会话待收' },
+            ].map(opt =>
+              h(
+                'button',
+                {
+                  key: opt.id,
+                  type: 'button',
+                  className: `dsh-hub-sink-pill${sinkCat === opt.id ? ' is-selected' : ''}`,
+                  'aria-pressed': String(sinkCat === opt.id),
+                  onClick: () => setSinkCat(opt.id),
+                },
+                opt.label,
+              ),
+            ),
+          ),
+
+          h(
+            'div',
+            { className: 'dsh-hub-route-controls' },
+            sinkCat === 'workspace' && h(
+              React.Fragment,
+              null,
+              h(
+                'select',
+                {
+                  className: 'dsh-hub-select',
+                  'aria-label': '目标工作区',
+                  value: wsTarget,
+                  onChange: (e) => setWsTarget(e.target.value),
+                },
+                workspaces.length === 0
+                  ? h('option', { value: '' }, '暂无可用工作区')
+                  : workspaces.map(w =>
+                      h('option', { key: w.workspace, value: w.workspace }, w.name || baseNameOfPath(w.workspace)),
+                    ),
+              ),
+              h(
+                'select',
+                {
+                  className: 'dsh-hub-select',
+                  style: { minWidth: '108px' },
+                  'aria-label': '写入形态',
+                  value: wsMode,
+                  onChange: (e) => setWsMode(e.target.value),
+                },
+                h('option', { value: 'node' }, '作为意图节点'),
+                h('option', { value: 'open' }, '作为开放灵感'),
+              ),
+            ),
+
+            sinkCat === 'sediment' && h(
+              'select',
+              {
+                className: 'dsh-hub-select',
+                'aria-label': '沉淀去处',
+                value: sedTarget,
+                onChange: (e) => setSedTarget(e.target.value),
+              },
+              sedimentTargets.map(t =>
+                h('option', { key: t.id, value: t.id }, t.label || t.id),
+              ),
+            ),
+
+            sinkCat === 'session' && h(
+              'select',
+              {
+                className: 'dsh-hub-select',
+                'aria-label': '目标会话',
+                value: sessTarget,
+                onChange: (e) => setSessTarget(e.target.value),
+              },
+              sessions.length === 0
+                ? h('option', { value: '' }, '暂无可选会话')
+                : sessions.map(s =>
+                    h(
+                      'option',
+                      { key: s.id, value: s.id },
+                      `${s.isActive ? '● ' : ''}${s.title || shortId(s.id)}${s.workspace ? ` · ${baseNameOfPath(s.workspace)}` : ''}`,
+                    ),
+                  ),
+            ),
+
+            h('input', {
+              type: 'text',
+              className: 'dsh-hub-inline-input',
+              placeholder: '附言（可选）…',
+              value: note,
+              onChange: (e) => setNote(e.target.value),
+              onKeyDown: (e) => {
+                if (e.key === 'Enter' && currentTargetReady && !isBusy) {
+                  e.preventDefault()
+                  void handleConfirmRoute()
+                }
+              },
+            }),
+
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-hub-btn is-xs is-primary',
+                disabled: isBusy || !currentTargetReady,
+                onClick: handleConfirmRoute,
+              },
+              isBusy ? '分流中…' : '确认分流',
+            ),
+          ),
+        ),
+      )
+    }
+
+    // ---- Federated Workspace Overview Card (L0 + collapsible L1 + Rule Roots) ----
+    function FederatedWorkspaceCard({ ws, busyKey, onSendBackToHub }) {
+      const [expandedRoots, setExpandedRoots] = useState({})
+      const roots = Array.isArray(ws.roots) ? ws.roots : []
+      const ruleRoots = Array.isArray(ws.ruleRoots) ? ws.ruleRoots : []
+      const counts = ws.counts || {}
+      const decisionCount = counts.needsDecision ?? counts.needs_decision ?? roots.filter(r => r.status === 'needs_decision').length
+      const activeCount = counts.running ?? counts.active ?? roots.length
+
+      function toggleRoot(id) {
+        setExpandedRoots(prev => ({ ...prev, [id]: !prev[id] }))
+      }
+
+      return h(
+        'div',
+        { className: 'dsh-hub-ws-card', 'data-hub-workspace': ws.workspace },
+        h(
+          'div',
+          { className: 'dsh-hub-ws-head' },
+          h(
+            'div',
+            { style: { minWidth: 0 } },
+            h('div', { className: 'dsh-hub-ws-name' }, ws.name || baseNameOfPath(ws.workspace)),
+            ws.name && ws.workspace && baseNameOfPath(ws.workspace) !== ws.name && h(
+              'div',
+              { className: 'dsh-hub-section-sub' },
+              baseNameOfPath(ws.workspace),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'dsh-hub-entry-badges' },
+            decisionCount > 0 && h('span', { className: 'dsh-hub-badge is-decision' }, `待拍板 ${decisionCount}`),
+            h('span', { className: 'dsh-hub-badge is-active' }, `活跃 ${activeCount}`),
+          ),
+        ),
+
+        roots.length === 0
+          ? h('div', { className: 'dsh-hub-section-sub' }, '当前无进行中的 L0 主线')
+          : h(
+              'div',
+              { className: 'dsh-hub-root-list' },
+              roots.map(root => {
+                const children = Array.isArray(root.children) ? root.children : []
+                const isOpen = Boolean(expandedRoots[root.id])
+                const st = root.status || 'running'
+                return h(
+                  'div',
+                  { key: root.id, className: 'dsh-hub-root-item' },
+                  h(
+                    'div',
+                    { className: 'dsh-hub-root-row' },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dsh-hub-root-trigger',
+                        onClick: () => toggleRoot(root.id),
+                        'aria-expanded': String(isOpen),
+                      },
+                      h('span', { className: `dsh-hub-status-dot s-${st}` }),
+                      h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, root.title),
+                      children.length > 0 && h(
+                        'span',
+                        { className: 'dsh-hub-section-sub', style: { flex: 'none' } },
+                        `${isOpen ? '▾' : '▸'} ${children.length}`,
+                      ),
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dsh-hub-btn is-xs is-ghost',
+                        disabled: busyKey === 'emit',
+                        onClick: () => onSendBackToHub({
+                          title: root.title,
+                          text: root.decisionQuestion
+                            ? `[${ws.name || baseNameOfPath(ws.workspace)}] ${root.title} — 待拍板：${root.decisionQuestion}`
+                            : `[${ws.name || baseNameOfPath(ws.workspace)}] ${root.title}`,
+                          sourceKind: 'workspace-intent-tree',
+                          originPath: ws.workspace,
+                        }),
+                        title: '把这条意图送回集散池重新整理或分流',
+                      },
+                      '送回集散池',
+                    ),
+                  ),
+                  (root.status === 'needs_decision' || root.decisionQuestion) && h(
+                    'div',
+                    { className: 'dsh-hub-decision-hint' },
+                    root.decisionQuestion ? `待拍板：${root.decisionQuestion}` : '待拍板决策',
+                  ),
+                  isOpen && children.length > 0 && h(
+                    'div',
+                    { className: 'dsh-hub-l1-list' },
+                    children.map(ch =>
+                      h(
+                        'div',
+                        { key: ch.id, className: 'dsh-hub-l1-row' },
+                        h('span', { className: `dsh-hub-status-dot s-${ch.status || 'debt'}` }),
+                        h('span', { className: 'dsh-hub-l1-title', title: ch.title }, ch.title),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'dsh-hub-btn is-xs is-ghost',
+                            disabled: busyKey === 'emit',
+                            onClick: () => onSendBackToHub({
+                              title: ch.title,
+                              text: `[${ws.name || baseNameOfPath(ws.workspace)} / ${root.title}] ${ch.title}`,
+                              sourceKind: 'workspace-intent-tree',
+                              originPath: ws.workspace,
+                            }),
+                          },
+                          '送回池',
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              }),
+            ),
+
+        ruleRoots.length > 0 && h(
+          'div',
+          { className: 'dsh-hub-rule-strip' },
+          ruleRoots.map(rr => {
+            const cnt = rr.count ?? rr.totalTrees ?? (Array.isArray(rr.rootIds) ? rr.rootIds.length : 0)
+            return h(
+              'span',
+              { key: rr.id || rr.title, className: 'dsh-hub-rule-pill' },
+              h('span', null, rr.title || rr.label || rr.id),
+              h('strong', null, String(cnt)),
+            )
+          }),
+        ),
+      )
+    }
+
+    // ---- Tab 2: Awareness Daily/Weekly + Sediment Riverbed ----
+    function HubAwarenessSedimentTab({ overview, busyKey, onScanDaily, onEmit }) {
+      const [reportsOpen, setReportsOpen] = useState(false)
+      const daily = overview?.daily || {}
+      const pendingItems = Array.isArray(daily.pendingItems) ? daily.pendingItems : []
+      const reports = Array.isArray(daily.reports) ? daily.reports : []
+      const sediment = overview?.sediment || {}
+      const sedEntries = Array.isArray(sediment.entries) ? sediment.entries : []
+      const sedTargets = Array.isArray(sediment.targets) ? sediment.targets : []
+      const unaddedCount = pendingItems.filter(it => !it.alreadyInHub).length
+
+      return h(
+        'div',
+        { className: 'dsh-hub-grid is-even' },
+        // Left: Daily & Weekly Awareness Breakpoints
+        h(
+          'section',
+          { className: 'dsh-hub-section', 'data-hub-section': 'daily-awareness' },
+          h(
+            'div',
+            { className: 'dsh-hub-section-head' },
+            h(
+              'div',
+              null,
+              h('h2', { className: 'dsh-hub-section-title' }, h(ClockIcon, { size: 14 }), '每日 / 每周觉照断点'),
+              h(
+                'div',
+                { className: 'dsh-hub-section-sub' },
+                daily.latestDate
+                  ? `最新觉照 ${daily.latestDate}${daily.latestPath ? ` · ${baseNameOfPath(daily.latestPath)}` : ''}`
+                  : '从日报与周报拾取尚未收口的小尾巴',
+              ),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-hub-btn is-xs is-primary',
+                disabled: unaddedCount === 0 || busyKey === 'daily:all',
+                onClick: () => onScanDaily({}),
+              },
+              busyKey === 'daily:all' ? '收入中…' : `一键收入集散池${unaddedCount > 0 ? `（${unaddedCount}）` : ''}`,
+            ),
+          ),
+          h(
+            'div',
+            { className: 'dsh-hub-section-body' },
+            pendingItems.length === 0
+              ? h('div', { className: 'dsh-hub-empty' }, '最新觉照里没有悬空断点，当下很清澈。')
+              : pendingItems.map(item =>
+                  h(
+                    'div',
+                    { key: item.key, className: 'dsh-hub-entry', 'data-daily-key': item.key },
+                    h(
+                      'div',
+                      { className: 'dsh-hub-entry-top' },
+                      h('span', { className: 'dsh-hub-badge is-gold' }, item.sourceFile ? baseNameOfPath(item.sourceFile) : '觉照断点'),
+                      item.alreadyInHub
+                        ? h('span', { className: 'dsh-hub-badge is-done' }, '已在集散池')
+                        : h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'dsh-hub-btn is-xs',
+                              disabled: busyKey === `daily:${item.key}`,
+                              onClick: () => onScanDaily({ keys: [item.key] }),
+                            },
+                            busyKey === `daily:${item.key}` ? '收入中…' : '收入集散池',
+                          ),
+                    ),
+                    h('div', { className: 'dsh-hub-entry-title' }, item.title || item.text),
+                    item.text && item.title && item.text.trim() !== item.title.trim() && h(
+                      'div',
+                      { className: 'dsh-hub-entry-text' },
+                      item.text,
+                    ),
+                  ),
+                ),
+
+            reports.length > 0 && h(
+              'div',
+              { className: 'dsh-hub-dormant-capsule' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dsh-hub-collapse-head',
+                  onClick: () => setReportsOpen(v => !v),
+                  'aria-expanded': String(reportsOpen),
+                },
+                h('span', null, `${reportsOpen ? '▾' : '▸'} 日报 / 周报清单（${reports.length}）`),
+                h('span', { className: 'dsh-hub-section-sub' }, reportsOpen ? '收起' : '展开查看'),
+              ),
+              reportsOpen && h(
+                'div',
+                { className: 'dsh-hub-section-body' },
+                reports.map((rep, idx) =>
+                  h(
+                    'div',
+                    { key: rep.path || rep.date || idx, className: 'dsh-hub-routed-row' },
+                    h(
+                      'div',
+                      { style: { minWidth: 0, flex: 1 } },
+                      h('div', { className: 'dsh-hub-entry-title' }, rep.title || rep.date || baseNameOfPath(rep.path)),
+                      rep.excerpt && h('div', { className: 'dsh-hub-entry-text' }, rep.excerpt),
+                      rep.path && h('div', { className: 'dsh-hub-hit-meta' }, baseNameOfPath(rep.path)),
+                    ),
+                    rep.kind && h('span', { className: 'dsh-hub-badge' }, rep.kind === 'weekly' ? '周报' : '日报'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+
+        // Right: Sediment Riverbed Index (Both Sink & Source)
+        h(
+          'section',
+          { className: 'dsh-hub-section', 'data-hub-section': 'sediment-riverbed' },
+          h(
+            'div',
+            { className: 'dsh-hub-section-head' },
+            h(
+              'div',
+              null,
+              h('h2', { className: 'dsh-hub-section-title' }, h(LeafBookIcon, { size: 14 }), '沉淀河床索引'),
+              h('div', { className: 'dsh-hub-section-sub' }, '沉淀既是集散去处，也是随时可唤醒的来处'),
+            ),
+            sedTargets.length > 0 && h(
+              'div',
+              { className: 'dsh-hub-entry-badges' },
+              sedTargets.map(t => h('span', { key: t.id, className: 'dsh-hub-badge' }, t.label || t.id)),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'dsh-hub-section-body' },
+            sedEntries.length === 0
+              ? h('div', { className: 'dsh-hub-empty' }, '河床暂无沉淀条目；在集散枢纽把条目分流到「沉淀整理」后会出现在这里。')
+              : sedEntries.map(entry =>
+                  h(
+                    'div',
+                    { key: entry.id, className: 'dsh-hub-entry', 'data-sediment-id': entry.id },
+                    h(
+                      'div',
+                      { className: 'dsh-hub-entry-top' },
+                      h(
+                        'div',
+                        { className: 'dsh-hub-entry-badges' },
+                        h('span', { className: 'dsh-hub-badge' }, entry.kind || '沉淀笔记'),
+                        entry.updatedAt && h('span', { className: 'dsh-hub-section-sub' }, formatShortTime(entry.updatedAt)),
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dsh-hub-btn is-xs',
+                          disabled: busyKey === 'emit',
+                          onClick: () => onEmit({
+                            title: entry.title,
+                            text: entry.excerpt ? `${entry.title}\n${entry.excerpt}` : entry.title,
+                            sourceKind: 'sediment',
+                            originPath: entry.path,
+                          }),
+                        },
+                        '反哺进集散池',
+                      ),
+                    ),
+                    h('div', { className: 'dsh-hub-entry-title' }, entry.title),
+                    entry.excerpt && h('div', { className: 'dsh-hub-entry-text' }, entry.excerpt),
+                    entry.path && h('div', { className: 'dsh-hub-hit-meta' }, baseNameOfPath(entry.path)),
+                  ),
+                ),
+          ),
+        ),
+      )
+    }
+
+    // ---- Main Unified Intent Tree · Guild Hub Application ----
+    function GuildHubApp({ hubStore, legacyStore, onOpenSession }) {
+      const hubState = useHubStore(hubStore)
+      const legacyState = useStore(legacyStore)
+      const [theme, setTheme] = useState(readInitialHubTheme)
+      const [dropText, setDropText] = useState('')
+      const [routedOpen, setRoutedOpen] = useState(false)
+      const [dormantOpen, setDormantOpen] = useState(false)
+      const searchTimerRef = useRef(null)
+
+      useEffect(() => {
+        void hubStore.fetchOverview({ silent: false })
+      }, [hubStore])
+
+      useEffect(() => () => {
+        if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
+      }, [])
+
+      function toggleTheme() {
+        const next = theme === 'parchment' ? 'starlight' : 'parchment'
+        setTheme(next)
+        saveHubTheme(next)
+      }
+
+      async function handleQuickDrop(ev) {
+        if (ev) ev.preventDefault()
+        const text = dropText.trim()
+        if (!text || hubState.busyKey === 'emit') return
+        try {
+          await hubStore.emitEntry({ text, sourceKind: 'user' })
+          setDropText('')
+          hubStore.showToast('已随手丢进集散池，随时可就地分流。')
+        } catch (err) {
+          hubStore.showToast(err instanceof Error ? err.message : String(err), 'error')
+        }
+      }
+
+      function handleSearchChange(val) {
+        hubStore.setState({ query: val })
+        if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
+        if (!val.trim()) {
+          void hubStore.runQuery('')
+          return
+        }
+        searchTimerRef.current = setTimeout(() => {
+          void hubStore.runQuery(val)
+        }, 160)
+      }
+
+      async function handleRoute(payload) {
+        try {
+          await hubStore.routeEntry(payload)
+          hubStore.showToast('已完成分流，可在下方「已流转回看」追踪实时状态。')
+          return true
+        } catch (err) {
+          hubStore.showToast(err instanceof Error ? err.message : String(err), 'error')
+          return false
+        }
+      }
+
+      async function handleSetState(entryId, status) {
+        try {
+          await hubStore.setEntryState({ entryId, status })
+          const msg = status === 'dormant'
+            ? '已移入沉睡收纳，不会打扰你。'
+            : status === 'dismissed'
+              ? '已安静收起。'
+              : '已重新放回流动集散池。'
+          hubStore.showToast(msg)
+        } catch (err) {
+          hubStore.showToast(err instanceof Error ? err.message : String(err), 'error')
+        }
+      }
+
+      async function handleEmitExternal(payload) {
+        try {
+          await hubStore.emitEntry(payload)
+          hubStore.showToast(`已收入集散池：${payload.title || payload.text.slice(0, 28)}`)
+        } catch (err) {
+          hubStore.showToast(err instanceof Error ? err.message : String(err), 'error')
+        }
+      }
+
+      async function handleScanDaily(payload) {
+        try {
+          const res = await hubStore.scanDaily(payload)
+          const addedCount = Array.isArray(res?.added) ? res.added.length : Number(res?.added || 0)
+          hubStore.showToast(
+            addedCount > 0
+              ? `已从觉照断点收入 ${addedCount} 条到集散池。`
+              : '所选觉照断点已在集散池中，无需重复收入。',
+          )
+        } catch (err) {
+          hubStore.showToast(err instanceof Error ? err.message : String(err), 'error')
+        }
+      }
+
+      // Graceful 404 fallback when running against an older backend before restart
+      if (hubState.legacyFallback) {
+        return h(
+          'div',
+          { className: 'dsh-hub-app', 'data-hub-theme': theme, 'data-hub-fallback': 'legacy' },
+          h(
+            'div',
+            { className: 'dsh-hub-banner', role: 'status' },
+            h(
+              'span',
+              { className: 'dsh-hub-banner-text' },
+              '当前后端尚未启用「集散枢纽」接口，已温和回退到旧版公海面板；重启服务后点击重试即可切入新版集散枢纽。',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-hub-btn is-xs is-primary',
+                onClick: () => void hubStore.retryHub(),
+              },
+              '重试集散枢纽',
+            ),
+          ),
+          h(GuildBoardPage, { store: legacyStore, onOpenSession, embedded: true }),
+        )
+      }
+
+      const overview = hubState.overview
+      const inbox = overview?.hub?.inbox || []
+      const routed = overview?.hub?.routed || []
+      const dormant = overview?.hub?.dormant || []
+      const dismissedCount = overview?.hub?.dismissedCount || 0
+      const workspaces = overview?.workspaces || []
+      const adapters = overview?.adapters || []
+      const dailyPendingCount = (overview?.daily?.pendingItems || []).filter(i => !i.alreadyInHub).length
+      const legacyOpenCount = (legacyState.board?.tickets || []).filter(t => !t.result).length
+      const hasSearch = Boolean(hubState.query.trim())
+      const normalizedHits = (hubState.queryHits || []).map(normalizeHit)
+
+      return h(
+        'div',
+        { className: 'dsh-hub-app', 'data-hub-theme': theme },
+        // 1. Unified Parchment Top Navigation
+        h(
+          'header',
+          { className: 'dsh-hub-header' },
+          h(
+            'div',
+            { className: 'dsh-hub-brand' },
+            h('span', { className: 'dsh-hub-sigil' }, h(HubSigilIcon, { size: 17 })),
+            h(
+              'div',
+              { className: 'dsh-hub-title-wrap' },
+              h('h1', { className: 'dsh-hub-title' }, '意图树 · 公会集散枢纽'),
+              h('div', { className: 'dsh-hub-subtitle' }, '全局意图集散模块 · 零摩擦收拢、穿透检索与双向流转'),
+            ),
+          ),
+
+          h(
+            'div',
+            { className: 'dsh-hub-nav-group' },
+            h(
+              'nav',
+              { className: 'dsh-hub-tabs', role: 'tablist', 'aria-label': '公会集散视图' },
+              [
+                { id: 'hub', label: '集散枢纽', count: inbox.length },
+                { id: 'awareness', label: '觉照与沉淀', count: dailyPendingCount },
+                { id: 'legacy', label: '公海 / 前台', count: legacyOpenCount },
+              ].map(tab =>
+                h(
+                  'button',
+                  {
+                    key: tab.id,
+                    type: 'button',
+                    role: 'tab',
+                    'aria-selected': String(hubState.activeTab === tab.id),
+                    className: `dsh-hub-tab${hubState.activeTab === tab.id ? ' is-active' : ''}`,
+                    onClick: () => hubStore.setState({ activeTab: tab.id }),
+                  },
+                  h('span', null, tab.label),
+                  tab.count > 0 && h('span', { className: 'dsh-hub-tab-count' }, String(tab.count)),
+                ),
+              ),
+            ),
+
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-hub-icon-btn',
+                onClick: toggleTheme,
+                title: theme === 'parchment' ? '切换到夜色手账' : '切换到手账庭院',
+                'aria-label': '切换主题',
+              },
+              h(SunMoonIcon, { size: 14 }),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-hub-icon-btn',
+                onClick: () => {
+                  void hubStore.fetchOverview({ silent: false })
+                  if (hubState.activeTab === 'legacy') void legacyStore.refresh({ silent: false })
+                },
+                title: '刷新集散枢纽',
+                'aria-label': '刷新',
+              },
+              h(RefreshIcon, { size: 14 }),
+            ),
+          ),
+        ),
+
+        // 2. Quick Drop + Global Piercing Search + Adapter Strip (shown on Hub & Awareness tabs)
+        hubState.activeTab !== 'legacy' && h(
+          'div',
+          { className: 'dsh-hub-dock' },
+          h(
+            'div',
+            { className: 'dsh-hub-dock-inputs' },
+            h(
+              'form',
+              { className: 'dsh-hub-drop-box', onSubmit: handleQuickDrop },
+              h('input', {
+                type: 'text',
+                className: 'dsh-hub-drop-input',
+                'aria-label': '快速投递到集散池',
+                placeholder: '随手丢一句想法、阻力或线索，回车立刻进集散池（零必填）…',
+                value: dropText,
+                onChange: (e) => setDropText(e.target.value),
+                onKeyDown: (e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    void handleQuickDrop()
+                  }
+                },
+              }),
+              h(
+                'button',
+                {
+                  type: 'submit',
+                  className: 'dsh-hub-btn is-xs is-primary',
+                  disabled: !dropText.trim() || hubState.busyKey === 'emit',
+                },
+                hubState.busyKey === 'emit' ? '投递中…' : '回车投递',
+              ),
+            ),
+
+            h(
+              'div',
+              { className: 'dsh-hub-search-box' },
+              h('span', { className: 'dsh-hub-search-icon' }, h(SearchIcon, { size: 13 })),
+              h('input', {
+                type: 'search',
+                className: 'dsh-hub-search-input',
+                'aria-label': '全局穿透搜索',
+                placeholder: '穿透搜索：集散池 / 全机意图树 / 日报 / 沉淀 / 会话…',
+                value: hubState.query,
+                onChange: (e) => handleSearchChange(e.target.value),
+                onKeyDown: (e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
+                    void hubStore.runQuery(hubState.query)
+                  } else if (e.key === 'Escape') {
+                    handleSearchChange('')
+                  }
+                },
+              }),
+              hubState.query && h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dsh-hub-search-clear',
+                  onClick: () => handleSearchChange(''),
+                  'aria-label': '清空穿透搜索',
+                },
+                '×',
+              ),
+            ),
+          ),
+
+          adapters.length > 0 && h(
+            'div',
+            { className: 'dsh-hub-adapters', 'aria-label': '来处与去处适配器状态' },
+            adapters.map(ad =>
+              h(
+                'span',
+                { key: ad.id, className: 'dsh-hub-adapter-pill', 'data-adapter-id': ad.id },
+                h('span', { className: 'dsh-hub-adapter-dot' }),
+                h('strong', { style: { fontWeight: 600, color: 'var(--hub-text)' } }, ad.label || ad.id),
+                h('span', { className: 'dsh-hub-adapter-role' }, normalizeAdapterRoles(ad.roles)),
+                ad.summary && h('span', { className: 'dsh-hub-adapter-summary' }, ad.summary),
+              ),
+            ),
+          ),
+        ),
+
+        // 3. Feedback Toast / Error Banner
+        hubState.toast && h(
+          'div',
+          { className: `dsh-hub-banner${hubState.toast.type === 'error' ? ' is-error' : ''}`, role: 'status' },
+          h('span', { className: 'dsh-hub-banner-text' }, hubState.toast.text),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-hub-btn is-xs is-ghost',
+              onClick: () => hubStore.showToast(null),
+              'aria-label': '关闭提示',
+            },
+            h(CloseIcon, { size: 12 }),
+          ),
+        ),
+
+        hubState.error && hubState.activeTab !== 'legacy' && h(
+          'div',
+          { className: 'dsh-hub-banner is-error', role: 'alert' },
+          h('span', { className: 'dsh-hub-banner-text' }, `加载集散枢纽失败：${hubState.error}`),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-hub-btn is-xs',
+              onClick: () => void hubStore.fetchOverview({ silent: false }),
+            },
+            '重试',
+          ),
+        ),
+
+        // 4. Tab Body
+        hubState.activeTab === 'legacy'
+          ? h(GuildBoardPage, { store: legacyStore, onOpenSession, embedded: true })
+          : h(
+              'main',
+              { className: 'dsh-hub-body' },
+              // Live Global Piercing Search Results Panel
+              hasSearch && h(
+                'section',
+                { className: 'dsh-hub-search-panel', 'data-hub-search-results': '1' },
+                h(
+                  'div',
+                  { className: 'dsh-hub-search-panel-head' },
+                  h(
+                    'span',
+                    null,
+                    hubState.queryLoading
+                      ? `正在穿透检索「${hubState.query.trim()}」…`
+                      : `全局穿透结果：${normalizedHits.length} 条命中（关键词「${hubState.query.trim()}」）`,
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dsh-hub-btn is-xs is-ghost',
+                      onClick: () => handleSearchChange(''),
+                    },
+                    '关闭结果',
+                  ),
+                ),
+                hubState.queryError
+                  ? h('div', { className: 'dsh-hub-section-body' }, `检索失败：${hubState.queryError}`)
+                  : normalizedHits.length === 0 && !hubState.queryLoading
+                    ? h('div', { className: 'dsh-hub-section-body' }, '未在集散池、工作区意图树、日报、沉淀或会话中找到匹配项。')
+                    : h(
+                        'div',
+                        { className: 'dsh-hub-hit-list' },
+                        normalizedHits.map(hit =>
+                          h(
+                            'div',
+                            { key: hit.key, className: 'dsh-hub-hit-row', 'data-hit-kind': hit.kind },
+                            h(
+                              'div',
+                              { className: 'dsh-hub-hit-main' },
+                              h(
+                                'div',
+                                { className: 'dsh-hub-hit-title-row' },
+                                h('span', { className: 'dsh-hub-badge is-active' }, hit.kindLabel),
+                                h('span', { className: 'dsh-hub-hit-title' }, hit.title),
+                              ),
+                              hit.excerpt && h('div', { className: 'dsh-hub-hit-excerpt' }, hit.excerpt),
+                              hit.location && h('div', { className: 'dsh-hub-hit-meta' }, hit.location),
+                            ),
+                            h(
+                              'div',
+                              { className: 'dsh-hub-action-row' },
+                              hit.sessionId && h(
+                                'button',
+                                {
+                                  type: 'button',
+                                  className: 'dsh-hub-btn is-xs',
+                                  onClick: () => onOpenSession(hit.sessionId),
+                                },
+                                '打开会话 ↗',
+                              ),
+                              hit.kind !== 'hub' && h(
+                                'button',
+                                {
+                                  type: 'button',
+                                  className: 'dsh-hub-btn is-xs is-ghost',
+                                  disabled: hubState.busyKey === 'emit',
+                                  onClick: () => handleEmitExternal({
+                                    title: hit.title,
+                                    text: hit.excerpt ? `${hit.title}\n${hit.excerpt}` : hit.title,
+                                    sourceKind: hit.kind,
+                                    originPath: hit.path,
+                                  }),
+                                },
+                                '收入池',
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+              ),
+
+              hubState.loading && !overview
+                ? h('div', { className: 'dsh-hub-empty' }, '正在翻开意图树集散枢纽…')
+                : hubState.activeTab === 'hub'
+                  ? h(
+                      'div',
+                      { className: 'dsh-hub-grid' },
+                      // Left / Main Column: Flowing Inbox + Routed Peek History + Quiet Dormant Capsule
+                      h(
+                        'div',
+                        { className: 'dsh-hub-col' },
+                        h(
+                          'section',
+                          { className: 'dsh-hub-section', 'data-hub-section': 'inbox' },
+                          h(
+                            'div',
+                            { className: 'dsh-hub-section-head' },
+                            h('h2', { className: 'dsh-hub-section-title' }, h(SparkInboxIcon, { size: 15 }), `流动集散池（${inbox.length}）`),
+                            h('span', { className: 'dsh-hub-section-sub' }, '只收拢与分流，不强迫填表'),
+                          ),
+                          h(
+                            'div',
+                            { className: 'dsh-hub-section-body' },
+                            inbox.length === 0
+                              ? h('div', { className: 'dsh-hub-empty' }, '集散池很清爽。随时在上方随手敲一句回车，或去「觉照与沉淀」拾取断点。')
+                              : inbox.map(entry =>
+                                  h(HubInboxEntryCard, {
+                                    key: entry.id,
+                                    entry,
+                                    overview,
+                                    busyKey: hubState.busyKey,
+                                    onRoute: handleRoute,
+                                    onSetState: handleSetState,
+                                  }),
+                                ),
+                          ),
+                        ),
+
+                        // Collapsible Routed History with Live Peek Status Lamps
+                        h(
+                          'section',
+                          { className: 'dsh-hub-section', 'data-hub-section': 'routed' },
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'dsh-hub-collapse-head',
+                              onClick: () => setRoutedOpen(v => !v),
+                              'aria-expanded': String(routedOpen),
+                            },
+                            h('span', null, `${routedOpen ? '▾' : '▸'} 已流转回看（${routed.length}）`),
+                            h('span', { className: 'dsh-hub-section-sub' }, routed.length > 0 ? '带去处实时状态灯，绝不发后即忘' : '尚无流转记录'),
+                          ),
+                          routedOpen && h(
+                            'div',
+                            { className: 'dsh-hub-section-body' },
+                            routed.length === 0
+                              ? h('div', { className: 'dsh-hub-empty' }, '把集散池条目分流到意图树、沉淀或会话后，会在这里保留实时回看灯。')
+                              : routed.map(entry => {
+                                  const peek = normalizePeek(entry)
+                                  const lastRoute = Array.isArray(entry.routes) && entry.routes.length > 0
+                                    ? entry.routes[entry.routes.length - 1]
+                                    : (entry.route || null)
+                                  const isSessionRoute = detectSuggestedCategory(lastRoute?.sinkId) === 'session' && lastRoute?.target
+                                  return h(
+                                    'div',
+                                    { key: entry.id, className: 'dsh-hub-routed-row', 'data-routed-id': entry.id },
+                                    h(
+                                      'div',
+                                      { style: { minWidth: 0, flex: 1 } },
+                                      h('div', { className: 'dsh-hub-entry-title' }, entry.title || entry.text),
+                                      h(
+                                        'div',
+                                        { className: 'dsh-hub-entry-badges', style: { marginTop: '4px' } },
+                                        h('span', { className: 'dsh-hub-badge' }, normalizeRouteSummary(entry)),
+                                        h(
+                                          'span',
+                                          { className: `dsh-hub-peek-lamp is-${peek.kind}`, 'data-peek-status': peek.kind },
+                                          h('span', { className: 'dsh-hub-peek-dot' }),
+                                          peek.label,
+                                        ),
+                                      ),
+                                      peek.summary && h('div', { className: 'dsh-hub-section-sub', style: { marginTop: '3px' } }, peek.summary),
+                                    ),
+                                    h(
+                                      'div',
+                                      { className: 'dsh-hub-action-row' },
+                                      isSessionRoute && h(
+                                        'button',
+                                        {
+                                          type: 'button',
+                                          className: 'dsh-hub-btn is-xs',
+                                          onClick: () => onOpenSession(lastRoute.target),
+                                        },
+                                        '打开会话 ↗',
+                                      ),
+                                      h(
+                                        'button',
+                                        {
+                                          type: 'button',
+                                          className: 'dsh-hub-btn is-xs is-ghost',
+                                          disabled: hubState.busyKey === `state:${entry.id}`,
+                                          onClick: () => handleSetState(entry.id, 'inbox'),
+                                        },
+                                        '回池',
+                                      ),
+                                    ),
+                                  )
+                                }),
+                          ),
+                        ),
+
+                        // Quiet Dormant Capsule (no red-dot nagging!)
+                        (dormant.length > 0 || dismissedCount > 0) && h(
+                          'section',
+                          { className: 'dsh-hub-dormant-capsule', 'data-hub-section': 'dormant' },
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'dsh-hub-collapse-head',
+                              onClick: () => setDormantOpen(v => !v),
+                              'aria-expanded': String(dormantOpen),
+                            },
+                            h('span', null, `${dormantOpen ? '▾' : '▸'} 沉睡收纳胶囊（${dormant.length}）`),
+                            h(
+                              'span',
+                              { className: 'dsh-hub-section-sub' },
+                              dismissedCount > 0 ? `已安静收起 ${dismissedCount} 条 · 超期自动淡出` : '不堆红点催债，想看再翻',
+                            ),
+                          ),
+                          dormantOpen && h(
+                            'div',
+                            { className: 'dsh-hub-section-body' },
+                            dormant.length === 0
+                              ? h('div', { className: 'dsh-hub-section-sub' }, `当前无沉睡条目（已安静收起 ${dismissedCount} 条）。`)
+                              : dormant.map(entry =>
+                                  h(
+                                    'div',
+                                    { key: entry.id, className: 'dsh-hub-routed-row', 'data-dormant-id': entry.id },
+                                    h(
+                                      'div',
+                                      { style: { minWidth: 0, flex: 1 } },
+                                      h('div', { className: 'dsh-hub-entry-title' }, entry.title || entry.text),
+                                      h('div', { className: 'dsh-hub-section-sub' }, `${normalizeSourceLabel(entry.sourceKind)}${entry.updatedAt ? ` · ${formatShortTime(entry.updatedAt)}` : ''}`),
+                                    ),
+                                    h(
+                                      'div',
+                                      { className: 'dsh-hub-action-row' },
+                                      h(
+                                        'button',
+                                        {
+                                          type: 'button',
+                                          className: 'dsh-hub-btn is-xs',
+                                          disabled: hubState.busyKey === `state:${entry.id}`,
+                                          onClick: () => handleSetState(entry.id, 'inbox'),
+                                        },
+                                        '唤醒回池',
+                                      ),
+                                      h(
+                                        'button',
+                                        {
+                                          type: 'button',
+                                          className: 'dsh-hub-btn is-xs is-ghost',
+                                          disabled: hubState.busyKey === `state:${entry.id}`,
+                                          onClick: () => handleSetState(entry.id, 'dismissed'),
+                                        },
+                                        '收起',
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                          ),
+                        ),
+                      ),
+
+                      // Right Column: Federated Workspace Intent Trees (L0 Overview)
+                      h(
+                        'div',
+                        { className: 'dsh-hub-col' },
+                        h(
+                          'section',
+                          { className: 'dsh-hub-section', 'data-hub-section': 'workspaces' },
+                          h(
+                            'div',
+                            { className: 'dsh-hub-section-head' },
+                            h('h2', { className: 'dsh-hub-section-title' }, h(HubSigilIcon, { size: 15 }), `全机工作区意图树（${workspaces.length}）`),
+                            h('span', { className: 'dsh-hub-section-sub' }, '联邦 L0 主线 · 点按展开 L1'),
+                          ),
+                          h(
+                            'div',
+                            { className: 'dsh-hub-section-body' },
+                            workspaces.length === 0
+                              ? h('div', { className: 'dsh-hub-empty' }, '尚未发现已初始化意图树的工作区。')
+                              : workspaces.map(ws =>
+                                  h(FederatedWorkspaceCard, {
+                                    key: ws.workspace,
+                                    ws,
+                                    busyKey: hubState.busyKey,
+                                    onSendBackToHub: handleEmitExternal,
+                                  }),
+                                ),
+                          ),
+                        ),
+                      ),
+                    )
+                  : h(HubAwarenessSedimentTab, {
+                      overview,
+                      busyKey: hubState.busyKey,
+                      onScanDaily: handleScanDaily,
+                      onEmit: handleEmitExternal,
+                    }),
+            ),
+      )
+    }
+
     return {
       inject: ['slots', 'layout', 'uiWorkspace'],
+      __testHelpers: {
+        PANEL_ID,
+        GuildHubApp,
+        GuildBoardPage,
+        createHubStore,
+        createGuildStore,
+        normalizePeek,
+        resolveSinkId,
+        normalizeSourceLabel,
+        normalizeRouteSummary,
+        normalizeHit,
+      },
       apply(ctx) {
         const store = createGuildStore()
+        const hubStore = createHubStore()
 
         let styleEl = null
         if (typeof document !== 'undefined' && document.head) {
@@ -3890,6 +6577,7 @@ window.__ModuleLoader__.load({
         }
 
         const openGuildForSession = (sessionId) => {
+          hubStore.setState({ activeTab: 'legacy' })
           store.setState({ filter: 'all', sessionFilter: sessionId })
           if (ctx.layout && typeof ctx.layout.selectPanel === 'function') {
             ctx.layout.selectPanel(PANEL_ID)
@@ -3898,9 +6586,13 @@ window.__ModuleLoader__.load({
         }
 
         void store.refresh({ silent: true })
+        void hubStore.fetchOverview({ silent: true })
         const onFocus = () => {
           if (document.visibilityState === 'visible') {
             void store.refresh({ silent: true })
+            if (!hubStore.getState().legacyFallback) {
+              void hubStore.fetchOverview({ silent: true })
+            }
           }
         }
         if (typeof document !== 'undefined') {
@@ -3909,17 +6601,23 @@ window.__ModuleLoader__.load({
         const pollTimer = setInterval(() => {
           if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
             void store.refresh({ silent: true })
+            if (!hubStore.getState().legacyFallback) {
+              void hubStore.fetchOverview({ silent: true })
+            }
           }
         }, 30000)
 
         const offReset = typeof ctx.on === 'function'
-          ? ctx.on('connection/reset', () => { void store.refresh({ silent: true }) })
+          ? ctx.on('connection/reset', () => {
+              void store.refresh({ silent: true })
+              void hubStore.fetchOverview({ silent: true })
+            })
           : null
 
         const disposeMain = ctx.slots.inject('main', () =>
           ctx.slots.register(
             { name: 'main', key: PANEL_ID },
-            () => h(GuildBoardPage, { store, onOpenSession: openSession }),
+            () => h(GuildHubApp, { hubStore, legacyStore: store, onOpenSession: openSession }),
           ),
         )
 
@@ -3929,9 +6627,9 @@ window.__ModuleLoader__.load({
               name: 'sidebar.panellist',
               id: PANEL_ID,
               order: 15,
-              label: () => '公会',
+              label: () => '集散枢纽',
             },
-            () => h(ShieldTreeIcon, { size: 16 }),
+            () => h(HubSigilIcon, { size: 16 }),
           ),
         )
 

@@ -1,8 +1,8 @@
 {
   "meta": {
-    "title": "Adventurers’ Guild",
-    "description": "Publish, claim and hand off tasks across sessions. Trace each task back to the original request, review corrections and collect results.",
+    "title": "Intent Tree · Guild Hub",
+    "description": "Global intake and routing hub for the Intent Tree: drop ideas with zero friction, search across workspaces, awareness reports and sediment notes, route with live peek status, and keep legacy Guild board compatible.",
     "detail": "docs/DETAIL.md"
   },
-  "panel": "Guild"
+  "panel": "Guild Hub"
 }
