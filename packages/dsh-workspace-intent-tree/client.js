@@ -2392,6 +2392,27 @@ window.__ModuleLoader__.load({
 .dsh-it-empty h4 { margin: 0; font-size: 14px; color: var(--it-text-primary); }
 .dsh-it-empty p { margin: 0; font-size: 11.5px; line-height: 1.55; color: var(--it-text-secondary); }
 
+.dsh-it-void-reset-hint {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 9;
+  pointer-events: none;
+  user-select: none;
+  padding: 7px 15px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--it-text-secondary);
+  background: var(--it-drawer-bg);
+  border: 1px dashed var(--it-drawer-border);
+  box-shadow: var(--it-tooltip-shadow);
+  opacity: 0.88;
+  white-space: nowrap;
+}
+
 /* Footer Legend (Clean Boss Lens — No rev noise) */
 .dsh-it-footer {
   position: relative;
@@ -6011,6 +6032,23 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const handleCanvasDoubleClick = (ev) => {
+        if (isEmpty) return
+        if (ev.target?.closest?.('.dsh-it-node, .dsh-it-zoom-bar, .dsh-it-drawer, .dsh-it-empty, .dsh-it-modal, button, input, select, textarea, a')) {
+          return
+        }
+        const fullFit = computeFitViewportForBox(layout.bounds, viewportSize.width, viewportSize.height, {
+          padX: 34,
+          padY: 34,
+          maxScale: 1.05,
+        })
+        if (fullFit.scale >= 0.62 || !layout.activeBounds) {
+          fitAll(true)
+        } else {
+          focusActive(true)
+        }
+      }
+
       // Unified mutation runner with optimistic concurrency conflict banner
       const runMutation = useCallback(async (payload, successToast = '', useMutateRoute = false) => {
         const ws = payload.workspace || snapshot?.workspacePath || workspacePath
@@ -8657,6 +8695,7 @@ window.__ModuleLoader__.load({
             onPointerMove: handleCanvasPointerMove,
             onPointerUp: handleCanvasPointerUp,
             onPointerCancel: handleCanvasPointerUp,
+            onDoubleClick: handleCanvasDoubleClick,
           },
             // Fine Star-Map Dot-Matrix Background (Tracks Pan & Zoom smoothly!)
             h('div', {
@@ -8667,6 +8706,18 @@ window.__ModuleLoader__.load({
                 backgroundPosition: `${viewport.tx}px ${viewport.ty}px`,
               },
             }),
+
+            !isEmpty && viewportSize.width > 20 && viewportSize.height > 20 && layout.bounds && (() => {
+              const bLeft = layout.bounds.x * viewport.scale + viewport.tx
+              const bRight = (layout.bounds.x + layout.bounds.w) * viewport.scale + viewport.tx
+              const bTop = layout.bounds.y * viewport.scale + viewport.ty
+              const bBottom = (layout.bounds.y + layout.bounds.h) * viewport.scale + viewport.ty
+              return bRight < 0 || bLeft > viewportSize.width || bBottom < 0 || bTop > viewportSize.height
+            })() && h('div', {
+              className: 'dsh-it-void-reset-hint',
+              'data-testid': 'intent-tree-void-reset-hint',
+              'aria-live': 'polite',
+            }, '双击背景重置视图'),
 
             isEmpty
               ? h('div', { className: 'dsh-it-empty', 'data-testid': 'intent-tree-empty' },
