@@ -4396,4 +4396,9 @@ test('30. P0 Canvas & Compositor Perf Guards: Zero backdrop-filter, Zero Idle Re
   assert.match(clientCode, /const\s+nodesLayer\s*=\s*useMemo/)
   assert.match(clientCode, /const\s+sessionTitlesCacheRef\s*=\s*useRef/)
   assert.equal(/JSON\.stringify\s*\(\s*Object\.keys\(byId\)\.sort\(\)/.test(clientCode), false, 'must not stringify+sort all session titles on every store tick')
+
+  // 4. Crisp zoomed rasterization: .dsh-it-world must NOT permanently pin will-change: transform or 3D translate3d
+  assert.equal(/\.dsh-it-world\s*\{[^}]*will-change\s*:\s*transform/s.test(clientCode), false, '.dsh-it-world must not permanently set will-change: transform (causes blurry zoomed bitmap)')
+  assert.match(clientCode, /\.dsh-it-world\.is-interacting,\s*\n\.dsh-it-world\.is-animating\s*\{[^}]*will-change:\s*transform/s)
+  assert.equal(/translate3d\(\$\{viewport\.tx\}px/.test(clientCode), false, '.dsh-it-world should use 2D translate() scale() for crisp zoomed text/SVG')
 })

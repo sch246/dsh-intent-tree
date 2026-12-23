@@ -739,8 +739,11 @@ window.__ModuleLoader__.load({
   left: 0;
   top: 0;
   transform-origin: 0 0;
-  will-change: transform;
   z-index: 1;
+}
+.dsh-it-world.is-interacting,
+.dsh-it-world.is-animating {
+  will-change: transform;
 }
 .dsh-it-world.is-animating {
   transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
@@ -4822,6 +4825,7 @@ window.__ModuleLoader__.load({
 
       const rootRef = useRef(null)
       const viewportRef = useRef(null)
+      const worldRef = useRef(null)
       const viewportRectRef = useRef(null)
       const moreMenuRef = useRef(null)
       const viewportStateRef = useRef(viewport)
@@ -4830,6 +4834,7 @@ window.__ModuleLoader__.load({
       const pendingViewportRef = useRef(null)
       const dragRef = useRef(null)
       const animTimerRef = useRef(null)
+      const interactTimerRef = useRef(null)
       const initialFitKeyRef = useRef('')
       const prevLayoutDirRef = useRef(layoutDirection)
 
@@ -4891,6 +4896,15 @@ window.__ModuleLoader__.load({
           scale: Number(clamp(next.scale, MIN_SCALE, MAX_SCALE).toFixed(3)),
         }
         clearTimeout(animTimerRef.current)
+        // Promote GPU compositor layer ONLY while actively zooming/panning; release after 140ms so Chromium crisp-rerasterizes zoomed text/SVG
+        const worldEl = worldRef.current
+        if (worldEl && worldEl.classList) {
+          worldEl.classList.add('is-interacting')
+          clearTimeout(interactTimerRef.current)
+          interactTimerRef.current = setTimeout(() => {
+            if (!dragRef.current) worldRef.current?.classList?.remove('is-interacting')
+          }, 140)
+        }
         viewportStateRef.current = clamped
         pendingViewportRef.current = clamped
         if (typeof requestAnimationFrame !== 'function') {
@@ -4913,6 +4927,8 @@ window.__ModuleLoader__.load({
       }, [])
 
       useEffect(() => () => {
+        clearTimeout(animTimerRef.current)
+        clearTimeout(interactTimerRef.current)
         if (viewportRafRef.current != null && typeof cancelAnimationFrame === 'function') {
           cancelAnimationFrame(viewportRafRef.current)
           viewportRafRef.current = null
@@ -8378,13 +8394,14 @@ window.__ModuleLoader__.load({
                   ),
                 )
               : h('div', {
-                  className: `dsh-it-world${viewportAnimating ? ' is-animating' : ''}`,
+                  ref: worldRef,
+                  className: `dsh-it-world${viewportAnimating ? ' is-animating' : ''}${isDragging ? ' is-interacting' : ''}`,
                   'data-testid': 'intent-tree-world',
                   'data-layout-dir': layoutDirection,
                   style: {
                     width: `${layout.worldW}px`,
                     height: `${layout.worldH}px`,
-                    transform: `translate3d(${viewport.tx}px, ${viewport.ty}px, 0) scale(${viewport.scale})`,
+                    transform: `translate(${viewport.tx}px, ${viewport.ty}px) scale(${viewport.scale})`,
                   },
                 },
                   // Subtle bare caption for unanchored open inspirations (zero boxes, zero band walls)
