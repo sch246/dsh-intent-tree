@@ -61,8 +61,8 @@ export const RULE_ROOT_OP_SET = new Set(RULE_ROOT_OPS)
 export const BUILTIN_RULE_ROOTS = Object.freeze([
   Object.freeze({
     id: 'rule:completed',
-    title: '全部完成',
-    description: '整棵子树已全部验收完工的语义根（视觉收纳，不改动节点原状态与归属）',
+    title: '已完成',
+    description: '整棵子树已全部验收完工的归档根（在画布中默认收起为单个节点，不改动节点原状态与归属）',
     builtin: true,
     enabled: true,
     scope: 'roots',
@@ -71,52 +71,6 @@ export const BUILTIN_RULE_ROOTS = Object.freeze([
     color: '#10b981',
     match: Object.freeze({
       allStatuses: Object.freeze(['accepted']),
-    }),
-  }),
-  Object.freeze({
-    id: 'rule:backlog',
-    title: '待办池',
-    description: '整棵子树均为未开工待办（debt）且未钉住的语义根，开工或钉住后自动浮回主视野',
-    builtin: true,
-    enabled: true,
-    scope: 'roots',
-    foldFromMain: true,
-    icon: 'clock',
-    color: '#64748b',
-    match: Object.freeze({
-      allStatuses: Object.freeze(['debt']),
-      excludePinned: true,
-    }),
-  }),
-  Object.freeze({
-    id: 'rule:dormant',
-    title: '沉睡',
-    description: '超过 14 天未更新且无待拍板/阻塞/钉住的语义根，自动降温免打扰',
-    builtin: true,
-    enabled: true,
-    scope: 'roots',
-    foldFromMain: true,
-    icon: 'moon',
-    color: '#94a3b8',
-    match: Object.freeze({
-      dormantDays: 14,
-      excludeStatuses: Object.freeze(['needs_decision', 'blocked']),
-      excludePinned: true,
-    }),
-  }),
-  Object.freeze({
-    id: 'rule:foundations',
-    title: '高引用地基',
-    description: '被其他节点显式引用的已完工地基节点（非互斥聚合引用，不隐藏原节点）',
-    builtin: true,
-    enabled: true,
-    scope: 'nodes',
-    foldFromMain: false,
-    icon: 'anchor',
-    color: '#0d9488',
-    match: Object.freeze({
-      statuses: Object.freeze(['accepted']),
-      minRefCount: 1,
     }),
   }),
 ])
@@ -200,6 +154,7 @@ export function httpStatusForError(err) {
   }
   if (
     code === 'FORBIDDEN_DECIDE' ||
+    code === 'FORBIDDEN_VIEW_WRITE' ||
     code === 'FORBIDDEN_SELF_INSPECT' ||
     code === 'FORBIDDEN_INSPECT_COMPLETE' ||
     code === 'FORBIDDEN_CANON_WRITE' ||

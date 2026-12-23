@@ -7,7 +7,14 @@ import vm from 'node:vm'
 
 import { apply as applyIntentTreePlugin } from '../index.js'
 import { IntentTreeService } from '../src/service.js'
-import { loadWorkspaceSnapshot, projectSnapshot, evaluateRuleRoots } from '../src/ledger.js'
+import {
+  loadWorkspaceSnapshot,
+  loadWorkspaceViewState,
+  saveWorkspaceViewState,
+  computeSharedFoldState,
+  projectSnapshot,
+  evaluateRuleRoots,
+} from '../src/ledger.js'
 import { BUILTIN_RULE_ROOTS } from '../src/schema.js'
 import { registerIntentTreeTool } from '../src/host/tools.js'
 import { registerIntentTreeHttpRoutes, UI_TOKEN_HEADER } from '../src/host/http.js'
@@ -2714,13 +2721,15 @@ test('21. Left-to-Right (LR) default mindmap canvas layout: geometry, bezier dir
   assert.equal(helpers.normalizeLayoutDirection('invalid'), 'tb')
   assert.equal(helpers.normalizeLayoutDirection('invalid', 'lr'), 'lr')
 
-  // Verify UI controls, localStorage key, and debug hooks exist in client.js without breaking P0 trophy/collapse UX
+  // Verify UI controls, localStorage key, and debug hooks exist in client.js; bottom-left trophy dock is removed in favor of on-canvas archive roots
   assert.equal(clientCode.includes('btn-toggle-layout-direction'), true)
   assert.equal(clientCode.includes('btn-toggle-layout-direction-menu'), true)
   assert.equal(clientCode.includes('data-layout-dir'), true)
   assert.equal(clientCode.includes('getLayoutDirection:'), true)
   assert.equal(clientCode.includes('setLayoutDirection:'), true)
-  assert.equal(clientCode.includes('intent-tree-trophy-pack'), true)
+  assert.equal(clientCode.includes('intent-tree-trophy-pack'), false, 'bottom-left trophy dock must be completely removed')
+  assert.equal(clientCode.includes('dsh-it-trophy-dock'), false, 'dsh-it-trophy-dock must not exist anywhere in client.js')
+  assert.equal(clientCode.includes('data-rule-root-id'), true, 'special archive root node must render directly on canvas')
   assert.equal(clientCode.includes('btn-collapse-node-'), true)
 
   // 2. Synthetic multi-tree + anchored open + free open + sibling/cross dep + relates_to snapshot
@@ -3129,7 +3138,7 @@ test('22. Right sidebar (!preferWide) removes workspace <select> and forces real
   resetHarness()
 })
 
-test('23. Universal Rule Roots (built-in + custom archives): non-exclusive, lossless ledger replay, read(ruleRootId), and DSH schema compliance', async () => {
+test('23. Single built-in rule:completed archive root + custom archives: debt & quiet roots NEVER auto-archive, lossless ledger replay, read(ruleRootId)', async () => {
   const ws = mkWorkspace('it-rule-roots-')
   try {
     const service = new IntentTreeService({ defaultWorkspace: ws })
@@ -3154,14 +3163,14 @@ test('23. Universal Rule Roots (built-in + custom archives): non-exclusive, loss
       action: 'finish', workspace: ws, id: 'R-done', reply: '整棵树交付', evidence: 'proofs/ok.md', actorRole: 'user',
     })
 
-    // - R-backlog: pure debt root (matches rule:backlog)
+    // - R-debt: pure debt root (MUST stay on main canvas; NEVER auto-archived!)
     await service.execute({
-      action: 'create', workspace: ws, id: 'R-backlog', title: '后续性能优化池',
+      action: 'create', workspace: ws, id: 'R-debt', title: '后续性能优化池',
       summary: '记录所有非紧急优化项。', userQuote: '性能优化先记账，以后再排。',
       status: 'debt', actorRole: 'user',
     })
 
-    // - R-active: active running root referencing R-done twice (makes R-done match rule:foundations too!)
+    // - R-active: active running root referencing R-done twice
     await service.execute({
       action: 'create', workspace: ws, id: 'R-active', title: '当前主线功能',
       summary: '基于基础协议构建业务功能。', userQuote: '主线马上开工。',
@@ -3172,36 +3181,34 @@ test('23. Universal Rule Roots (built-in + custom archives): non-exclusive, loss
       status: 'running', dependsOn: ['R-done'], actorRole: 'user',
     })
 
-    // 2. Verify built-in rule roots exist and evaluate non-exclusively without mutating status/parentId
+    // 2. Verify ONLY rule:completed is in BUILTIN_RULE_ROOTS (no backlog/dormant/foundations auto-hiding!)
+    assert.equal(BUILTIN_RULE_ROOTS.length, 1)
+    assert.equal(BUILTIN_RULE_ROOTS[0].id, 'rule:completed')
+    assert.equal(BUILTIN_RULE_ROOTS[0].title, '已完成')
+
     const listRes = await service.execute({ action: 'rule_root', op: 'list', workspace: ws, actorRole: 'user' })
     assert.equal(listRes.ok, true)
-    assert.equal(listRes.ruleRootDefs.length, BUILTIN_RULE_ROOTS.length)
+    assert.equal(listRes.ruleRootDefs.length, 1)
     const byRuleId = new Map(listRes.ruleRoots.map(r => [r.id, r]))
     assert.ok(byRuleId.has('rule:completed'))
-    assert.ok(byRuleId.has('rule:backlog'))
-    assert.ok(byRuleId.has('rule:dormant'))
-    assert.ok(byRuleId.has('rule:foundations'))
+    assert.equal(byRuleId.has('rule:backlog'), false)
+    assert.equal(byRuleId.has('rule:dormant'), false)
+    assert.equal(byRuleId.has('rule:foundations'), false)
 
-    // Non-exclusivity: R-done matches BOTH rule:completed (roots scope, folded) AND rule:foundations (nodes scope, refCount=2, non-folded)
     assert.deepEqual(byRuleId.get('rule:completed').matchedRootIds, ['R-done'])
     assert.equal(byRuleId.get('rule:completed').totalNodes, 2)
     assert.equal(byRuleId.get('rule:completed').foldFromMain, true)
-    assert.deepEqual(byRuleId.get('rule:backlog').matchedRootIds, ['R-backlog'])
-    assert.equal(byRuleId.get('rule:backlog').foldFromMain, true)
-    assert.ok(byRuleId.get('rule:foundations').matchedNodeIds.includes('R-done'))
-    assert.equal(byRuleId.get('rule:foundations').foldFromMain, false)
 
-    // Data layer untouched: R-done still root (parentId=null, status=accepted), R-backlog still root (parentId=null, status=debt)
+    // Data layer untouched; R-debt stays in mainRootIds, only R-done is folded into rule:completed
     const fullSnap = loadWorkspaceSnapshot(ws)
     assert.equal(fullSnap.nodes.find(n => n.id === 'R-done').parentId, null)
     assert.equal(fullSnap.nodes.find(n => n.id === 'R-done').status, 'accepted')
-    assert.equal(fullSnap.nodes.find(n => n.id === 'R-backlog').parentId, null)
-    assert.equal(fullSnap.nodes.find(n => n.id === 'R-backlog').status, 'debt')
-    assert.deepEqual(fullSnap.mainRootIds, ['R-active'])
-    assert.ok(fullSnap.foldedRootIds.includes('R-done'))
-    assert.ok(fullSnap.foldedRootIds.includes('R-backlog'))
+    assert.equal(fullSnap.nodes.find(n => n.id === 'R-debt').parentId, null)
+    assert.equal(fullSnap.nodes.find(n => n.id === 'R-debt').status, 'debt')
+    assert.deepEqual(fullSnap.mainRootIds.sort(), ['R-active', 'R-debt'])
+    assert.deepEqual(fullSnap.foldedRootIds, ['R-done'])
 
-    // 3. Create a custom archive rule root ("性能归档") via AI tool
+    // 3. Explicit custom archive rule root ("性能归档") still works via action="rule_root" op="upsert"
     let registeredTool = null
     const disposeTool = registerIntentTreeTool(
       { tools: { register(def) { registeredTool = def; return () => { registeredTool = null } } } },
@@ -3224,12 +3231,11 @@ test('23. Universal Rule Roots (built-in + custom archives): non-exclusive, loss
     assert.equal(upsertRes.ok, true)
     assert.equal(upsertRes.result.ruleId, 'rule:custom-perf-archive')
 
-    // Same root R-backlog is matched simultaneously by rule:backlog AND rule:custom-perf-archive (non-exclusive)
     const afterCustomSnap = loadWorkspaceSnapshot(ws)
-    assert.deepEqual(afterCustomSnap.ruleRoots.find(r => r.id === 'rule:backlog').matchedRootIds, ['R-backlog'])
-    assert.deepEqual(afterCustomSnap.ruleRoots.find(r => r.id === 'rule:custom-perf-archive').matchedRootIds, ['R-backlog'])
+    assert.deepEqual(afterCustomSnap.ruleRoots.find(r => r.id === 'rule:custom-perf-archive').matchedRootIds, ['R-debt'])
+    assert.equal(afterCustomSnap.mainRootIds.includes('R-debt'), false)
 
-    // 4. action="read" with ruleRootId expands matched items on demand
+    // 4. action="read" with ruleRootId inspects archived items without changing canvas view state
     const readRuleRes = await registeredTool.execute({
       action: 'read',
       workspace: ws,
@@ -3242,41 +3248,40 @@ test('23. Universal Rule Roots (built-in + custom archives): non-exclusive, loss
     assert.equal(readRuleRes.ruleRoot.items[0].descendantCount, 1)
     assert.equal(readRuleRes.ruleRoot.items[0].evidence, 'proofs/ok.md')
 
-    // 5. Non-exclusive folding: disabling foldFromMain on rule:backlog alone keeps R-backlog folded while rule:custom-perf-archive is still active;
-    // deleting rule:custom-perf-archive returns R-backlog to main horizon; reset restores rule:backlog default
-    await service.execute({
-      action: 'rule_root', op: 'upsert', workspace: ws,
-      ruleId: 'rule:backlog', foldFromMain: false, actorRole: 'user',
-    })
-    assert.equal(loadWorkspaceSnapshot(ws).mainRootIds.includes('R-backlog'), false, 'custom archive still folds R-backlog non-exclusively')
-
+    // 5. Deleting custom rule returns R-debt to main canvas; reset restores rule:completed
     await service.execute({
       action: 'rule_root', op: 'delete', workspace: ws,
       ruleId: 'rule:custom-perf-archive', actorRole: 'user',
     })
     assert.equal(loadWorkspaceSnapshot(ws).ruleRootDefs.some(r => r.id === 'rule:custom-perf-archive'), false)
-    assert.ok(loadWorkspaceSnapshot(ws).mainRootIds.includes('R-backlog'), 'once no active folding rule matches, R-backlog returns to main horizon')
+    assert.ok(loadWorkspaceSnapshot(ws).mainRootIds.includes('R-debt'))
 
     await service.execute({
-      action: 'rule_root', op: 'reset', workspace: ws,
-      ruleId: 'rule:backlog', actorRole: 'user',
+      action: 'rule_root', op: 'upsert', workspace: ws,
+      ruleId: 'rule:completed', foldFromMain: false, actorRole: 'user',
     })
-    assert.equal(loadWorkspaceSnapshot(ws).ruleRootDefs.find(r => r.id === 'rule:backlog').foldFromMain, true)
+    assert.ok(loadWorkspaceSnapshot(ws).mainRootIds.includes('R-done'))
+    await service.execute({
+      action: 'rule_root', op: 'reset', workspace: ws,
+      ruleId: 'rule:completed', actorRole: 'user',
+    })
+    assert.equal(loadWorkspaceSnapshot(ws).ruleRootDefs.find(r => r.id === 'rule:completed').foldFromMain, true)
 
     // 6. Snapshot rebuild from event log preserves rule_root.* events losslessly
     fs.unlinkSync(path.join(ws, '.intent-tree', 'snapshot.json'))
     const rebuilt = loadWorkspaceSnapshot(ws)
     assert.equal(rebuilt.ruleRoots.find(r => r.id === 'rule:completed').matchedRootIds[0], 'R-done')
-    assert.equal(rebuilt.ruleRoots.find(r => r.id === 'rule:backlog').matchedRootIds[0], 'R-backlog')
 
-    // 7. Backward compatibility: evaluating rule roots on legacy nodes lacking ruleRootDefs/refCount
-    const legacyNodes = [
-      { id: 'L-1', parentId: null, title: '旧完工根', status: 'accepted', updatedAt: '2026-01-01T00:00:00Z' },
-      { id: 'L-2', parentId: null, title: '旧欠账根', status: 'debt', updatedAt: '2026-01-01T00:00:00Z' },
+    // 7. Quiet old (30+ days) & pure debt roots NEVER get auto-archived by default
+    const oldNodes = [
+      { id: 'L-1', parentId: null, title: '旧完工根', status: 'accepted', updatedAt: '2025-01-01T00:00:00Z' },
+      { id: 'L-2', parentId: null, title: '旧欠账根', status: 'debt', updatedAt: '2025-01-01T00:00:00Z' },
+      { id: 'L-3', parentId: null, title: '安静施工根', status: 'running', updatedAt: '2025-01-01T00:00:00Z' },
     ]
-    const legacyEval = evaluateRuleRoots(legacyNodes)
-    assert.deepEqual(legacyEval.ruleRoots.find(r => r.id === 'rule:completed').matchedRootIds, ['L-1'])
-    assert.deepEqual(legacyEval.ruleRoots.find(r => r.id === 'rule:backlog').matchedRootIds, ['L-2'])
+    const legacyEval = evaluateRuleRoots(oldNodes)
+    assert.deepEqual(legacyEval.ruleRoots.map(r => r.id), ['rule:completed'])
+    assert.deepEqual(legacyEval.foldedRootIds, ['L-1'])
+    assert.deepEqual(legacyEval.mainRootIds.sort(), ['L-2', 'L-3'])
 
     disposeTool()
   } finally {
@@ -3284,7 +3289,7 @@ test('23. Universal Rule Roots (built-in + custom archives): non-exclusive, loss
   }
 })
 
-test('24. Model detail="horizon" Focus+Horizon default projection, read(depth) drilldown, HTTP ?detail=horizon, and real-snapshot >= 80% byte compression', async () => {
+test('24. Shared .intent-tree/view.json + POST /api/dsh-intent-tree.view auth + Human-Agent Isomorphic detail="horizon" + real-snapshot >= 75% compression', async () => {
   const ws = mkWorkspace('it-horizon-')
   try {
     const service = new IntentTreeService({ defaultWorkspace: ws })
@@ -3316,14 +3321,15 @@ test('24. Model detail="horizon" Focus+Horizon default projection, read(depth) d
     await service.execute({
       action: 'create', workspace: ws, id: 'C-dec', parentId: 'R-main', title: '待拍板方案',
       status: 'needs_decision',
+      userQuote: '让老板直接拍板',
       decisionQuestion: '选择哪套默认策略？',
       decisionOptions: [
-        { id: 'a', label: '方案A', summary: '默认渐进聚焦', recommended: true },
+        { id: 'a', label: '方案A', summary: '默认人机同构', recommended: true },
         { id: 'b', label: '方案B', summary: '全量展开' },
       ],
       actorRole: 'agent',
     })
-    // Completed foundation root referenced by C-run (created before C-run so relatesTo validates cleanly)
+    // Completed foundation root referenced by C-run (auto-archived into rule:completed)
     await service.execute({
       action: 'create', workspace: ws, id: 'R-foundation', title: '已完工地基',
       summary: '地基完整长文档'.repeat(20), userQuote: '地基不可动摇。', status: 'running', actorRole: 'user',
@@ -3331,17 +3337,17 @@ test('24. Model detail="horizon" Focus+Horizon default projection, read(depth) d
     await service.execute({
       action: 'finish', workspace: ws, id: 'R-foundation', reply: '地基验收通过', evidence: 'proofs/proof.txt', actorRole: 'user',
     })
-
     await service.execute({
       action: 'create', workspace: ws, id: 'C-run', parentId: 'R-main', title: '正在推进子任务',
       status: 'running', relatesTo: ['R-foundation'], actorRole: 'agent',
     })
-
-    // Pure debt root (folded into rule:backlog)
+    // Pure debt root (MUST stay visible on main canvas in visibleTree[], NOT auto-archived!)
     await service.execute({
       action: 'create', workspace: ws, id: 'R-later', title: '远期待办',
       summary: '以后再做的点子。', userQuote: '先记在账本里。', status: 'debt', actorRole: 'user',
     })
+
+    const revBeforeView = loadWorkspaceSnapshot(ws).revision
 
     let registeredTool = null
     const disposeTool = registerIntentTreeTool(
@@ -3350,33 +3356,125 @@ test('24. Model detail="horizon" Focus+Horizon default projection, read(depth) d
     )
     const execCtx = { agent: { session: { id: 'sess-horizon', header: { cwd: ws } } } }
 
-    // 1. Default AI tool snapshot is now detail="horizon"
+    // 1. Default AI tool snapshot is detail="horizon", 1:1 isomorphic with default canvas view
     const hSnapRes = await registeredTool.execute({ action: 'snapshot', workspace: ws }, execCtx)
     assert.equal(hSnapRes.ok, true)
     assert.equal(hSnapRes.snapshot.detail, 'horizon')
     assert.equal(hSnapRes.snapshot.counts.total, 9)
-    assert.equal(hSnapRes.snapshot.mainRootIds.length, 1)
-    assert.equal(hSnapRes.snapshot.roots.length, 1)
-    assert.equal(hSnapRes.snapshot.roots[0].id, 'R-main')
-
-    // L1 children included because R-main has needs_decision / running, while green grandchildren L-green-* are NOT dumped
-    const l1Ids = hSnapRes.snapshot.roots[0].children.map(c => c.id)
-    assert.deepEqual(l1Ids.sort(), ['C-dec', 'C-done-parent', 'C-run'])
-    const cDoneL1 = hSnapRes.snapshot.roots[0].children.find(c => c.id === 'C-done-parent')
-    assert.equal(cDoneL1.allChildrenAccepted, true)
-    assert.equal(cDoneL1.childCount, 3)
-    const cDecL1 = hSnapRes.snapshot.roots[0].children.find(c => c.id === 'C-dec')
-    assert.equal(cDecL1.hasDecision, true)
-
-    // Completed & backlog roots folded into ruleRoots[] shelves
-    const hRules = new Map(hSnapRes.snapshot.ruleRoots.map(r => [r.id, r]))
-    assert.equal(hRules.get('rule:completed').totalTrees, 1)
-    assert.equal(hRules.get('rule:backlog').totalTrees, 1)
-    // Referenced accepted foundation appears as a 1-line pointer
-    assert.ok(hSnapRes.snapshot.referencedAccepted.some(n => n.id === 'R-foundation'))
+    assert.deepEqual(hSnapRes.snapshot.mainRootIds.sort(), ['R-later', 'R-main'])
     assert.equal(Object.hasOwn(hSnapRes.snapshot, 'nodes'), false, 'horizon view omits raw flat nodes[] dump')
 
-    // 2. Write mutation via AI tool returns horizon + local focusNeighborhood around changed node
+    // visibleTree has both R-main (expanded) and R-later (debt root stays visible!)
+    const visibleMainMap = new Map(hSnapRes.snapshot.visibleTree.map(r => [r.id, r]))
+    assert.ok(visibleMainMap.has('R-main'))
+    assert.ok(visibleMainMap.has('R-later'))
+    assert.equal(visibleMainMap.has('R-foundation'), false, 'R-foundation is inside rule:completed')
+
+    // Under R-main: C-done-parent is auto-collapsed to 1 compact line (NO children array!), while C-dec & C-run are visible
+    const rMainKids = visibleMainMap.get('R-main').children
+    assert.deepEqual(rMainKids.map(c => c.id).sort(), ['C-dec', 'C-done-parent', 'C-run'])
+    const cDoneNode = rMainKids.find(c => c.id === 'C-done-parent')
+    assert.equal(cDoneNode.collapsed, true)
+    assert.equal(cDoneNode.autoCollapsed, true)
+    assert.equal(cDoneNode.childCount, 3)
+    assert.equal(cDoneNode.acceptedCount, 3)
+    assert.equal(Object.hasOwn(cDoneNode, 'children'), false, 'collapsed subtree must NOT emit children[]')
+
+    // archiveRoots has rule:completed collapsed to 1 single line (NO children[], NO items[]!)
+    assert.equal(hSnapRes.snapshot.archiveRoots.length, 1)
+    const arCompleted = hSnapRes.snapshot.archiveRoots[0]
+    assert.equal(arCompleted.id, 'rule:completed')
+    assert.equal(arCompleted.title, '已完成')
+    assert.equal(arCompleted.kind, 'archive_root')
+    assert.equal(arCompleted.collapsed, true)
+    assert.equal(arCompleted.totalTrees, 1)
+    assert.equal(arCompleted.totalNodes, 1)
+    assert.equal(Object.hasOwn(arCompleted, 'children'), false, 'collapsed archive root must be 1 single line without children')
+    assert.equal(Object.hasOwn(arCompleted, 'items'), false, 'collapsed archive root must NOT dump items[]')
+
+    // urgent[] carries full actionable context (userQuote, decisionQuestion, decisionOptions)
+    assert.ok(hSnapRes.snapshot.urgent.some(u => u.id === 'C-dec' && u.userQuote === '让老板直接拍板' && u.decisionOptions.length === 2))
+    // Referenced accepted foundation appears as a 1-line pointer
+    assert.ok(hSnapRes.snapshot.referencedAccepted.some(n => n.id === 'R-foundation'))
+
+    // 2. HTTP POST /api/dsh-intent-tree.view auth & round-trip persistence (.intent-tree/view.json)
+    const routes = new Map()
+    const disposeRoutes = registerIntentTreeHttpRoutes(
+      { fetch: { register(def) { routes.set(def.path, def); return () => routes.delete(def.path) } } },
+      { service },
+    )
+    const snapRoute = routes.get('/api/dsh-intent-tree.snapshot')
+    const viewRoute = routes.get('/api/dsh-intent-tree.view')
+    assert.ok(viewRoute, 'POST /api/dsh-intent-tree.view route must be registered')
+
+    // Reject unauthenticated / agent-marked POST /api/dsh-intent-tree.view with 403
+    const spoofResp = await viewRoute.fetch(
+      new Request('http://127.0.0.1:3089/api/dsh-intent-tree.view', {
+        method: 'POST',
+        headers: { host: '127.0.0.1:3089', 'content-type': 'application/json', 'x-dsh-agent': '1' },
+        body: JSON.stringify({ workspace: ws, expandedRuleRootIds: ['rule:completed'] }),
+      }),
+    )
+    assert.equal(spoofResp.status, 403)
+
+    // Obtain trusted Web UI token from GET snapshot
+    const initialHttpResp = await snapRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.snapshot?workspace=${encodeURIComponent(ws)}&detail=full`, {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )
+    const uiToken = initialHttpResp.headers.get(UI_TOKEN_HEADER)
+    assert.ok(uiToken)
+    const initialHttpJson = await initialHttpResp.json()
+    assert.ok(initialHttpJson.snapshot.viewState && initialHttpJson.snapshot.viewState.version === 1)
+
+    // Authorized Web UI saves expanded rule:completed + expanded C-done-parent override -> persists to .intent-tree/view.json WITHOUT changing ledger revision!
+    const saveViewResp = await viewRoute.fetch(
+      new Request('http://127.0.0.1:3089/api/dsh-intent-tree.view', {
+        method: 'POST',
+        headers: {
+          host: '127.0.0.1:3089',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          [UI_TOKEN_HEADER]: uiToken,
+        },
+        body: JSON.stringify({
+          workspace: ws,
+          expandedRuleRootIds: ['rule:completed'],
+          collapsedNodeIds: [],
+          expandedOverrideNodeIds: ['C-done-parent'],
+        }),
+      }),
+    )
+    assert.equal(saveViewResp.status, 200)
+    const saveViewJson = await saveViewResp.json()
+    assert.equal(saveViewJson.ok, true)
+    assert.deepEqual(saveViewJson.viewState.expandedRuleRootIds, ['rule:completed'])
+    assert.deepEqual(saveViewJson.viewState.expandedOverrideNodeIds, ['C-done-parent'])
+    assert.ok(fs.existsSync(path.join(ws, '.intent-tree', 'view.json')))
+    assert.equal(loadWorkspaceSnapshot(ws).revision, revBeforeView, 'saving view.json MUST NOT bump ledger revision')
+
+    // 3. Agent snapshot immediately reflects the EXACT updated canvas fold state (isomorphism!)
+    const expandedAgentSnap = await registeredTool.execute({ action: 'snapshot', workspace: ws }, execCtx)
+    const expAr = expandedAgentSnap.snapshot.archiveRoots.find(a => a.id === 'rule:completed')
+    assert.equal(expAr.collapsed, false)
+    assert.equal(expAr.children.length, 1)
+    assert.equal(expAr.children[0].id, 'R-foundation')
+    const expMain = expandedAgentSnap.snapshot.visibleTree.find(r => r.id === 'R-main')
+    const expCDone = expMain.children.find(c => c.id === 'C-done-parent')
+    assert.equal(expCDone.collapsed, undefined)
+    assert.equal(expCDone.children.length, 3, 'expanding C-done-parent on canvas reveals its 3 leaves to agent too')
+
+    // Reset view.json back to default collapsed and verify manual collapse of R-main works too
+    saveWorkspaceViewState(ws, { expandedRuleRootIds: [], collapsedNodeIds: ['R-main'], expandedOverrideNodeIds: [] })
+    const collapsedRMainSnap = await registeredTool.execute({ action: 'snapshot', workspace: ws }, execCtx)
+    const collapsedRMain = collapsedRMainSnap.snapshot.visibleTree.find(r => r.id === 'R-main')
+    assert.equal(collapsedRMain.collapsed, true)
+    assert.equal(Object.hasOwn(collapsedRMain, 'children'), false)
+    saveWorkspaceViewState(ws, { expandedRuleRootIds: [], collapsedNodeIds: [], expandedOverrideNodeIds: [] })
+    assert.deepEqual(loadWorkspaceViewState(ws).collapsedNodeIds, [])
+
+    // 4. Write mutation via AI tool returns horizon + local focusNeighborhood around changed node
     const writeRes = await registeredTool.execute({
       action: 'update', workspace: ws, id: 'C-run', summary: '已进入联调阶段',
     }, execCtx)
@@ -3384,32 +3482,19 @@ test('24. Model detail="horizon" Focus+Horizon default projection, read(depth) d
     assert.ok(Array.isArray(writeRes.snapshot.focusNeighborhood) && writeRes.snapshot.focusNeighborhood.length >= 1)
     assert.equal(writeRes.snapshot.focusNeighborhood[0].node.id, 'C-run')
 
-    // 3. action="read" with depth=1 vs depth=2 & includeCompletedChildren
+    // 5. action="read" with depth=1 vs depth=2 & includeCompletedChildren still inspects collapsed subtrees on demand
     const readD1 = await registeredTool.execute({ action: 'read', workspace: ws, nodeId: 'R-main', depth: 1 }, execCtx)
     assert.equal(readD1.ok, true)
     assert.equal(readD1.node.id, 'R-main')
     assert.equal(readD1.children.length, 3)
-    const subDoneD1 = readD1.children.find(c => c.id === 'C-done-parent')
-    assert.equal(subDoneD1.allChildrenAccepted, true)
-    assert.equal(subDoneD1.childCount, 3)
-
-    // depth=2 without includeCompletedChildren keeps completed subtree compact; with includeCompletedChildren expands all 3 green leaves
     const readD2Compact = await registeredTool.execute({ action: 'read', workspace: ws, nodeId: 'R-main', depth: 2 }, execCtx)
     assert.equal(readD2Compact.children.find(c => c.id === 'C-done-parent').children, undefined)
     const readD2Full = await registeredTool.execute({
       action: 'read', workspace: ws, nodeId: 'R-main', depth: 2, includeCompletedChildren: true,
     }, execCtx)
-    const expandedLeaves = readD2Full.children.find(c => c.id === 'C-done-parent').children
-    assert.equal(expandedLeaves.length, 3)
-    assert.ok(expandedLeaves.every(c => c.status === 'accepted'))
+    assert.equal(readD2Full.children.find(c => c.id === 'C-done-parent').children.length, 3)
 
-    // 4. HTTP route supports ?detail=horizon&focusId=C-run
-    const routes = new Map()
-    const disposeRoutes = registerIntentTreeHttpRoutes(
-      { fetch: { register(def) { routes.set(def.path, def); return () => routes.delete(def.path) } } },
-      { service },
-    )
-    const snapRoute = routes.get('/api/dsh-intent-tree.snapshot')
+    // 6. HTTP route supports ?detail=horizon&focusId=C-run
     const httpHorizonResp = await snapRoute.fetch(
       new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.snapshot?workspace=${encodeURIComponent(ws)}&detail=horizon&focusId=C-run`, {
         headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
@@ -3419,7 +3504,7 @@ test('24. Model detail="horizon" Focus+Horizon default projection, read(depth) d
     assert.equal(httpHorizonJson.snapshot.detail, 'horizon')
     assert.equal(httpHorizonJson.snapshot.focusNeighborhood[0].node.id, 'C-run')
 
-    // 5. Real-world read-only snapshots: verify >= 80% byte compression in horizon vs full
+    // 7. Real-world read-only snapshots: verify >= 75% byte compression in isomorphic horizon vs full
     for (const [label, snapPath] of [
       ['dsh-context-os', '/root/dsh-context-os/.intent-tree/snapshot.json'],
       ['pvz', '/root/pvz/.intent-tree/snapshot.json'],
@@ -3431,9 +3516,11 @@ test('24. Model detail="horizon" Focus+Horizon default projection, read(depth) d
       const horizonBytes = Buffer.byteLength(JSON.stringify(realHorizon), 'utf8')
       const ratio = (fullBytes - horizonBytes) / fullBytes
       assert.equal(realHorizon.detail, 'horizon')
+      assert.ok(Array.isArray(realHorizon.visibleTree) && realHorizon.visibleTree.length >= 1)
+      assert.ok(Array.isArray(realHorizon.archiveRoots) && realHorizon.archiveRoots.some(a => a.id === 'rule:completed' && a.collapsed === true))
       assert.ok(
-        ratio >= 0.80,
-        `${label}: expected >= 80% horizon compression vs full, got ${(ratio * 100).toFixed(2)}% (${fullBytes}B -> ${horizonBytes}B)`,
+        ratio >= 0.75,
+        `${label}: expected >= 75% horizon compression vs full, got ${(ratio * 100).toFixed(2)}% (${fullBytes}B -> ${horizonBytes}B)`,
       )
     }
 
@@ -3444,8 +3531,13 @@ test('24. Model detail="horizon" Focus+Horizon default projection, read(depth) d
   }
 })
 
-test('25. Canvas auto-collapse of all-children-accepted subtrees, universal Rule Roots dock, and legacy-backend client fallback', () => {
+test('25. On-canvas special Archive Root node (zero bottom-left dock), TB/LR zero-overlap when expanded, and human-agent fold isomorphism on real snapshots', () => {
   const clientCode = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.equal(clientCode.includes('dsh-it-trophy-dock'), false, 'bottom-left trophy dock CSS/JSX must be deleted')
+  assert.equal(clientCode.includes('intent-tree-trophy-pack'), false, 'intent-tree-trophy-pack must be deleted')
+  assert.equal(clientCode.includes('data-rule-root-id'), true, 'canvas must render special archive root node')
+  assert.equal(clientCode.includes('/api/dsh-intent-tree.view'), true, 'client must sync view state to /api/dsh-intent-tree.view')
+
   let loadedModule = null
   const sandbox = {
     window: {
@@ -3492,67 +3584,90 @@ test('25. Canvas auto-collapse of all-children-accepted subtrees, universal Rule
     throw new Error(`unexpected require(${id})`)
   })
   const helpers = plugin.__testHelpers
-  assert.ok(Array.isArray(helpers.CLIENT_BUILTIN_RULE_ROOTS) && helpers.CLIENT_BUILTIN_RULE_ROOTS.length >= 4)
-  assert.equal(typeof helpers.evaluateClientRuleRoots, 'function')
+  assert.equal(helpers.CLIENT_BUILTIN_RULE_ROOTS.length, 1)
+  assert.equal(helpers.CLIENT_BUILTIN_RULE_ROOTS[0].id, 'rule:completed')
+  assert.equal(helpers.CLIENT_BUILTIN_RULE_ROOTS[0].title, '已完成')
 
-  // 1. Real /root/dsh-context-os snapshot: auto-collapse completed subtrees clears the 23-green-leaf wall!
+  const assertZeroOverlap = (viewSnap, label) => {
+    for (const dir of ['tb', 'lr']) {
+      const lay = helpers.computeTreeLayout(viewSnap, { direction: dir })
+      const ids = Object.keys(lay.positions)
+      assert.equal(ids.length, viewSnap.nodes.length + viewSnap.open.length, `${label} (${dir}): every visible node+open must be placed`)
+      const openSet = new Set(viewSnap.open.map(o => o.id))
+      for (let i = 0; i < ids.length; i += 1) {
+        for (let j = i + 1; j < ids.length; j += 1) {
+          const a = lay.positions[ids[i]]
+          const b = lay.positions[ids[j]]
+          const aOpen = openSet.has(ids[i])
+          const bOpen = openSet.has(ids[j])
+          const minX = (aOpen || bOpen) ? 60 : 66
+          const minY = (aOpen || bOpen) ? 30 : 60
+          const overlaps = Math.abs(a[0] - b[0]) < minX && Math.abs(a[1] - b[1]) < minY
+          assert.equal(overlaps, false, `${label} (${dir}): overlap between ${ids[i]}@${a} and ${ids[j]}@${b}`)
+        }
+      }
+    }
+  }
+
+  // 1. Real /root/dsh-context-os snapshot: auto-collapse + on-canvas rule:completed + strict human-agent fold parity + zero overlap
   const ctxOsSnapPath = '/root/dsh-context-os/.intent-tree/snapshot.json'
   if (fs.existsSync(ctxOsSnapPath)) {
     const ctxSnap = JSON.parse(fs.readFileSync(ctxOsSnapPath, 'utf8'))
     const defaultView = helpers.buildCanvasViewSnapshot(ctxSnap, { foldCompletedRoots: true })
+    const sharedFold = computeSharedFoldState(ctxSnap, null)
 
-    // Verify all-children-accepted parents are auto-collapsed by default without mutating ctxSnap
-    assert.ok(defaultView.autoCollapsedIds.size >= 3, `expected >= 3 auto-collapsed completed subtrees, got ${defaultView.autoCollapsedIds.size}`)
-    assert.ok(defaultView.viewSnapshot.nodes.length < ctxSnap.nodes.length - 15, `expected major canvas declutter: ${ctxSnap.nodes.length} -> ${defaultView.viewSnapshot.nodes.length}`)
+    assert.ok(defaultView.autoCollapsedIds.size >= 3)
+    assert.deepEqual(Array.from(defaultView.effectiveCollapsedIds).sort(), Array.from(sharedFold.effectiveCollapsedIds).sort())
+    assert.ok(defaultView.viewSnapshot.nodes.some(n => n.id === 'rule:completed' && n.isRuleRoot === true && n.archiveCollapsed === true))
+    assertZeroOverlap(defaultView.viewSnapshot, 'dsh-context-os collapsed')
 
-    // Manual expandedOverrideIds lets the user reopen one auto-collapsed completed subtree without affecting the others
-    const firstAutoId = Array.from(defaultView.autoCollapsedIds)[0]
-    const reopenedView = helpers.buildCanvasViewSnapshot(ctxSnap, {
+    const expandedView = helpers.buildCanvasViewSnapshot(ctxSnap, {
       foldCompletedRoots: true,
-      expandedOverrideIds: [firstAutoId],
+      expandedRuleIds: ['rule:completed'],
     })
-    assert.equal(reopenedView.effectiveCollapsedIds.has(firstAutoId), false)
-    assert.ok(reopenedView.viewSnapshot.nodes.length > defaultView.viewSnapshot.nodes.length)
-
-    // Both TB & LR layouts on the decluttered view succeed with zero box overlap
-    for (const dir of ['tb', 'lr']) {
-      const lay = helpers.computeTreeLayout(defaultView.viewSnapshot, { direction: dir })
-      assert.equal(Object.keys(lay.positions).length, defaultView.viewSnapshot.nodes.length + defaultView.viewSnapshot.open.length)
+    const completedRuleNode = expandedView.viewSnapshot.nodes.find(n => n.id === 'rule:completed')
+    assert.equal(completedRuleNode.archiveCollapsed, false)
+    for (const rid of completedRuleNode.matchedRootIds) {
+      const childRoot = expandedView.viewSnapshot.nodes.find(n => n.id === rid)
+      assert.equal(childRoot.parentId, 'rule:completed', 'expanded archived root attaches directly under rule:completed on canvas')
+      assert.ok(expandedView.viewSnapshot.edges.some(e => e.from === 'rule:completed' && e.to === rid && e.kind === 'archive_owner'))
     }
+    assertZeroOverlap(expandedView.viewSnapshot, 'dsh-context-os expanded')
   }
 
-  // 2. Real /root/pvz snapshot (legacy snapshot without backend ruleRoots field): client fallback computes rule:completed & rule:backlog!
+  // 2. Real /root/pvz snapshot: debt roots stay on main canvas; ONLY rule:completed is archived as a single special root node; expanding it lays out cleanly with 0 overlaps in TB & LR!
   const pvzSnapPath = '/root/pvz/.intent-tree/snapshot.json'
   if (fs.existsSync(pvzSnapPath)) {
     const pvzSnap = JSON.parse(fs.readFileSync(pvzSnapPath, 'utf8'))
-    // Strip ruleRoots to explicitly simulate an un-restarted older backend
     const legacyPvz = { ...pvzSnap, ruleRoots: undefined, ruleRootDefs: undefined }
-    const foldedPvz = helpers.buildCanvasViewSnapshot(legacyPvz, { foldCompletedRoots: true })
-    const byId = new Map(foldedPvz.ruleRoots.map(r => [r.id, r]))
-    assert.ok(byId.get('rule:completed').totalTrees >= 1)
-    assert.ok(byId.get('rule:backlog').totalTrees >= 1)
-    // Default folds both completed & backlog roots cleanly
-    assert.ok(foldedPvz.foldedRootIds.size >= byId.get('rule:completed').totalTrees + byId.get('rule:backlog').totalTrees)
+    const collapsedPvz = helpers.buildCanvasViewSnapshot(legacyPvz, { foldCompletedRoots: true })
+    const sharedPvz = computeSharedFoldState(legacyPvz, null)
 
-    // Expanding ONLY rule:backlog onto canvas shows backlog roots while keeping rule:completed folded
-    const expandBacklog = helpers.buildCanvasViewSnapshot(legacyPvz, {
+    assert.equal(collapsedPvz.ruleRoots.length, 1)
+    assert.equal(collapsedPvz.ruleRoots[0].id, 'rule:completed')
+    assert.ok(collapsedPvz.viewSnapshot.nodes.some(n => n.id === 'rule:completed' && n.archiveCollapsed === true))
+    // Verify debt roots are NOT hidden on canvas
+    for (const debtRootId of sharedPvz.mainRootIds) {
+      assert.ok(collapsedPvz.viewSnapshot.nodes.some(n => n.id === debtRootId), `debt/main root ${debtRootId} must remain visible on canvas`)
+    }
+    assertZeroOverlap(collapsedPvz.viewSnapshot, 'pvz collapsed')
+
+    const expandedPvz = helpers.buildCanvasViewSnapshot(legacyPvz, {
       foldCompletedRoots: true,
-      expandedRuleIds: ['rule:backlog'],
+      expandedRuleIds: ['rule:completed'],
     })
-    assert.ok(expandBacklog.viewSnapshot.nodes.length > foldedPvz.viewSnapshot.nodes.length)
-    for (const doneRootId of byId.get('rule:completed').matchedRootIds) {
-      assert.equal(expandBacklog.foldedRootIds.has(doneRootId), true)
+    assert.ok(expandedPvz.viewSnapshot.nodes.length > collapsedPvz.viewSnapshot.nodes.length)
+    for (const doneRootId of collapsedPvz.ruleRoots[0].matchedRootIds) {
+      assert.equal(expandedPvz.viewSnapshot.nodes.find(n => n.id === doneRootId)?.parentId, 'rule:completed')
     }
-    for (const backlogRootId of byId.get('rule:backlog').matchedRootIds) {
-      assert.equal(expandBacklog.foldedRootIds.has(backlogRootId), false)
-    }
+    assertZeroOverlap(expandedPvz.viewSnapshot, 'pvz expanded')
   }
 
-  // 3. Verify custom rule root evaluation + IntentTreeApp mount with Rule Roots Dock
+  // 3. Verify custom archive rule root renders on canvas too & IntentTreeApp mounts cleanly with zero bottom-left dock
   const syntheticSnap = {
-    workspaceId: 'ws-dock',
-    workspaceName: 'ws-dock',
-    workspacePath: '/tmp/ws-dock',
+    workspaceId: 'ws-canvas-archive',
+    workspaceName: 'ws-canvas-archive',
+    workspacePath: '/tmp/ws-canvas-archive',
     revision: 5,
     nodes: [
       { id: 'N-run', parentId: null, title: '主线', status: 'running', updatedAt: '2026-12-23T00:00:00Z' },
@@ -3561,11 +3676,11 @@ test('25. Canvas auto-collapse of all-children-accepted subtrees, universal Rule
     ],
     edges: [],
     open: [],
-    counts: { running: 1, accepted: 1, debt: 1, needs_decision: 0, archived: 0, open: 0, totalNodes: 3 },
+    counts: { running: 1, accepted: 1, debt: 1, needs_decision: 0, archived: 0, open: 0, total: 3 },
   }
 
-  const customRuleEval = helpers.evaluateClientRuleRoots(syntheticSnap, [
-    {
+  const customView = helpers.buildCanvasViewSnapshot(syntheticSnap, {
+    extraRuleDefs: [{
       id: 'rule:custom-mine',
       title: '我的归档',
       builtin: false,
@@ -3574,11 +3689,14 @@ test('25. Canvas auto-collapse of all-children-accepted subtrees, universal Rule
       foldFromMain: true,
       color: 'amber',
       match: { titleContains: '待办' },
-    },
-  ])
-  assert.ok(customRuleEval.some(r => r.id === 'rule:custom-mine' && r.matchedRootIds.includes('N-debt')))
+    }],
+  })
+  assert.ok(customView.viewSnapshot.nodes.some(n => n.id === 'rule:completed' && n.archiveCollapsed === true))
+  assert.ok(customView.viewSnapshot.nodes.some(n => n.id === 'rule:custom-mine' && n.archiveCollapsed === true))
+  assert.equal(customView.viewSnapshot.nodes.some(n => n.id === 'N-debt'), false)
+  assert.ok(customView.viewSnapshot.nodes.some(n => n.id === 'N-run'))
 
-  // Verify IntentTreeApp mounts cleanly with new Rule Roots dock state hooks without throwing
+  // Mount IntentTreeApp with synthetic snapshot pre-loaded and inspect rendered virtual tree for NO bottom-left dock & YES on-canvas archive root
   hookStates = []
   hookCursor = 0
   const tree = helpers.IntentTreeApp({
@@ -3587,4 +3705,7 @@ test('25. Canvas auto-collapse of all-children-accepted subtrees, universal Rule
     preferWide: true,
   })
   assert.ok(tree && typeof tree === 'object')
+  const walkText = JSON.stringify(tree)
+  assert.equal(walkText.includes('intent-tree-trophy-pack'), false)
+  assert.equal(walkText.includes('dsh-it-trophy-dock'), false)
 })

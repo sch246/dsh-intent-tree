@@ -24,6 +24,7 @@ window.__ModuleLoader__.load({
       blocked: { label: '阻塞等前置', short: '阻塞', color: '#f87171' },
       debt: { label: '待点亮', short: '待点亮', color: '#94a3b8' },
       open: { label: '开放灵感', short: '灵感', color: '#94a3b8' },
+      archive_root: { label: '归档根', short: '归档', color: '#10b981' },
     }
 
     const CAPSULE_ORDER = ['needs_decision', 'running', 'blocked', 'correction', 'accepted', 'debt', 'open']
@@ -51,6 +52,9 @@ window.__ModuleLoader__.load({
     }
 
     function resolveNodeGlyph(node, isOpen = false) {
+      if (node?.isRuleRoot || node?.status === 'archive_root') {
+        return node.id === 'rule:completed' ? 'archiveCheck' : 'archiveVault'
+      }
       if (isOpen) {
         if (node?.icon && node.icon !== 'spark') return node.icon
         return 'statusOpen'
@@ -815,7 +819,18 @@ window.__ModuleLoader__.load({
   transition: opacity 0.22s ease;
 }
 .dsh-it-edge-group.is-dimmed { opacity: 0.12; }
+.dsh-it-edge-archive_owner {
+  stroke: rgba(42, 148, 112, 0.56);
+  stroke-width: 1.75;
+  stroke-dasharray: 5 4;
+  fill: none;
+  opacity: 0.82;
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-edge-archive_owner {
+  stroke: rgba(110, 231, 183, 0.48);
+}
 .dsh-it-edge-group.is-focused .dsh-it-edge-owner { stroke: var(--it-edge-owner-lit); stroke-width: 2.8; }
+.dsh-it-edge-group.is-focused .dsh-it-edge-archive_owner { stroke: var(--it-accepted-rim); stroke-width: 2.4; opacity: 1; }
 .dsh-it-edge-group.is-focused .dsh-it-edge-dep { opacity: 1; stroke-width: 2.8; }
 .dsh-it-edge-group.is-focused .dsh-it-edge-relates_to { opacity: 1; stroke-width: 2.5; }
 .dsh-it-edge-group.is-focused .dsh-it-edge-tether { opacity: 0.92; }
@@ -982,6 +997,79 @@ window.__ModuleLoader__.load({
 .dsh-it-node[data-it-visual="debt"] .dsh-it-medallion::after {
   inset: 4px;
   border: 1px dashed var(--it-debt-inner);
+}
+
+/* Special Archive Rule Root Node on Canvas (double dashed ring + muted jade/gold vault seal) */
+.dsh-it-node[data-it-visual="archive_root"] .dsh-it-medallion-wrap {
+  width: 56px;
+  height: 56px;
+}
+.dsh-it-archive-ring {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 1.6px dashed rgba(42, 148, 112, 0.68);
+  pointer-events: none;
+}
+.dsh-it-archive-ring::after {
+  content: '';
+  position: absolute;
+  inset: -5px;
+  border-radius: 50%;
+  border: 1.15px dashed rgba(201, 154, 68, 0.62);
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-archive-ring {
+  border-color: rgba(110, 231, 183, 0.56);
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-archive-ring::after {
+  border-color: rgba(232, 199, 122, 0.48);
+}
+.dsh-it-node[data-it-visual="archive_root"] .dsh-it-medallion {
+  background: radial-gradient(circle at 30% 25%, rgba(42, 148, 112, 0.22), rgba(169, 119, 40, 0.16));
+  border: 2px dashed var(--it-accepted-rim);
+  box-shadow: inset 0 0 12px rgba(42, 148, 112, 0.14), 0 4px 12px rgba(42, 70, 56, 0.16);
+  color: #166e50;
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-node[data-it-visual="archive_root"] .dsh-it-medallion {
+  background: radial-gradient(circle at 30% 25%, rgba(22, 122, 91, 0.46), rgba(30, 41, 59, 0.88));
+  border: 2px dashed rgba(232, 199, 122, 0.72);
+  box-shadow: inset 0 0 14px rgba(16, 185, 129, 0.22), 0 4px 14px rgba(0, 0, 0, 0.34);
+  color: #a7f3d0;
+}
+.dsh-it-node[data-it-visual="archive_root"] .dsh-it-label {
+  max-width: 96px;
+  font-weight: 700;
+  border-style: dashed;
+  border-color: rgba(42, 148, 112, 0.52);
+  color: #166e50;
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-node[data-it-visual="archive_root"] .dsh-it-label {
+  color: #a7f3d0;
+  border-color: rgba(110, 231, 183, 0.44);
+}
+.dsh-it-node[data-it-visual="archive_root"] .dsh-it-label-expand {
+  font-weight: 700;
+  border-style: dashed;
+}
+.dsh-it-archive-badge {
+  position: absolute;
+  top: -7px;
+  right: -12px;
+  z-index: 6;
+  padding: 1px 5.5px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  background: rgba(254, 249, 238, 0.96);
+  color: #166e50;
+  border: 1px dashed rgba(42, 148, 112, 0.56);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+  white-space: nowrap;
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-archive-badge {
+  background: rgba(13, 24, 42, 0.94);
+  color: #6ee7b7;
+  border-color: rgba(110, 231, 183, 0.48);
 }
 
 /* Open Floating Cloud */
@@ -2146,110 +2234,7 @@ window.__ModuleLoader__.load({
   text-overflow: ellipsis;
 }
 
-/* Universal Rule Roots Dock (replaces single-purpose trophy pack while keeping class compat) */
-.dsh-it-trophy-dock {
-  position: absolute;
-  left: 12px;
-  bottom: 12px;
-  z-index: 22;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  max-width: min(460px, calc(100% - 24px));
-  transition: opacity 0.2s ease;
-}
-.dsh-it-root.is-compact .dsh-it-trophy-dock.drawer-open {
-  opacity: 0;
-  pointer-events: none;
-}
-.dsh-it-trophy-bar {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  padding: 3.5px 5px;
-  border-radius: 11px;
-  background: var(--it-tooltip-bg);
-  border: 1px solid var(--it-chrome-border);
-  box-shadow: var(--it-tooltip-shadow);
-  backdrop-filter: blur(12px);
-}
-.dsh-it-trophy-main-btn {
-  appearance: none;
-  border: 1px solid transparent;
-  background: rgba(16, 185, 129, 0.14);
-  color: #166e50;
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 700;
-  height: 25px;
-  padding: 0 8px;
-  border-radius: 7px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
-}
-.dsh-it-trophy-main-btn.is-rule-chip {
-  background: var(--it-pill-bg);
-  color: var(--it-text-primary);
-  border-color: var(--it-pill-border);
-  font-weight: 600;
-}
-.dsh-it-trophy-main-btn.is-rule-chip[data-rule-id="rule:completed"] {
-  background: rgba(16, 185, 129, 0.14);
-  color: #166e50;
-  border-color: rgba(16, 185, 129, 0.34);
-}
-.dsh-it-trophy-main-btn.is-rule-chip[data-rule-id="rule:backlog"] {
-  background: rgba(100, 116, 139, 0.12);
-  color: #475569;
-  border-color: rgba(100, 116, 139, 0.3);
-}
-.dsh-it-trophy-main-btn.is-rule-chip[data-rule-id="rule:foundations"] {
-  background: rgba(13, 148, 136, 0.12);
-  color: #0f766e;
-  border-color: rgba(13, 148, 136, 0.32);
-}
-.dsh-it-trophy-main-btn.is-active {
-  box-shadow: 0 0 0 1.5px var(--it-accent-gold);
-}
-.dsh-it-trophy-main-btn.is-expanded-on-canvas {
-  border-style: dashed;
-}
-.dsh-it-root[data-it-theme="starlight"] .dsh-it-trophy-main-btn.is-rule-chip[data-rule-id="rule:completed"] {
-  background: rgba(16, 185, 129, 0.2);
-  color: #6ee7b7;
-}
-.dsh-it-root[data-it-theme="starlight"] .dsh-it-trophy-main-btn.is-rule-chip[data-rule-id="rule:backlog"] {
-  background: rgba(148, 163, 184, 0.18);
-  color: #cbd5e1;
-}
-.dsh-it-root[data-it-theme="starlight"] .dsh-it-trophy-main-btn.is-rule-chip[data-rule-id="rule:foundations"] {
-  background: rgba(20, 184, 166, 0.18);
-  color: #5eead4;
-}
-.dsh-it-rule-dot {
-  width: 6.5px;
-  height: 6.5px;
-  border-radius: 999px;
-  display: inline-block;
-  flex-shrink: 0;
-}
-.dsh-it-rule-meta {
-  padding: 5px 10px;
-  font-size: 10px;
-  color: var(--it-text-muted);
-  border-bottom: 1px solid var(--it-chrome-border);
-  line-height: 1.45;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
+/* Rule Root Composer Presets & Archive Drawer Items */
 .dsh-it-rule-preset-row {
   display: flex;
   flex-wrap: wrap;
@@ -2270,78 +2255,21 @@ window.__ModuleLoader__.load({
   border-color: var(--it-accent-gold);
   color: var(--it-text-primary);
 }
-.dsh-it-trophy-main-btn:hover {
-  background: rgba(16, 185, 129, 0.24);
-}
-.dsh-it-trophy-flat-btn {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: var(--it-text-secondary);
-  font-family: inherit;
-  font-size: 10.5px;
-  font-weight: 600;
-  height: 25px;
-  padding: 0 7px;
-  border-radius: 7px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.14s ease, color 0.14s ease;
-}
-.dsh-it-trophy-flat-btn:hover {
-  background: var(--it-accent-gold-soft);
-  color: var(--it-text-primary);
-}
-.dsh-it-trophy-popover {
-  width: min(312px, calc(100vw - 32px));
-  max-height: 280px;
-  border-radius: 13px;
-  background: var(--it-tooltip-bg);
-  border: 1px solid rgba(16, 185, 129, 0.42);
-  box-shadow: var(--it-tooltip-shadow);
-  backdrop-filter: blur(14px);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.dsh-it-trophy-pop-head {
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--it-chrome-border);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 11px;
-  font-weight: 700;
-  color: #166e50;
-}
-.dsh-it-root[data-it-theme="starlight"] .dsh-it-trophy-pop-head {
-  color: #6ee7b7;
-}
-.dsh-it-trophy-pop-list {
-  padding: 6px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+.dsh-it-archive-list {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  scrollbar-width: thin;
 }
-.dsh-it-trophy-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.dsh-it-trophy-item {
+.dsh-it-archive-row {
   appearance: none;
   width: 100%;
-  border: 1px solid transparent;
-  background: transparent;
+  border: 1px solid var(--it-drawer-card-border);
+  background: var(--it-drawer-card);
   color: var(--it-text-primary);
   font-family: inherit;
   font-size: 11px;
   text-align: left;
-  padding: 5px 8px;
+  padding: 6px 8px;
   border-radius: 8px;
   cursor: pointer;
   display: flex;
@@ -2350,51 +2278,21 @@ window.__ModuleLoader__.load({
   gap: 6px;
   transition: background 0.14s ease, border-color 0.14s ease;
 }
-.dsh-it-trophy-item:hover,
-.dsh-it-trophy-item.is-selected {
-  background: rgba(16, 185, 129, 0.12);
-  border-color: rgba(16, 185, 129, 0.36);
+.dsh-it-archive-row:hover {
+  border-color: var(--it-accent-gold);
+  background: var(--it-accent-gold-soft);
 }
-.dsh-it-trophy-item.is-child {
-  padding-left: 20px;
-  font-size: 10.5px;
-  color: var(--it-text-secondary);
-}
-.dsh-it-trophy-item-title {
+.dsh-it-archive-row-title {
   min-width: 0;
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.dsh-it-trophy-check {
-  color: #10b981;
-  font-weight: 800;
-  flex-shrink: 0;
-}
-.dsh-it-trophy-subcnt {
-  font-size: 9.5px;
+.dsh-it-archive-row-sub {
+  font-size: 10px;
   color: var(--it-text-muted);
   flex-shrink: 0;
-}
-.dsh-it-all-folded-hint {
-  position: absolute;
-  left: 50%;
-  top: 44%;
-  transform: translate(-50%, -50%);
-  z-index: 8;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 14px 18px;
-  border-radius: 14px;
-  background: var(--it-tooltip-bg);
-  border: 1px solid rgba(16, 185, 129, 0.38);
-  box-shadow: var(--it-tooltip-shadow);
-  text-align: center;
-  font-size: 12px;
-  color: var(--it-text-secondary);
 }
 
 /* Accepted Reference Chips & Completion Summary inside Detail Drawer */
@@ -2561,6 +2459,20 @@ window.__ModuleLoader__.load({
         return h('svg', common,
           h('path', { d: 'M12 3.5c1.8 2.5 3.6 4.5 3.6 7.2a3.6 3.6 0 0 1-7.2 0c0-1.4.6-2.7 1.5-3.7' }),
           h('path', { d: 'M5.5 17.5h13M8.5 20.5l3.5-2.8 3.5 2.8' }),
+        )
+      }
+      if (name === 'archiveCheck') {
+        return h('svg', common,
+          h('rect', { x: 3.5, y: 4.5, width: 17, height: 4.5, rx: 1.4 }),
+          h('path', { d: 'M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9' }),
+          h('path', { d: 'M9 14.3l2.1 2.1 4.1-4.1', strokeWidth: 2.1 }),
+        )
+      }
+      if (name === 'archiveVault') {
+        return h('svg', common,
+          h('rect', { x: 3.5, y: 4.5, width: 17, height: 4.5, rx: 1.4 }),
+          h('path', { d: 'M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9' }),
+          h('path', { d: 'M9.5 13.5h5' }),
         )
       }
       if (name === 'searchMini') {
@@ -2836,11 +2748,15 @@ window.__ModuleLoader__.load({
           }
         }
 
+        const rootObj = byId.get(rootId)
+        const isArchiveRoot = Boolean(rootObj?.isRuleRoot || rootObj?.status === 'archive_root')
         const statuses = members.map(id => byId.get(id)?.status || 'debt')
         const hasDecision = statuses.some(s => s === 'needs_decision' || s === 'correction')
         const hasRunningOrBlocked = statuses.some(s => s === 'running' || s === 'blocked')
-        const isPureDebt = statuses.every(s => s === 'debt')
-        const priority = hasDecision ? 0 : hasRunningOrBlocked ? 1 : (!isPureDebt ? 2 : (members.length > 1 ? 3 : 4))
+        const isPureDebt = !isArchiveRoot && statuses.every(s => s === 'debt')
+        const priority = isArchiveRoot
+          ? 5
+          : (hasDecision ? 0 : hasRunningOrBlocked ? 1 : (!isPureDebt ? 2 : (members.length > 1 ? 3 : 4)))
 
         const nodesWidth = (dims.d - 1) * LAYOUT_CONST.LR_LEVEL_GAP_X + LAYOUT_CONST.LR_NODE_SLOT_W
         const totalWidth = anchoredOpens.length > 0
@@ -2853,7 +2769,7 @@ window.__ModuleLoader__.load({
 
         return {
           rootId,
-          title: byId.get(rootId)?.title || rootId,
+          title: rootObj?.title || rootId,
           members,
           anchoredOpens,
           nodesWidth,
@@ -2862,6 +2778,7 @@ window.__ModuleLoader__.load({
           estHeight,
           depth: dims.d,
           isPureDebt,
+          isArchiveRoot,
           priority,
         }
       }
@@ -3078,7 +2995,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const activeTreeRoots = new Set(allTrees.filter(t => !t.isPureDebt).map(t => t.rootId))
+      const activeTreeRoots = new Set(allTrees.filter(t => !t.isPureDebt && !t.isArchiveRoot).map(t => t.rootId))
       for (const n of nodes) expandNode(n.id, false, activeTreeRoots.has(treeRootOf[n.id]))
       for (const o of openItems) expandNode(o.id, true, false)
       if (openCaption) {
@@ -3262,24 +3179,29 @@ window.__ModuleLoader__.load({
             }
           }
         }
+        const rootObj = byId.get(rootId)
+        const isArchiveRoot = Boolean(rootObj?.isRuleRoot || rootObj?.status === 'archive_root')
         const statuses = members.map(id => byId.get(id)?.status || 'debt')
         const hasDecision = statuses.some(s => s === 'needs_decision' || s === 'correction')
         const hasRunningOrBlocked = statuses.some(s => s === 'running' || s === 'blocked')
-        const isPureDebt = statuses.every(s => s === 'debt')
-        const priority = hasDecision ? 0 : hasRunningOrBlocked ? 1 : (!isPureDebt ? 2 : (members.length > 1 ? 3 : 4))
+        const isPureDebt = !isArchiveRoot && statuses.every(s => s === 'debt')
+        const priority = isArchiveRoot
+          ? 5
+          : (hasDecision ? 0 : hasRunningOrBlocked ? 1 : (!isPureDebt ? 2 : (members.length > 1 ? 3 : 4)))
         const totalWidth = anchoredOpens.length > 0
           ? dims.w + LAYOUT_CONST.OPEN_SAT_GAP_X + LAYOUT_CONST.OPEN_SAT_W
           : dims.w
 
         return {
           rootId,
-          title: byId.get(rootId)?.title || rootId,
+          title: rootObj?.title || rootId,
           members,
           anchoredOpens,
           nodesWidth: dims.w,
           totalWidth,
           depth: dims.d,
           isPureDebt,
+          isArchiveRoot,
           priority,
         }
       }
@@ -3450,7 +3372,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const activeTreeRoots = new Set(allTrees.filter(t => !t.isPureDebt).map(t => t.rootId))
+      const activeTreeRoots = new Set(allTrees.filter(t => !t.isPureDebt && !t.isArchiveRoot).map(t => t.rootId))
       for (const n of nodes) expandNode(n.id, false, activeTreeRoots.has(treeRootOf[n.id]))
       for (const o of openItems) expandNode(o.id, true, false)
       if (openCaption) {
@@ -3539,7 +3461,7 @@ window.__ModuleLoader__.load({
       const isIntraTree = Boolean(treeRootOf[edge.from] && treeRootOf[edge.from] === treeRootOf[edge.to])
       let c1x, c1y, c2x, c2y
 
-      if (edge.kind === 'owner') {
+      if (edge.kind === 'owner' || edge.kind === 'archive_owner') {
         if (isLR) {
           // Pure left-to-right mindmap spine: exits right side of parent, enters left side of child
           const hSpan = Math.max(36, Math.abs(dx) * 0.48)
@@ -3729,8 +3651,8 @@ window.__ModuleLoader__.load({
     const CLIENT_BUILTIN_RULE_ROOTS = Object.freeze([
       {
         id: 'rule:completed',
-        title: '全部完成',
-        description: '整棵子树已全部验收完工的语义根（视觉收纳，不改动节点原状态与归属）',
+        title: '已完成',
+        description: '整棵子树已全部验收完工的归档根（在画布中默认收起为单个节点，不改动节点原状态与归属）',
         builtin: true,
         enabled: true,
         scope: 'roots',
@@ -3739,43 +3661,8 @@ window.__ModuleLoader__.load({
         color: '#10b981',
         match: { allStatuses: ['accepted'] },
       },
-      {
-        id: 'rule:backlog',
-        title: '待办池',
-        description: '整棵子树均为未开工待办（debt）且未钉住的语义根，开工或钉住后自动浮回主视野',
-        builtin: true,
-        enabled: true,
-        scope: 'roots',
-        foldFromMain: true,
-        icon: 'clock',
-        color: '#64748b',
-        match: { allStatuses: ['debt'], excludePinned: true },
-      },
-      {
-        id: 'rule:dormant',
-        title: '沉睡',
-        description: '超过 14 天未更新且无待拍板/阻塞/钉住的语义根，自动降温免打扰',
-        builtin: true,
-        enabled: true,
-        scope: 'roots',
-        foldFromMain: true,
-        icon: 'moon',
-        color: '#94a3b8',
-        match: { dormantDays: 14, excludeStatuses: ['needs_decision', 'blocked'], excludePinned: true },
-      },
-      {
-        id: 'rule:foundations',
-        title: '高引用地基',
-        description: '被其他节点显式引用的已完工地基节点（非互斥聚合引用，不隐藏原节点）',
-        builtin: true,
-        enabled: true,
-        scope: 'nodes',
-        foldFromMain: false,
-        icon: 'anchor',
-        color: '#0d9488',
-        match: { statuses: ['accepted'], minRefCount: 1 },
-      },
     ])
+    const CLIENT_BUILTIN_RULE_ROOT_MAP = new Map(CLIENT_BUILTIN_RULE_ROOTS.map(r => [r.id, r]))
 
     function clientMatchesRule(match, { targetNode, subtreeNodes, nowMs }) {
       if (!match || typeof match !== 'object') return false
@@ -3841,11 +3728,15 @@ window.__ModuleLoader__.load({
       }
       const rootNodes = nodes.filter(n => !n.parentId || !byId.has(n.parentId))
 
-      // If backend already evaluated ruleRoots and there are no extra local rules, use backend's directly
-      const hasBackendRules = Array.isArray(snapshot?.ruleRoots) && snapshot.ruleRoots.length > 0
-      const baseDefs = Array.isArray(snapshot?.ruleRootDefs) && snapshot.ruleRootDefs.length > 0
-        ? snapshot.ruleRootDefs
+      // Filter out any legacy removed built-in rule roots (only rule:completed is built-in now)
+      const rawBackendRules = Array.isArray(snapshot?.ruleRoots)
+        ? snapshot.ruleRoots.filter(r => r && (!r.builtin || CLIENT_BUILTIN_RULE_ROOT_MAP.has(r.id)))
+        : []
+      const hasBackendRules = rawBackendRules.length > 0
+      const rawBaseDefs = Array.isArray(snapshot?.ruleRootDefs) && snapshot.ruleRootDefs.length > 0
+        ? snapshot.ruleRootDefs.filter(d => d && (!d.builtin || CLIENT_BUILTIN_RULE_ROOT_MAP.has(d.id)))
         : CLIENT_BUILTIN_RULE_ROOTS
+      const baseDefs = rawBaseDefs.length > 0 ? rawBaseDefs : CLIENT_BUILTIN_RULE_ROOTS
       const mergedDefs = []
       const seenDefIds = new Set()
       for (const d of baseDefs) {
@@ -3860,7 +3751,7 @@ window.__ModuleLoader__.load({
       }
 
       if (hasBackendRules && (!Array.isArray(extraRuleDefs) || extraRuleDefs.length === 0)) {
-        return snapshot.ruleRoots
+        return rawBackendRules
       }
 
       const evaluated = []
@@ -4001,19 +3892,71 @@ window.__ModuleLoader__.load({
         }
       }
 
-      // Evaluate unified non-exclusive Rule Roots ("全部完成" is just one normal built-in rule root!)
+      // Evaluate unified archive Rule Roots (only rule:completed is built-in; custom foldFromMain rules also render on canvas)
       const ruleRoots = evaluateClientRuleRoots(snapshot, opts.extraRuleDefs, opts.nowMs)
+      const activeArchiveRules = ruleRoots.filter(rule => (
+        rule &&
+        rule.enabled !== false &&
+        rule.scope === 'roots' &&
+        rule.foldFromMain &&
+        ((Array.isArray(rule.matchedRootIds) && rule.matchedRootIds.length > 0) || !rule.builtin)
+      ))
+
       const foldedRootIds = new Set()
       const foldedRuleNodeIds = new Set()
+      const attachedRootToArchive = new Map()
+      const archiveRootNodes = []
+      const archiveEdges = []
 
-      for (const rule of ruleRoots) {
-        if (!rule.enabled || !rule.foldFromMain || rule.scope !== 'roots') continue
-        if (!foldRuleRoots) continue
-        if (expandedRuleIds.has(rule.id)) continue
-        for (const rootId of rule.matchedRootIds || []) {
-          foldedRootIds.add(rootId)
-          foldedRuleNodeIds.add(rootId)
-          for (const d of descendantsOf.get(rootId) || []) {
+      if (foldRuleRoots) {
+        for (const rule of activeArchiveRules) {
+          const matchedRoots = (rule.matchedRootIds || []).filter(rid => byId.has(rid))
+          const isExpanded = expandedRuleIds.has(rule.id)
+          archiveRootNodes.push({
+            id: rule.id,
+            title: rule.title,
+            summary: rule.description || '',
+            status: 'archive_root',
+            isRuleRoot: true,
+            ruleRoot: rule,
+            parentId: null,
+            belongsTo: null,
+            dependsOn: [],
+            relatesTo: [],
+            icon: rule.icon || (rule.id === 'rule:completed' ? 'check' : 'archive'),
+            color: rule.color || '#10b981',
+            archiveCollapsed: !isExpanded,
+            archiveTotalTrees: matchedRoots.length,
+            archiveTotalNodes: rule.totalNodes ?? 0,
+            matchedRootIds: matchedRoots,
+            updatedAt: snapshot?.updatedAt || '',
+          })
+          if (isExpanded) {
+            for (const rid of matchedRoots) {
+              if (!attachedRootToArchive.has(rid)) {
+                attachedRootToArchive.set(rid, rule.id)
+                archiveEdges.push({
+                  id: `archive:${rule.id}->${rid}`,
+                  from: rule.id,
+                  to: rid,
+                  kind: 'archive_owner',
+                })
+              }
+            }
+          } else {
+            for (const rid of matchedRoots) {
+              foldedRootIds.add(rid)
+            }
+          }
+        }
+        // Only hide a matched root if it is not attached to an expanded archive root
+        for (const rid of [...foldedRootIds]) {
+          if (attachedRootToArchive.has(rid)) {
+            foldedRootIds.delete(rid)
+            continue
+          }
+          foldedRuleNodeIds.add(rid)
+          for (const d of descendantsOf.get(rid) || []) {
             foldedRuleNodeIds.add(d.id)
           }
         }
@@ -4065,10 +4008,19 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const visibleNodes = nodes.filter(n => !hiddenNodeIds.has(n.id))
+      const visibleRealNodes = nodes
+        .filter(n => !hiddenNodeIds.has(n.id))
+        .map(n => {
+          const archiveParentId = attachedRootToArchive.get(n.id)
+          return archiveParentId ? { ...n, parentId: archiveParentId, archivedUnderRuleId: archiveParentId } : n
+        })
+      const visibleNodes = [...visibleRealNodes, ...archiveRootNodes]
       const visibleIdSet = new Set(visibleNodes.map(n => n.id))
       for (const o of openItems) visibleIdSet.add(o.id)
-      const visibleEdges = edges.filter(e => visibleIdSet.has(e.from) && visibleIdSet.has(e.to))
+      const visibleEdges = [
+        ...edges.filter(e => visibleIdSet.has(e.from) && visibleIdSet.has(e.to)),
+        ...archiveEdges.filter(e => visibleIdSet.has(e.from) && visibleIdSet.has(e.to)),
+      ]
 
       const viewSnapshot = snapshot
         ? {
@@ -4086,6 +4038,7 @@ window.__ModuleLoader__.load({
         effectiveCollapsedIds,
         autoCollapsedIds,
         ruleRoots,
+        archiveRootNodes,
         foldedRootIds,
         foldedRuleNodeIds,
         trophySummary: {
@@ -4184,6 +4137,15 @@ window.__ModuleLoader__.load({
 
     async function apiMutate(payload) {
       return apiPost('/api/dsh-intent-tree.mutate', payload)
+    }
+
+    async function apiSaveViewState(payload) {
+      try {
+        return await apiPost('/api/dsh-intent-tree.view', payload)
+      } catch {
+        // Silently ignore 404/network error so pre-restart servers never break or flash errors
+        return null
+      }
     }
 
     /* ======================================================================
@@ -4432,16 +4394,6 @@ window.__ModuleLoader__.load({
       const [expandedOverrideIds, setExpandedOverrideIds] = useState(() => new Set())
       const [expandedRuleIds, setExpandedRuleIds] = useState(() => new Set())
       const [localCustomRules, setLocalCustomRules] = useState([])
-      const [showFlatCompleted, setShowFlatCompleted] = useState(false)
-      const [activeRuleRootId, setActiveRuleRootId] = useState(null)
-      const trophyListOpen = Boolean(activeRuleRootId)
-      const setTrophyListOpen = useCallback((next) => {
-        if (typeof next === 'function') {
-          setActiveRuleRootId(prev => (next(Boolean(prev)) ? (prev || 'rule:completed') : null))
-        } else {
-          setActiveRuleRootId(next ? 'rule:completed' : null)
-        }
-      }, [])
       const [fxMap, setFxMap] = useState({})
       const [composerMode, setComposerMode] = useState(null)
       const [customRuling, setCustomRuling] = useState('')
@@ -4548,10 +4500,6 @@ window.__ModuleLoader__.load({
             setMoreMenuOpen(false)
             return
           }
-          if (trophyListOpen) {
-            setTrophyListOpen(false)
-            return
-          }
           if (composerMode) {
             setComposerMode(null)
             return
@@ -4566,7 +4514,7 @@ window.__ModuleLoader__.load({
         }
         window.addEventListener('keydown', onKeyDown)
         return () => window.removeEventListener('keydown', onKeyDown)
-      }, [moreMenuOpen, trophyListOpen, composerMode, selectedId, searchQuery])
+      }, [moreMenuOpen, composerMode, selectedId, searchQuery])
 
       useEffect(() => {
         if (!moreMenuOpen || typeof document === 'undefined') return
@@ -4882,49 +4830,108 @@ window.__ModuleLoader__.load({
         }
       }, [shouldStream, sseWorkspaceTarget, sseSessionFallback, loadSnapshot])
 
-      // Per-workspace localStorage persistence for collapsed/expanded parent subtrees & fallback local custom rules (UI-only)
-      const wsCollapseStorageKey = useMemo(() => {
-        const key = snapshot?.workspaceId || workspacePath || ''
-        return key ? `dsh-it:collapsed:${key}` : ''
-      }, [snapshot?.workspaceId, workspacePath])
-      const wsExpandedStorageKey = useMemo(() => {
-        const key = snapshot?.workspaceId || workspacePath || ''
-        return key ? `dsh-it:expanded:${key}` : ''
-      }, [snapshot?.workspaceId, workspacePath])
-      const wsLocalRulesStorageKey = useMemo(() => {
-        const key = snapshot?.workspaceId || workspacePath || ''
-        return key ? `dsh-it:local-rules:${key}` : ''
-      }, [snapshot?.workspaceId, workspacePath])
+      // Shared workspace view state (.intent-tree/view.json) + localStorage fallback for pre-restart servers
+      const wsViewKey = snapshot?.workspaceId || workspacePath || ''
+      const wsCollapseStorageKey = useMemo(() => (wsViewKey ? `dsh-it:collapsed:${wsViewKey}` : ''), [wsViewKey])
+      const wsExpandedStorageKey = useMemo(() => (wsViewKey ? `dsh-it:expanded:${wsViewKey}` : ''), [wsViewKey])
+      const wsExpandedRulesStorageKey = useMemo(() => (wsViewKey ? `dsh-it:expanded-rules:${wsViewKey}` : ''), [wsViewKey])
+      const wsLocalRulesStorageKey = useMemo(() => (wsViewKey ? `dsh-it:local-rules:${wsViewKey}` : ''), [wsViewKey])
+
+      const lastViewWsRef = useRef('')
+      const lastSyncedViewUpdatedAtRef = useRef('')
+      const viewSaveTimerRef = useRef(null)
+      const viewSetsRef = useRef({
+        expandedRuleIds: new Set(),
+        collapsedIds: new Set(),
+        expandedOverrideIds: new Set(),
+      })
+      viewSetsRef.current = { expandedRuleIds, collapsedIds, expandedOverrideIds }
+
+      useEffect(() => () => {
+        if (viewSaveTimerRef.current) {
+          clearTimeout(viewSaveTimerRef.current)
+          viewSaveTimerRef.current = null
+        }
+      }, [])
+
+      const schedulePersistViewState = useCallback((nextExpandedRules, nextCollapsed, nextExpandedOverrides) => {
+        const expRulesArr = Array.from(nextExpandedRules || [])
+        const collapsedArr = Array.from(nextCollapsed || [])
+        const expOvArr = Array.from(nextExpandedOverrides || [])
+        if (wsExpandedRulesStorageKey) writeLocalStorageJson(wsExpandedRulesStorageKey, expRulesArr)
+        if (wsCollapseStorageKey) writeLocalStorageJson(wsCollapseStorageKey, collapsedArr)
+        if (wsExpandedStorageKey) writeLocalStorageJson(wsExpandedStorageKey, expOvArr)
+
+        const ws = activeWorkspaceRef.current || snapshot?.workspacePath || workspacePath
+        if (!ws) return
+        if (viewSaveTimerRef.current) clearTimeout(viewSaveTimerRef.current)
+        viewSaveTimerRef.current = setTimeout(async () => {
+          viewSaveTimerRef.current = null
+          const saved = await apiSaveViewState({
+            workspace: ws,
+            sessionId: boundSessionId || undefined,
+            expandedRuleRootIds: expRulesArr,
+            collapsedNodeIds: collapsedArr,
+            expandedOverrideNodeIds: expOvArr,
+          })
+          if (saved?.viewState?.updatedAt) {
+            lastSyncedViewUpdatedAtRef.current = saved.viewState.updatedAt
+          }
+        }, 120)
+      }, [wsExpandedRulesStorageKey, wsCollapseStorageKey, wsExpandedStorageKey, snapshot?.workspacePath, workspacePath, boundSessionId])
 
       useEffect(() => {
-        if (!wsCollapseStorageKey) {
+        if (!wsViewKey) {
+          lastViewWsRef.current = ''
+          lastSyncedViewUpdatedAtRef.current = ''
           setCollapsedIds(new Set())
           setExpandedOverrideIds(new Set())
+          setExpandedRuleIds(new Set())
           setLocalCustomRules([])
           return
         }
-        const savedCollapsed = readLocalStorageJson(wsCollapseStorageKey, [])
-        setCollapsedIds(new Set(Array.isArray(savedCollapsed) ? savedCollapsed.filter(id => typeof id === 'string') : []))
-        const savedExpanded = readLocalStorageJson(wsExpandedStorageKey, [])
-        setExpandedOverrideIds(new Set(Array.isArray(savedExpanded) ? savedExpanded.filter(id => typeof id === 'string') : []))
-        const savedLocalRules = readLocalStorageJson(wsLocalRulesStorageKey, [])
-        setLocalCustomRules(Array.isArray(savedLocalRules) ? savedLocalRules.filter(r => r && r.id) : [])
-        setExpandedRuleIds(new Set())
-        setActiveRuleRootId(null)
-      }, [wsCollapseStorageKey, wsExpandedStorageKey, wsLocalRulesStorageKey])
+        const wsChanged = lastViewWsRef.current !== wsViewKey
+        const serverView = snapshot?.viewState
+        const serverUpdatedAt = typeof serverView?.updatedAt === 'string' ? serverView.updatedAt : ''
+        const serverAdvanced = Boolean(serverUpdatedAt && serverUpdatedAt > (lastSyncedViewUpdatedAtRef.current || ''))
 
-      // Layout & Derived Collections (Full snapshot for drawer/search; filtered viewSnapshot for canvas)
+        if (wsChanged) {
+          lastViewWsRef.current = wsViewKey
+          lastSyncedViewUpdatedAtRef.current = serverUpdatedAt
+          const savedLocalRules = readLocalStorageJson(wsLocalRulesStorageKey, [])
+          setLocalCustomRules(Array.isArray(savedLocalRules) ? savedLocalRules.filter(r => r && r.id) : [])
+          if (serverView && typeof serverView === 'object') {
+            setExpandedRuleIds(new Set(Array.isArray(serverView.expandedRuleRootIds) ? serverView.expandedRuleRootIds : []))
+            setCollapsedIds(new Set(Array.isArray(serverView.collapsedNodeIds) ? serverView.collapsedNodeIds : []))
+            setExpandedOverrideIds(new Set(Array.isArray(serverView.expandedOverrideNodeIds) ? serverView.expandedOverrideNodeIds : []))
+          } else {
+            const savedCollapsed = readLocalStorageJson(wsCollapseStorageKey, [])
+            setCollapsedIds(new Set(Array.isArray(savedCollapsed) ? savedCollapsed.filter(id => typeof id === 'string') : []))
+            const savedExpanded = readLocalStorageJson(wsExpandedStorageKey, [])
+            setExpandedOverrideIds(new Set(Array.isArray(savedExpanded) ? savedExpanded.filter(id => typeof id === 'string') : []))
+            const savedRules = readLocalStorageJson(wsExpandedRulesStorageKey, [])
+            setExpandedRuleIds(new Set(Array.isArray(savedRules) ? savedRules.filter(id => typeof id === 'string') : []))
+          }
+        } else if (serverAdvanced && serverView) {
+          lastSyncedViewUpdatedAtRef.current = serverUpdatedAt
+          setExpandedRuleIds(new Set(Array.isArray(serverView.expandedRuleRootIds) ? serverView.expandedRuleRootIds : []))
+          setCollapsedIds(new Set(Array.isArray(serverView.collapsedNodeIds) ? serverView.collapsedNodeIds : []))
+          setExpandedOverrideIds(new Set(Array.isArray(serverView.expandedOverrideNodeIds) ? serverView.expandedOverrideNodeIds : []))
+        }
+      }, [wsViewKey, snapshot?.viewState, wsCollapseStorageKey, wsExpandedStorageKey, wsExpandedRulesStorageKey, wsLocalRulesStorageKey])
+
+      // Layout & Derived Collections (Full snapshot for drawer/search; isomorphic viewSnapshot for canvas)
       const canvasView = useMemo(
         () => buildCanvasViewSnapshot(snapshot, {
           collapsedIds,
           expandedOverrideIds,
           expandedRuleIds,
           extraRuleDefs: localCustomRules,
-          foldCompletedRoots: !showFlatCompleted,
-          foldRuleRoots: !showFlatCompleted,
+          foldCompletedRoots: true,
+          foldRuleRoots: true,
           autoCollapseCompletedSubtrees: true,
         }),
-        [snapshot, collapsedIds, expandedOverrideIds, expandedRuleIds, localCustomRules, showFlatCompleted],
+        [snapshot, collapsedIds, expandedOverrideIds, expandedRuleIds, localCustomRules],
       )
       const layout = useMemo(
         () => computeTreeLayout(canvasView.viewSnapshot, { direction: layoutDirection }),
@@ -4950,6 +4957,7 @@ window.__ModuleLoader__.load({
       const effectiveCollapsedIds = canvasView.effectiveCollapsedIds
       const autoCollapsedIds = canvasView.autoCollapsedIds
       const ruleRoots = canvasView.ruleRoots || []
+      const archiveRootNodes = canvasView.archiveRootNodes || []
       const foldedRootIds = canvasView.foldedRootIds || new Set()
       const trophySummary = canvasView.trophySummary
 
@@ -4958,89 +4966,80 @@ window.__ModuleLoader__.load({
         const stat = descendantStats[nodeId]
         const isAutoAllDone = Boolean(stat?.allChildrenAccepted)
         const currentlyCollapsed = effectiveCollapsedIds.has(nodeId)
+        const cur = viewSetsRef.current
+        const nextCollapsed = new Set(cur.collapsedIds)
+        const nextExpandedOverride = new Set(cur.expandedOverrideIds)
+
         if (isAutoAllDone) {
           if (currentlyCollapsed) {
-            setExpandedOverrideIds(prev => {
-              const next = new Set(prev)
-              next.add(nodeId)
-              if (wsExpandedStorageKey) writeLocalStorageJson(wsExpandedStorageKey, Array.from(next))
-              return next
-            })
-            setCollapsedIds(prev => {
-              if (!prev.has(nodeId)) return prev
-              const next = new Set(prev)
-              next.delete(nodeId)
-              if (wsCollapseStorageKey) writeLocalStorageJson(wsCollapseStorageKey, Array.from(next))
-              return next
-            })
+            nextExpandedOverride.add(nodeId)
+            nextCollapsed.delete(nodeId)
           } else {
-            setExpandedOverrideIds(prev => {
-              const next = new Set(prev)
-              next.delete(nodeId)
-              if (wsExpandedStorageKey) writeLocalStorageJson(wsExpandedStorageKey, Array.from(next))
-              return next
-            })
-            setCollapsedIds(prev => {
-              if (!prev.has(nodeId)) return prev
-              const next = new Set(prev)
-              next.delete(nodeId)
-              if (wsCollapseStorageKey) writeLocalStorageJson(wsCollapseStorageKey, Array.from(next))
-              return next
-            })
+            nextExpandedOverride.delete(nodeId)
+            nextCollapsed.delete(nodeId)
           }
-          return
+        } else {
+          if (nextCollapsed.has(nodeId)) nextCollapsed.delete(nodeId)
+          else nextCollapsed.add(nodeId)
         }
-        setCollapsedIds(prev => {
-          const next = new Set(prev)
-          if (next.has(nodeId)) next.delete(nodeId)
-          else next.add(nodeId)
-          if (wsCollapseStorageKey) {
-            writeLocalStorageJson(wsCollapseStorageKey, Array.from(next))
-          }
-          return next
-        })
-      }, [descendantStats, effectiveCollapsedIds, wsCollapseStorageKey, wsExpandedStorageKey])
+
+        setCollapsedIds(nextCollapsed)
+        setExpandedOverrideIds(nextExpandedOverride)
+        schedulePersistViewState(cur.expandedRuleIds, nextCollapsed, nextExpandedOverride)
+      }, [descendantStats, effectiveCollapsedIds, schedulePersistViewState])
 
       const toggleRuleExpandedOnCanvas = useCallback((ruleId) => {
         if (!ruleId) return
-        setExpandedRuleIds(prev => {
-          const next = new Set(prev)
-          if (next.has(ruleId)) next.delete(ruleId)
-          else next.add(ruleId)
-          return next
-        })
-      }, [])
+        const cur = viewSetsRef.current
+        const nextExpandedRules = new Set(cur.expandedRuleIds)
+        if (nextExpandedRules.has(ruleId)) nextExpandedRules.delete(ruleId)
+        else nextExpandedRules.add(ruleId)
+        setExpandedRuleIds(nextExpandedRules)
+        schedulePersistViewState(nextExpandedRules, cur.collapsedIds, cur.expandedOverrideIds)
+      }, [schedulePersistViewState])
 
       const revealNodeOnCanvas = useCallback((targetId) => {
         if (!targetId) return
         const byId = new Map((snapshot?.nodes ?? []).map(n => [n.id, n]))
         const target = byId.get(targetId)
         if (!target) return
-        const ancestorsToOpen = []
-        let cur = target.parentId ? byId.get(target.parentId) : null
+        const cur = viewSetsRef.current
+        const nextCollapsed = new Set(cur.collapsedIds)
+        const nextExpandedOverride = new Set(cur.expandedOverrideIds)
+        const nextExpandedRules = new Set(cur.expandedRuleIds)
+        let changed = false
+
+        let rootCursor = target
+        let parentCur = target.parentId ? byId.get(target.parentId) : null
         const seen = new Set([targetId])
-        while (cur && !seen.has(cur.id)) {
-          seen.add(cur.id)
-          if (effectiveCollapsedIds.has(cur.id)) ancestorsToOpen.push(cur.id)
-          cur = cur.parentId ? byId.get(cur.parentId) : null
-        }
-        if (ancestorsToOpen.length > 0) {
-          setCollapsedIds(prev => {
-            const next = new Set(prev)
-            for (const aid of ancestorsToOpen) next.delete(aid)
-            if (wsCollapseStorageKey) writeLocalStorageJson(wsCollapseStorageKey, Array.from(next))
-            return next
-          })
-          setExpandedOverrideIds(prev => {
-            const next = new Set(prev)
-            for (const aid of ancestorsToOpen) {
-              if (descendantStats[aid]?.allChildrenAccepted) next.add(aid)
+        while (parentCur && !seen.has(parentCur.id)) {
+          seen.add(parentCur.id)
+          rootCursor = parentCur
+          if (effectiveCollapsedIds.has(parentCur.id)) {
+            nextCollapsed.delete(parentCur.id)
+            if (descendantStats[parentCur.id]?.allChildrenAccepted) {
+              nextExpandedOverride.add(parentCur.id)
             }
-            if (wsExpandedStorageKey) writeLocalStorageJson(wsExpandedStorageKey, Array.from(next))
-            return next
-          })
+            changed = true
+          }
+          parentCur = parentCur.parentId ? byId.get(parentCur.parentId) : null
         }
-      }, [snapshot?.nodes, effectiveCollapsedIds, descendantStats, wsCollapseStorageKey, wsExpandedStorageKey])
+
+        // If the target's root is inside a collapsed archive rule root, expand that archive rule root on canvas
+        for (const ar of archiveRootNodes) {
+          if (ar.archiveCollapsed && Array.isArray(ar.matchedRootIds) && ar.matchedRootIds.includes(rootCursor.id)) {
+            nextExpandedRules.add(ar.id)
+            changed = true
+          }
+        }
+
+        if (changed) {
+          setCollapsedIds(nextCollapsed)
+          setExpandedOverrideIds(nextExpandedOverride)
+          setExpandedRuleIds(nextExpandedRules)
+          schedulePersistViewState(nextExpandedRules, nextCollapsed, nextExpandedOverride)
+        }
+      }, [snapshot?.nodes, effectiveCollapsedIds, descendantStats, archiveRootNodes, schedulePersistViewState])
 
       const edges = snapshot?.edges ?? []
       const nodes = snapshot?.nodes ?? []
@@ -5057,8 +5056,9 @@ window.__ModuleLoader__.load({
         const m = new Map()
         for (const n of nodes) m.set(n.id, { kind: 'node', data: n })
         for (const o of openItems) m.set(o.id, { kind: 'open', data: o })
+        for (const ar of archiveRootNodes) m.set(ar.id, { kind: 'archive_root', data: ar })
         return m
-      }, [nodes, openItems])
+      }, [nodes, openItems, archiveRootNodes])
 
       // Search Matching
       const qLower = searchQuery.trim().toLowerCase()
@@ -5217,8 +5217,8 @@ window.__ModuleLoader__.load({
         const el = viewportRef.current
         if (!el) return
         const onWheel = (ev) => {
-          // Never steal wheel scroll from the floating detail drawer, trophy popover, or modals
-          if (ev.target?.closest?.('.dsh-it-drawer, .dsh-it-modal, .dsh-it-trophy-popover')) return
+          // Never steal wheel scroll from the floating detail drawer or modals
+          if (ev.target?.closest?.('.dsh-it-drawer, .dsh-it-modal')) return
           ev.preventDefault()
 
           const rect = el.getBoundingClientRect()
@@ -5249,7 +5249,7 @@ window.__ModuleLoader__.load({
       // Canvas Pointer Drag Pan & Blank-Canvas Click-to-Deselect (All Screen Widths!)
       const handleCanvasPointerDown = (ev) => {
         if (ev.pointerType === 'mouse' && ev.button !== 0) return
-        if (ev.target?.closest?.('.dsh-it-node, .dsh-it-zoom-bar, .dsh-it-trophy-dock, .dsh-it-drawer, .dsh-it-empty, .dsh-it-all-folded-hint, button, input, select, a')) {
+        if (ev.target?.closest?.('.dsh-it-node, .dsh-it-zoom-bar, .dsh-it-drawer, .dsh-it-empty, button, input, select, a')) {
           return
         }
         const cur = viewportStateRef.current
@@ -5297,7 +5297,6 @@ window.__ModuleLoader__.load({
           // Clean blank-canvas tap on BOTH wide and narrow screens closes selection & menus!
           if (selectedId) setSelectedId(null)
           if (moreMenuOpen) setMoreMenuOpen(false)
-          if (trophyListOpen) setTrophyListOpen(false)
         }
       }
 
@@ -5394,10 +5393,12 @@ window.__ModuleLoader__.load({
           focusActive: (animate = true) => focusActive(animate),
           focusNode: (id, animate = true) => focusNodeById(id, animate),
           toggleCollapse: (id) => toggleCollapseNode(id),
+          toggleRuleExpanded: (ruleId) => toggleRuleExpandedOnCanvas(ruleId),
           getCollapsedIds: () => Array.from(effectiveCollapsedIds),
           getAutoCollapsedIds: () => Array.from(autoCollapsedIds),
+          getExpandedRuleIds: () => Array.from(expandedRuleIds),
           getRuleRoots: () => ruleRoots,
-          setShowFlatCompleted: (flag) => setShowFlatCompleted(Boolean(flag)),
+          getArchiveRootNodes: () => archiveRootNodes,
           getTrophySummary: () => trophySummary,
           getWorkspacePath: () => activeWorkspaceRef.current || workspacePath,
           getBoundSessionId: () => boundSessionId,
@@ -5412,7 +5413,7 @@ window.__ModuleLoader__.load({
       }, [
         tabVisible, allowWorkspaceSwitch, loadSnapshot, workspacePath, followedWorkspacePath, boundSessionId,
         syncStatus, snapshot, layout, layoutDirection, switchLayoutDirection, viewportSize, applyViewport, fitAll, focusActive, focusNodeById,
-        toggleCollapseNode, collapsedIds, effectiveCollapsedIds, autoCollapsedIds, ruleRoots, trophySummary, runMutation,
+        toggleCollapseNode, toggleRuleExpandedOnCanvas, collapsedIds, effectiveCollapsedIds, autoCollapsedIds, expandedRuleIds, ruleRoots, archiveRootNodes, trophySummary, runMutation,
       ])
 
       const activeFocusId = hoveredId || selectedId
@@ -5479,17 +5480,14 @@ window.__ModuleLoader__.load({
         const visibleMatchedIds = matchedIds.filter(id => Boolean(layout.positions[id]))
         if (visibleMatchedIds.length > 0) {
           focusIds(visibleMatchedIds, true)
-        } else if (st === 'accepted' && trophySummary.totalNodes > 0 && !showFlatCompleted) {
-          setTrophyListOpen(true)
-          setActiveRuleRootId('rule:completed')
-          showToast(`🏆 ${trophySummary.totalNodes} 项已完工收在左下角「全部完成」规则根（可点「展开画布」或「平铺全览」）`)
-        } else if (st === 'debt') {
-          const backlogRule = ruleRoots.find(r => r.id === 'rule:backlog')
-          if (backlogRule && backlogRule.totalNodes > 0) {
-            setTrophyListOpen(false)
-            setActiveRuleRootId('rule:backlog')
-            showToast(`📥 ${backlogRule.totalNodes} 项待办收在左下角「待办池」规则根（可点「展开画布」）`)
+        } else if (st === 'accepted' && archiveRootNodes.some(ar => ar.id === 'rule:completed')) {
+          if (!expandedRuleIds.has('rule:completed')) {
+            toggleRuleExpandedOnCanvas('rule:completed')
           }
+          if (layout.positions['rule:completed']) {
+            focusNodeById('rule:completed', true)
+          }
+          showToast(`✓ 已在画布上展开「已完成」归档根（共 ${trophySummary.totalNodes} 项）`)
         }
       }
 
@@ -5641,14 +5639,27 @@ window.__ModuleLoader__.load({
         const sx = wx * viewport.scale + viewport.tx
         const sy = wy * viewport.scale + viewport.ty
         const isOpen = hoveredEntry.kind === 'open'
+        const isArchiveRoot = hoveredEntry.kind === 'archive_root'
         const d = hoveredEntry.data
-        const vStatus = layout.visualStatus[hoveredId] || (isOpen ? 'open' : d.status)
+        const vStatus = layout.visualStatus[hoveredId] || (isOpen ? 'open' : (isArchiveRoot ? 'archive_root' : d.status))
         const meta = STATUS_META[vStatus] || STATUS_META.debt
         const bw = 244
         const maxRight = selectedEntry && !isCompact ? viewportSize.width - 376 : viewportSize.width - 10
         const left = clamp(sx - bw / 2, 10, Math.max(10, maxRight - bw))
         const placeAbove = sy > viewportSize.height - 160
         const top = placeAbove ? clamp(sy - 122, 10, viewportSize.height - 110) : clamp(sy + 44, 10, viewportSize.height - 110)
+
+        if (isArchiveRoot) {
+          return h('div', { className: 'dsh-it-hover-bubble', style: { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` } },
+            h('div', { className: 'dsh-it-hb-top' },
+              h('span', { style: { color: meta.color } }, `● ${meta.label}`),
+              h('span', { className: 'dsh-it-hb-who' }, d.archiveCollapsed ? '点击在画布展开' : '已展开 · 点击收起'),
+            ),
+            h('div', { className: 'dsh-it-hb-quote', style: { fontWeight: 700 } }, `${d.title} · ${d.archiveTotalTrees} 棵根树 / ${d.archiveTotalNodes} 节点`),
+            h('div', { className: 'dsh-it-hb-note' }, d.summary || formatRuleMatchSummary(d.ruleRoot)),
+          )
+        }
+
         const decisionQ = !isOpen && d.status === 'needs_decision' ? resolveDisplayDecisionQuestion(d) : ''
         const optCount = !isOpen && Array.isArray(d.decisionOptions) ? d.decisionOptions.length : 0
         const pendingKids = !isOpen && Array.isArray(d.pendingDecisionChildren) ? d.pendingDecisionChildren : []
@@ -5683,6 +5694,93 @@ window.__ModuleLoader__.load({
       const renderDrawer = () => {
         // When nothing is selected: 0 width, completely collapsed so canvas stays 100%!
         if (!selectedEntry) return null
+
+        if (selectedEntry.kind === 'archive_root') {
+          const d = selectedEntry.data
+          const rule = d.ruleRoot
+          const isExpanded = !d.archiveCollapsed
+          const byIdMap = new Map(nodes.map(n => [n.id, n]))
+          const items = Array.isArray(rule?.items) ? rule.items : []
+          return h('section', {
+            className: 'dsh-it-drawer',
+            'aria-label': '归档根详情抽屉',
+            'data-testid': 'intent-tree-drawer',
+            'data-drawer-archive-root': d.id,
+            onPointerDown: (e) => e.stopPropagation(),
+            onClick: (e) => e.stopPropagation(),
+          },
+            h('div', { className: 'dsh-it-drawer-scroll', onWheel: (e) => e.stopPropagation() },
+              h('div', { className: 'dsh-it-drawer-head' },
+                h('div', { className: 'dsh-it-drawer-title-wrap' },
+                  h('div', { className: 'dsh-it-drawer-icon', style: { color: d.color || '#10b981', borderColor: d.color || '#10b981', borderStyle: 'dashed' } },
+                    h(Glyph, { name: resolveNodeGlyph(d, false), size: 18 }),
+                  ),
+                  h('div', null,
+                    h('h3', { className: 'dsh-it-drawer-title' }, d.title),
+                    h('div', { className: 'dsh-it-drawer-meta' },
+                      h('span', { className: 'dsh-it-chip accepted' }, '画布归档根'),
+                      h('span', { style: { fontSize: '10.5px', color: 'var(--it-text-muted)' } },
+                        `${d.archiveTotalTrees} 棵根树 · ${d.archiveTotalNodes} 节点`,
+                      ),
+                    ),
+                  ),
+                ),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-it-close',
+                  onClick: () => setSelectedId(null),
+                  'aria-label': '关闭抽屉',
+                }, '×'),
+              ),
+              h('p', { className: 'dsh-it-summary' }, d.summary || '在画布中默认收起为单个特殊根节点，展开后直接生长出归档子树，与 Agent 视野 1:1 同构。'),
+              h('div', { style: { fontSize: '10.5px', color: 'var(--it-text-muted)' } }, formatRuleMatchSummary(rule)),
+              h('div', { className: 'dsh-it-btn-row' },
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-it-act-btn secondary-solid',
+                  'data-testid': `btn-drawer-toggle-archive-${d.id}`,
+                  onClick: () => toggleRuleExpandedOnCanvas(d.id),
+                }, isExpanded ? '▾ 收起归档子树' : '▸ 在画布展开全部'),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-it-act-btn',
+                  'data-testid': 'btn-add-rule-root',
+                  onClick: () => openComposer('rule_root'),
+                }, '＋ 新建归档规则'),
+              ),
+              !rule?.builtin && h('div', { className: 'dsh-it-btn-row' },
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-it-act-btn soft-ghost',
+                  style: { color: '#dc2626' },
+                  'data-testid': `btn-rule-delete-${d.id}`,
+                  onClick: () => { void handleDeleteRuleRoot(rule) },
+                }, '删除此自定义归档规则'),
+              ),
+              items.length > 0 && h('div', { className: 'dsh-it-archive-list' },
+                h('div', { style: { fontSize: '10.5px', fontWeight: 700, color: 'var(--it-text-secondary)', marginBottom: '2px' } }, `已收纳根树（${items.length}）`),
+                ...items.map(it => {
+                  const full = byIdMap.get(it.id)
+                  return h('button', {
+                    key: it.id,
+                    type: 'button',
+                    className: 'dsh-it-archive-row',
+                    'data-testid': `archive-item-${it.id}`,
+                    onClick: () => {
+                      revealNodeOnCanvas(it.id)
+                      setSelectedId(it.id)
+                      if (layout.positions[it.id]) focusNodeById(it.id, true)
+                    },
+                  },
+                    h('span', { style: { color: STATUS_META[it.status]?.color || '#10b981', fontWeight: 800 } }, it.status === 'accepted' ? '✓' : '●'),
+                    h('span', { className: 'dsh-it-archive-row-title', title: full?.summary || it.title }, it.title),
+                    it.descendantCount > 0 && h('span', { className: 'dsh-it-archive-row-sub' }, `+${it.descendantCount}`),
+                  )
+                }),
+              ),
+            ),
+          )
+        }
 
         const isOpen = selectedEntry.kind === 'open'
         const d = selectedEntry.data
@@ -6464,15 +6562,15 @@ window.__ModuleLoader__.load({
           const next = localCustomRules.filter(r => r.id !== rule.id)
           setLocalCustomRules(next)
           if (wsLocalRulesStorageKey) writeLocalStorageJson(wsLocalRulesStorageKey, next)
-          if (activeRuleRootId === rule.id) setActiveRuleRootId(null)
-          showToast(`已移除本地规则收纳根「${rule.title}」`)
+          if (selectedId === rule.id) setSelectedId(null)
+          showToast(`已移除本地归档规则「${rule.title}」`)
           return
         }
         const res = await runStructureMutate(
           { action: 'rule_root', op: 'delete', ruleId: rule.id },
-          rule.builtin ? `已停用内置规则「${rule.title}」` : `已删除规则收纳根「${rule.title}」`,
+          rule.builtin ? `已停用内置规则「${rule.title}」` : `已删除归档规则「${rule.title}」`,
         )
-        if (res && activeRuleRootId === rule.id) setActiveRuleRootId(null)
+        if (res && selectedId === rule.id) setSelectedId(null)
       }
 
       const submitComposer = async (ev) => {
@@ -6516,8 +6614,8 @@ window.__ModuleLoader__.load({
               if (typeof res.snapshot.revision === 'number') latestRevisionRef.current = res.snapshot.revision
             }
             setComposerMode(null)
-            if (res?.result?.ruleId) setActiveRuleRootId(res.result.ruleId)
-            showToast(`✦ 已创建规则收纳根「${formTitle.trim()}」`)
+            if (res?.result?.ruleId) setSelectedId(res.result.ruleId)
+            showToast(`✦ 已创建画布归档根「${formTitle.trim()}」`)
           } catch (err) {
             const msg = err?.message || String(err)
             if (/Unsupported intent_tree action/i.test(msg)) {
@@ -6537,8 +6635,8 @@ window.__ModuleLoader__.load({
               setLocalCustomRules(next)
               if (wsLocalRulesStorageKey) writeLocalStorageJson(wsLocalRulesStorageKey, next)
               setComposerMode(null)
-              setActiveRuleRootId(localRule.id)
-              showToast(`✦ 已建本地规则根「${localRule.title}」（重启 3082 后可写入账本持久化）`)
+              setSelectedId(localRule.id)
+              showToast(`✦ 已建本地归档根「${localRule.title}」（重启服务端后可写入账本持久化）`)
             } else {
               setErrorBanner(msg)
               showToast(`创建规则根受阻：${msg}`)
@@ -6699,7 +6797,7 @@ window.__ModuleLoader__.load({
                       checked: ruleFormFold,
                       onChange: e => setRuleFormFold(e.target.checked),
                     }),
-                    h('span', null, '从主画布收纳进左下角'),
+                    h('span', null, '在画布中收起为归档根节点'),
                   ),
                 ),
               ),
@@ -7071,6 +7169,13 @@ window.__ModuleLoader__.load({
                     focusActive(true)
                   },
                 }, h('span', null, '🎯 聚焦活跃节点')),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-it-menu-item',
+                  role: 'menuitem',
+                  'data-testid': 'btn-add-rule-root-menu',
+                  onClick: () => openComposer('rule_root'),
+                }, h('span', null, '📦 新建自定义归档根')),
                 h('div', { className: 'dsh-it-menu-sep' }),
                 h('button', {
                   type: 'button',
@@ -7316,10 +7421,13 @@ window.__ModuleLoader__.load({
                     ...visibleNodes.map(n => {
                       const pos = layout.positions[n.id]
                       if (!pos) return null
-                      const vStatus = layout.visualStatus[n.id] || n.status
-                      const isRoot = Boolean(layout.isRootMap[n.id])
+                      const isArchiveRoot = Boolean(n.isRuleRoot || n.status === 'archive_root')
+                      const vStatus = isArchiveRoot ? 'archive_root' : (layout.visualStatus[n.id] || n.status)
+                      const isRoot = isArchiveRoot || Boolean(layout.isRootMap[n.id])
                       const isSelected = selectedId === n.id
-                      const matchesFilter = filterStatus ? n.status === filterStatus : true
+                      const matchesFilter = filterStatus
+                        ? (isArchiveRoot ? (n.id === 'rule:completed' && filterStatus === 'accepted') : n.status === filterStatus)
+                        : true
                       const matchesSearch = searchMatches ? searchMatches.set.has(n.id) : true
                       const hasPassiveFilter = Boolean(filterStatus || searchMatches)
                       const isFocused = causalFocus
@@ -7328,6 +7436,75 @@ window.__ModuleLoader__.load({
                       const isDimmed = causalFocus
                         ? !causalFocus.nodeIds.has(n.id)
                         : (hasPassiveFilter ? !(matchesFilter && matchesSearch) : false)
+
+                      if (isArchiveRoot) {
+                        const isArchiveCollapsed = Boolean(n.archiveCollapsed)
+                        const pillGlyph = n.id === 'rule:completed' ? '✓' : '📦'
+                        const archivePillText = `${isArchiveCollapsed ? '▸' : '▾'} ${pillGlyph} ${n.archiveTotalTrees}`
+                        return h('div', {
+                          key: n.id,
+                          className: `dsh-it-node is-root is-archive-root${isDimmed ? ' is-dimmed' : ''}${isFocused ? ' is-focused' : ''}${isSelected ? ' is-selected' : ''}`,
+                          'data-it-visual': 'archive_root',
+                          'data-it-root': 'true',
+                          'data-node-id': n.id,
+                          'data-rule-root-id': n.id,
+                          'data-node-status': 'archive_root',
+                          'data-collapsed': isArchiveCollapsed ? 'true' : undefined,
+                          'data-archive-expanded': isArchiveCollapsed ? 'false' : 'true',
+                          style: { left: `${pos[0]}px`, top: `${pos[1]}px` },
+                          tabIndex: 0,
+                          role: 'button',
+                          'aria-expanded': !isArchiveCollapsed,
+                          'aria-label': `${n.title} · 归档根（${n.archiveTotalTrees} 棵根树 / ${n.archiveTotalNodes} 节点）`,
+                          onPointerDown: (ev) => ev.stopPropagation(),
+                          onMouseEnter: () => { if (!isDragging) setHoveredId(n.id) },
+                          onMouseLeave: () => setHoveredId(prev => (prev === n.id ? null : prev)),
+                          onClick: (ev) => {
+                            ev.stopPropagation()
+                            setHoveredId(null)
+                            setMoreMenuOpen(false)
+                            toggleRuleExpandedOnCanvas(n.id)
+                            setSelectedId(n.id)
+                          },
+                          onKeyDown: (ev) => {
+                            if (ev.key === 'Enter' || ev.key === ' ') {
+                              ev.preventDefault()
+                              toggleRuleExpandedOnCanvas(n.id)
+                              setSelectedId(n.id)
+                            }
+                          },
+                        },
+                          h('div', { className: 'dsh-it-medallion-wrap' },
+                            h('div', { className: 'dsh-it-archive-ring' }),
+                            h('span', { className: 'dsh-it-archive-badge' }, n.id === 'rule:completed' ? '归档' : '规则'),
+                            h('div', { className: 'dsh-it-medallion' },
+                              h(Glyph, { name: resolveNodeGlyph(n, false), size: 22 }),
+                            ),
+                          ),
+                          h('div', { className: 'dsh-it-label-stack' },
+                            h('div', { className: 'dsh-it-label-slot' },
+                              h('div', { className: 'dsh-it-label', title: n.title }, n.title),
+                              h('div', { className: 'dsh-it-label-expand', 'aria-hidden': 'true' }, n.title),
+                            ),
+                            h('button', {
+                              type: 'button',
+                              className: `dsh-it-collapse-btn${isArchiveCollapsed ? ' is-collapsed' : ''}${n.id === 'rule:completed' ? ' is-all-done' : ''}`,
+                              'data-testid': `btn-toggle-archive-root-${n.id}`,
+                              'aria-expanded': !isArchiveCollapsed,
+                              title: isArchiveCollapsed
+                                ? `展开「${n.title}」归档根（共 ${n.archiveTotalTrees} 棵根树 / ${n.archiveTotalNodes} 节点）`
+                                : `收起「${n.title}」归档根`,
+                              onPointerDown: (ev) => ev.stopPropagation(),
+                              onClick: (ev) => {
+                                ev.stopPropagation()
+                                ev.preventDefault()
+                                toggleRuleExpandedOnCanvas(n.id)
+                              },
+                            }, archivePillText),
+                          ),
+                        )
+                      }
+
                       const fxKey = fxMap[n.id]
                       const pendingChildCount = Array.isArray(n.pendingDecisionChildren) ? n.pendingDecisionChildren.length : 0
                       const stat = descendantStats[n.id]
@@ -7466,177 +7643,8 @@ window.__ModuleLoader__.load({
                   ),
                 ),
 
-            // Gentle hint when every root tree is currently folded into Rule Roots (e.g. completed + backlog)
-            !isEmpty && visibleNodes.length === 0 && visibleOpenItems.length === 0 && foldedRootIds.size > 0 && h('div', {
-              className: 'dsh-it-all-folded-hint',
-              'data-testid': 'intent-tree-all-folded-hint',
-              onPointerDown: (e) => e.stopPropagation(),
-              onClick: (e) => e.stopPropagation(),
-            },
-              h('div', { style: { fontWeight: 700, color: '#10b981' } }, `📦 当前全部 ${foldedRootIds.size} 棵根树已收纳进规则根`),
-              h('div', null, '当前无活跃主视野根，可点左下角各规则收纳根查看或一键「平铺全览」。'),
-              h('button', {
-                type: 'button',
-                className: 'dsh-it-act-btn secondary-solid',
-                onClick: () => setShowFlatCompleted(true),
-              }, '平铺全览全部根树'),
-            ),
-
             // Viewport-Space Unscaled Hover Tooltip
             renderHoverBubble(),
-
-            // Bottom-Left Universal Rule Roots Dock ("全部完成" is just one normal rule root alongside 待办池 / 沉睡 / 高引用地基 / 自定义归档)
-            !isEmpty && (() => {
-              const dockRules = ruleRoots.filter(r => r.enabled !== false && (r.totalNodes > 0 || !r.builtin))
-              const activeRule = activeRuleRootId ? (ruleRoots.find(r => r.id === activeRuleRootId) || null) : null
-              const hasAnyFoldableRule = ruleRoots.some(r => r.enabled !== false && r.foldFromMain && r.totalNodes > 0)
-              const byIdMap = new Map(nodes.map(n => [n.id, n]))
-              const iconPrefix = (r) => (
-                r.id === 'rule:completed' ? '✓'
-                  : r.id === 'rule:backlog' ? '⏳'
-                    : r.id === 'rule:dormant' ? '🌙'
-                      : r.id === 'rule:foundations' ? '⚓'
-                        : '📦'
-              )
-              return h('div', {
-                className: `dsh-it-trophy-dock${selectedEntry ? ' drawer-open' : ''}`,
-                'data-testid': 'intent-tree-trophy-pack',
-                'data-rule-roots-dock': 'true',
-                onPointerDown: (e) => e.stopPropagation(),
-                onClick: (e) => e.stopPropagation(),
-              },
-                activeRule && h('div', {
-                  className: 'dsh-it-trophy-popover',
-                  'data-testid': 'intent-tree-trophy-list',
-                  'data-active-rule-id': activeRule.id,
-                  onWheel: (e) => e.stopPropagation(),
-                },
-                  h('div', { className: 'dsh-it-trophy-pop-head' },
-                    h('span', null, `${iconPrefix(activeRule)} ${activeRule.title} · ${activeRule.totalNodes} 项`),
-                    h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
-                      activeRule.scope === 'roots' && activeRule.foldFromMain && h('button', {
-                        type: 'button',
-                        className: 'dsh-it-trophy-flat-btn',
-                        'data-testid': `btn-rule-toggle-canvas-${activeRule.id}`,
-                        onClick: () => {
-                          if (showFlatCompleted) {
-                            setShowFlatCompleted(false)
-                          } else {
-                            toggleRuleExpandedOnCanvas(activeRule.id)
-                          }
-                        },
-                      }, (showFlatCompleted || expandedRuleIds.has(activeRule.id)) ? '收回规则根' : '展开到画布'),
-                      !activeRule.builtin && h('button', {
-                        type: 'button',
-                        className: 'dsh-it-trophy-flat-btn',
-                        'data-testid': `btn-rule-delete-${activeRule.id}`,
-                        style: { color: '#dc2626' },
-                        onClick: () => { void handleDeleteRuleRoot(activeRule) },
-                      }, '删除'),
-                      h('button', {
-                        type: 'button',
-                        className: 'dsh-it-close',
-                        style: { width: '20px', height: '20px', fontSize: '12px' },
-                        'aria-label': '关闭规则收纳清单',
-                        onClick: () => setActiveRuleRootId(null),
-                      }, '×'),
-                    ),
-                  ),
-                  h('div', { className: 'dsh-it-rule-meta' },
-                    activeRule.description && h('span', null, activeRule.description),
-                    h('span', null, formatRuleMatchSummary(activeRule)),
-                  ),
-                  h('div', { className: 'dsh-it-trophy-pop-list' },
-                    (activeRule.items || []).length === 0
-                      ? h('div', { style: { padding: '10px', fontSize: '11px', color: 'var(--it-text-muted)', textAlign: 'center' } }, '当前没有匹配此规则的节点')
-                      : (activeRule.items || []).map(item => {
-                          const nodeObj = byIdMap.get(item.id)
-                          const descIds = Array.isArray(item.descendantIds) ? item.descendantIds : []
-                          return h('div', { key: item.id, className: 'dsh-it-trophy-group' },
-                            h('button', {
-                              type: 'button',
-                              className: `dsh-it-trophy-item${selectedId === item.id ? ' is-selected' : ''}`,
-                              'data-testid': `trophy-item-${item.id}`,
-                              title: nodeObj?.reply || nodeObj?.summary || item.title,
-                              onClick: () => {
-                                setSelectedId(item.id)
-                                if (layout.positions[item.id]) focusNodeById(item.id, true)
-                              },
-                            },
-                              h('span', { className: 'dsh-it-trophy-check', style: { color: STATUS_META[item.status]?.color || '#10b981' } }, item.status === 'accepted' ? '✓' : '●'),
-                              h('span', { className: 'dsh-it-trophy-item-title' }, item.title),
-                              descIds.length > 0 && h('span', { className: 'dsh-it-trophy-subcnt' }, `+${descIds.length}`),
-                              item.refCount > 0 && activeRule.scope === 'nodes' && h('span', { className: 'dsh-it-trophy-subcnt' }, `引×${item.refCount}`),
-                            ),
-                            ...descIds.slice(0, 6).map(cid => {
-                              const child = byIdMap.get(cid)
-                              if (!child) return null
-                              return h('button', {
-                                key: child.id,
-                                type: 'button',
-                                className: `dsh-it-trophy-item is-child${selectedId === child.id ? ' is-selected' : ''}`,
-                                'data-testid': `trophy-item-${child.id}`,
-                                title: child.reply || child.summary || child.title,
-                                onClick: () => {
-                                  setSelectedId(child.id)
-                                  if (layout.positions[child.id]) focusNodeById(child.id, true)
-                                },
-                              },
-                                h('span', { className: 'dsh-it-trophy-check' }, child.status === 'accepted' ? '✓' : '·'),
-                                h('span', { className: 'dsh-it-trophy-item-title' }, child.title),
-                              )
-                            }),
-                          )
-                        }),
-                  ),
-                ),
-
-                h('div', { className: 'dsh-it-trophy-bar' },
-                  ...dockRules.map(rule => {
-                    const isOpen = activeRuleRootId === rule.id
-                    const isCanvasExpanded = showFlatCompleted || expandedRuleIds.has(rule.id)
-                    return h('button', {
-                      key: rule.id,
-                      type: 'button',
-                      className: `dsh-it-trophy-main-btn is-rule-chip${isOpen ? ' is-active' : ''}${rule.foldFromMain && isCanvasExpanded ? ' is-expanded-on-canvas' : ''}`,
-                      'data-rule-id': rule.id,
-                      'data-testid': rule.id === 'rule:completed' ? 'btn-trophy-toggle' : `btn-rule-root-${rule.id}`,
-                      'aria-expanded': isOpen,
-                      title: `${rule.title}（${rule.totalNodes} 项 · ${formatRuleMatchSummary(rule)}）`,
-                      onClick: () => setActiveRuleRootId(prev => (prev === rule.id ? null : rule.id)),
-                    },
-                      h('span', null, `${iconPrefix(rule)} ${rule.title} · ${rule.totalNodes}`),
-                      h('span', { style: { fontSize: '9.5px', opacity: 0.78 } }, isOpen ? '▾' : '▸'),
-                    )
-                  }),
-                  h('button', {
-                    type: 'button',
-                    className: 'dsh-it-trophy-flat-btn',
-                    'data-testid': 'btn-add-rule-root',
-                    title: '新建通用规则收纳根 / 自定义归档（非互斥引用，不改原节点归属）',
-                    onClick: () => openComposer('rule_root'),
-                  }, '＋归档规则'),
-                  hasAnyFoldableRule && h('span', { className: 'dsh-it-zoom-sep', 'aria-hidden': 'true' }),
-                  hasAnyFoldableRule && h('button', {
-                    type: 'button',
-                    className: 'dsh-it-trophy-flat-btn',
-                    'data-testid': 'btn-toggle-flat-completed',
-                    title: showFlatCompleted ? '将可收纳规则根（如全部完成/待办池）收回左下角' : '在画布上平铺展开所有规则收纳根',
-                    onClick: () => {
-                      const nextFlat = !showFlatCompleted
-                      setShowFlatCompleted(nextFlat)
-                      if (nextFlat) {
-                        setActiveRuleRootId(null)
-                        showToast('📦 已切换「平铺全览」：展开全部规则收纳根')
-                      } else {
-                        setExpandedRuleIds(new Set())
-                        showToast('📦 已将全部完成 / 待办池等规则根收回左下角')
-                      }
-                    },
-                  }, showFlatCompleted ? '收拢' : '平铺全览'),
-                ),
-              )
-            })(),
 
             // Bottom-Right Mini Zoom & Navigation Control Bar
             !isEmpty && h('div', {

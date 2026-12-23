@@ -32,7 +32,7 @@ export function registerIntentTreeTool(ctx, { service }) {
   const tool = {
     name: 'intent_tree',
     description:
-      'Unified workspace Intent Tree ledger tool — a living cognitive map, NOT a stone tablet. Original userQuote facts are immutable, while physical structure (parentId) should be boldly refactored with wrap/merge/update, and non-exclusive Rule Roots (rule_root) act as dynamic reference shelves/archives (built-ins: "rule:completed" 全部完成, "rule:backlog" 待办池, "rule:dormant" 沉睡, "rule:foundations" 高引用地基; create custom rule roots/archives via action="rule_root" op="upsert"). Snapshots returned to AI tools default to detail="horizon" (Focus + Horizon: L0 main-horizon root cards + 1-line L1 children for focused/urgent roots + unified ruleRoots[] shelves + 1-line referencedAccepted foundations + local focusNeighborhood on writes; pass detail="tiered" or detail="full" when explicitly needed). Use action="read" with nodeId/id (plus optional depth=1..2) to drill down into a subtree, or ruleRootId to expand a rule root. Use action="triage" on mixed messages to split open[] (keep 90% open), active nodes[], and deferred debt[]. Other actions: snapshot, read, rule_root, inbox, open, canon (read-only), create, assign, split, update, finish (requires verifiable disk file or completed inspectionId), decide (boss/Web-UI only), inspect, complete_inspect, handoff, promote_open, archive.',
+      'Unified workspace Intent Tree ledger tool — a living cognitive map, NOT a stone tablet. Original userQuote facts are immutable, while physical structure (parentId) should be boldly refactored with wrap/merge/update. Built-in auto-archiving applies ONLY to "rule:completed" (已完成, matching roots whose entire subtree is accepted); unstarted debt and quiet trees stay visible on the main canvas (custom archive rule roots can be created explicitly via action="rule_root" op="upsert"). Snapshots returned to AI tools default to detail="horizon", which is 1-to-1 isomorphic with the boss’s canvas fold state (.intent-tree/view.json): visibleTree[] mirrors expanded/collapsed branches, archiveRoots[] renders collapsed archive roots as 1 line and expanded ones with their children, plus urgent[] details and 1-line referencedAccepted foundations (pass detail="tiered" or detail="full" when explicitly needed). Use action="read" with nodeId/id (plus optional depth=1..2) to inspect any collapsed subtree, or ruleRootId to inspect an archive root without changing canvas view state. Use action="triage" on mixed messages to split open[] (keep 90% open), active nodes[], and deferred debt[]. Other actions: snapshot, read, rule_root, inbox, open, canon (read-only), create, assign, split, update, finish (requires verifiable disk file or completed inspectionId), decide (boss/Web-UI only), inspect, complete_inspect, handoff, promote_open, archive.',
     parameters: {
       type: 'object',
       required: ['action'],
@@ -49,7 +49,7 @@ export function registerIntentTreeTool(ctx, { service }) {
         detail: {
           type: 'string',
           enum: [...SNAPSHOT_DETAILS],
-          description: 'Snapshot projection detail level: "horizon" (default for AI tools: L0 roots + focused L1 1-liners + ruleRoots shelves + local write neighborhood), "tiered" (flat hot/cold projection), or "full" (uncompressed snapshot).',
+          description: 'Snapshot projection detail level: "horizon" (default for AI tools: human-agent isomorphic visibleTree[] + archiveRoots[] matching .intent-tree/view.json + urgent[] details + local write neighborhood), "tiered" (flat hot/cold projection), or "full" (uncompressed snapshot).',
         },
         focusId: {
           type: 'string',
@@ -77,7 +77,7 @@ export function registerIntentTreeTool(ctx, { service }) {
         },
         ruleRootId: {
           type: 'string',
-          description: 'Target Rule Root ID (e.g. "rule:completed", "rule:backlog", or custom "rule:...") for action="read" or action="rule_root".',
+          description: 'Target Rule Root ID (e.g. "rule:completed" or custom "rule:...") for action="read" or action="rule_root".',
         },
         op: {
           type: 'string',

@@ -14,11 +14,14 @@ import {
   ensureWorkspaceLedger,
   generateDemoSeedEvents,
   loadWorkspaceSnapshot,
+  loadWorkspaceViewState,
   mutateWorkspaceLedger,
+  normalizeViewState,
   projectSnapshot,
   readWorkspaceCanon,
   resolveEffectiveRuleRoots,
   resolveInspectionReportPath,
+  saveWorkspaceViewState,
   validateArchiveReason,
   validateCreatePayload,
   validateDecidePermission,
@@ -533,6 +536,16 @@ export class IntentTreeService {
     }
   }
 
+  saveViewState(args = {}) {
+    const workspacePath = this.resolveWorkspacePath(args)
+    const viewState = saveWorkspaceViewState(workspacePath, {
+      expandedRuleRootIds: args.expandedRuleRootIds,
+      collapsedNodeIds: args.collapsedNodeIds,
+      expandedOverrideNodeIds: args.expandedOverrideNodeIds,
+    })
+    return { ok: true, workspacePath, viewState }
+  }
+
   async execute(args = {}) {
     const detail = normalizeSnapshotDetail(args.detail, 'full')
     const res = await this._executeCore(args)
@@ -553,13 +566,18 @@ export class IntentTreeService {
           }
         }
       }
+      const viewState = args.viewState !== undefined
+        ? normalizeViewState(args.viewState)
+        : loadWorkspaceViewState(res.snapshot.workspacePath)
+      const snapshotWithView = { ...res.snapshot, viewState }
       return {
         ...res,
-        snapshot: projectSnapshot(res.snapshot, detail, {
+        snapshot: projectSnapshot(snapshotWithView, detail, {
           focusId: args.focusId,
           focusIds: args.focusIds,
           includeChildren: args.includeChildren,
           changedNodeIds,
+          viewState,
         }),
       }
     }
@@ -747,7 +765,7 @@ export class IntentTreeService {
       if (op === 'reset') {
         const ruleId = String(args.ruleId ?? args.ruleRootId ?? args.id ?? '').trim()
         if (!ruleId || !BUILTIN_RULE_ROOT_MAP.has(ruleId)) {
-          throw new IntentTreeError('INVALID_INPUT', 'rule_root reset requires a built-in ruleId (e.g. rule:completed, rule:backlog, rule:dormant, rule:foundations)')
+          throw new IntentTreeError('INVALID_INPUT', 'rule_root reset requires a built-in ruleId (e.g. rule:completed)')
         }
         const res = await this._mutate(workspacePath, baseOpts, () => ({
           event: {

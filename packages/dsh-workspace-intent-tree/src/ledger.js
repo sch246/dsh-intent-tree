@@ -96,6 +96,7 @@ export function ensureWorkspaceLedger(workspacePath) {
   const intentTreeDir = path.join(identity.workspacePath, '.intent-tree')
   const eventsFile = path.join(intentTreeDir, 'ledger.events.jsonl')
   const snapshotFile = path.join(intentTreeDir, 'snapshot.json')
+  const viewFile = path.join(intentTreeDir, 'view.json')
   const reportsDir = path.join(intentTreeDir, 'reports')
   const lockFile = path.join(intentTreeDir, '.ledger.lock')
 
@@ -125,6 +126,7 @@ export function ensureWorkspaceLedger(workspacePath) {
     intentTreeDir,
     eventsFile,
     snapshotFile,
+    viewFile,
     openDir,
     reportsDir,
     lockFile,
@@ -132,6 +134,66 @@ export function ensureWorkspaceLedger(workspacePath) {
     usesCatnestOpen,
     initialized,
   }
+}
+
+function normalizeIdArray(raw) {
+  if (!Array.isArray(raw)) return []
+  const out = []
+  const seen = new Set()
+  for (const item of raw) {
+    const s = String(item ?? '').trim()
+    if (s && !seen.has(s)) {
+      seen.add(s)
+      out.push(s)
+    }
+  }
+  return out
+}
+
+export function normalizeViewState(raw = null) {
+  return {
+    version: 1,
+    expandedRuleRootIds: normalizeIdArray(raw?.expandedRuleRootIds),
+    collapsedNodeIds: normalizeIdArray(raw?.collapsedNodeIds),
+    expandedOverrideNodeIds: normalizeIdArray(raw?.expandedOverrideNodeIds),
+    updatedAt: typeof raw?.updatedAt === 'string' && raw.updatedAt.trim() ? raw.updatedAt : null,
+  }
+}
+
+/**
+ * Load lightweight canvas fold view state from <workspace>/.intent-tree/view.json.
+ * Kept strictly separate from ledger.events.jsonl so folding/unfolding never bumps revision.
+ */
+export function loadWorkspaceViewState(workspacePath) {
+  const identity = resolveWorkspaceIdentity(workspacePath)
+  const viewFile = path.join(identity.workspacePath, '.intent-tree', 'view.json')
+  if (!fs.existsSync(viewFile)) {
+    return normalizeViewState(null)
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(viewFile, 'utf8'))
+    return normalizeViewState(parsed)
+  } catch {
+    return normalizeViewState(null)
+  }
+}
+
+/**
+ * Persist lightweight canvas fold view state to <workspace>/.intent-tree/view.json.
+ * Never appends ledger events and never modifies ledger revision.
+ */
+export function saveWorkspaceViewState(workspacePath, patch = {}) {
+  const meta = ensureWorkspaceLedger(workspacePath)
+  const existing = loadWorkspaceViewState(meta.workspacePath)
+  const next = normalizeViewState({
+    version: 1,
+    expandedRuleRootIds: patch.expandedRuleRootIds !== undefined ? patch.expandedRuleRootIds : existing.expandedRuleRootIds,
+    collapsedNodeIds: patch.collapsedNodeIds !== undefined ? patch.collapsedNodeIds : existing.collapsedNodeIds,
+    expandedOverrideNodeIds: patch.expandedOverrideNodeIds !== undefined ? patch.expandedOverrideNodeIds : existing.expandedOverrideNodeIds,
+    updatedAt: nowIso(),
+  })
+  atomicWriteJson(meta.viewFile, next)
+  return next
 }
 
 async function sleep(ms) {
@@ -925,6 +987,7 @@ export function resolveEffectiveRuleRoots(state) {
   }
   for (const [id, custom] of overrides.entries()) {
     if (seen.has(id) || deleted.has(id)) continue
+    if (custom?.builtin && !BUILTIN_RULE_ROOT_MAP.has(id)) continue
     const cloned = cloneRuleRootDef(custom)
     if (cloned) {
       seen.add(id)
@@ -1435,12 +1498,7 @@ function buildCompactRuleRootSummary(rule, { maxItems = 12 } = {}) {
   return out
 }
 
-function buildHorizonProjection(snapshot, opts = {}) {
-  const allNodes = Array.isArray(snapshot.nodes) ? snapshot.nodes : []
-  const { byId, childrenByParent, descendantsById, rootNodes } = buildHierarchyMaps(allNodes)
-  const includeChildren = normalizeHorizonChildrenMode(opts.includeChildren, 'focus')
-
-  // Recompute fallback refCount in case snapshot was loaded from an older snapshot.json on disk
+function computeRefCountMap(allNodes, byId) {
   const refCountById = new Map()
   for (const n of allNodes) {
     const referenced = new Set()
@@ -1454,28 +1512,161 @@ function buildHorizonProjection(snapshot, opts = {}) {
       refCountById.set(targetId, (refCountById.get(targetId) ?? 0) + 1)
     }
   }
-  const refCountOf = (n) => (typeof n.refCount === 'number' ? n.refCount : (refCountById.get(n.id) ?? 0))
+  return refCountById
+}
 
-  // Ensure ruleRoots are evaluated even when projecting an older on-disk snapshot.json
-  const evaluated = Array.isArray(snapshot.ruleRoots)
+/**
+ * Single pure fold engine shared by both human canvas view and agent detail="horizon" projection.
+ */
+export function computeSharedFoldState(snapshot, rawViewState = null) {
+  const allNodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : []
+  const { byId, childrenByParent, descendantsById, rootNodes } = buildHierarchyMaps(allNodes)
+  const refCountById = computeRefCountMap(allNodes, byId)
+  const refCountOf = (n) => (typeof n?.refCount === 'number' ? n.refCount : (refCountById.get(n?.id) ?? 0))
+
+  const viewState = normalizeViewState(
+    rawViewState !== undefined && rawViewState !== null ? rawViewState : snapshot?.viewState,
+  )
+
+  const hasValidRuleRoots =
+    Array.isArray(snapshot?.ruleRoots) &&
+    snapshot.ruleRoots.length > 0 &&
+    !snapshot.ruleRoots.some(r => r?.builtin && !BUILTIN_RULE_ROOT_MAP.has(r.id))
+
+  const ruleEval = hasValidRuleRoots
     ? {
         ruleRoots: snapshot.ruleRoots,
         foldedRootIds: Array.isArray(snapshot.foldedRootIds) ? snapshot.foldedRootIds : [],
-        mainRootIds: Array.isArray(snapshot.mainRootIds)
-          ? snapshot.mainRootIds
-          : rootNodes.map(r => r.id),
+        mainRootIds: Array.isArray(snapshot.mainRootIds) ? snapshot.mainRootIds : rootNodes.map(r => r.id),
       }
-    : evaluateRuleRoots(allNodes, snapshot.ruleRootDefs, { refCountById })
+    : evaluateRuleRoots(
+        allNodes,
+        Array.isArray(snapshot?.ruleRootDefs)
+          ? snapshot.ruleRootDefs.filter(d => !d?.builtin || BUILTIN_RULE_ROOT_MAP.has(d.id))
+          : undefined,
+        { refCountById },
+      )
 
-  const findRootOf = (nodeId) => {
-    let cur = byId.get(nodeId)
-    const seen = new Set()
-    while (cur && cur.parentId && byId.has(cur.parentId) && !seen.has(cur.id)) {
-      seen.add(cur.id)
-      cur = byId.get(cur.parentId)
+  const expandedRuleRootIdSet = new Set(viewState.expandedRuleRootIds)
+  const collapsedNodeIdSet = new Set(viewState.collapsedNodeIds)
+  const expandedOverrideNodeIdSet = new Set(viewState.expandedOverrideNodeIds)
+
+  const descendantStats = {}
+  const effectiveCollapsedIds = new Set()
+  const autoCollapsedIds = new Set()
+
+  for (const n of allNodes) {
+    const stats = summarizeChildStats(n, childrenByParent, descendantsById)
+    const hasChildren = stats.direct > 0
+    descendantStats[n.id] = {
+      ...stats,
+      hasChildren,
+      allAccepted: n.status === 'accepted' && (descendantsById.get(n.id) ?? []).every(d => d.status === 'accepted'),
     }
-    return cur ? cur.id : null
+    if (!hasChildren) continue
+    if (collapsedNodeIdSet.has(n.id)) {
+      effectiveCollapsedIds.add(n.id)
+    } else if (stats.allChildrenAccepted && !expandedOverrideNodeIdSet.has(n.id)) {
+      effectiveCollapsedIds.add(n.id)
+      autoCollapsedIds.add(n.id)
+    }
   }
+
+  const archivedRootIdSet = new Set()
+  const activeArchiveRuleRoots = []
+  for (const rule of ruleEval.ruleRoots) {
+    if (!rule || rule.enabled === false || rule.scope !== 'roots' || !rule.foldFromMain) continue
+    const matched = Array.isArray(rule.matchedRootIds) ? rule.matchedRootIds.filter(id => byId.has(id)) : []
+    for (const rid of matched) archivedRootIdSet.add(rid)
+    if (matched.length > 0 || !rule.builtin) {
+      activeArchiveRuleRoots.push({
+        ...rule,
+        matchedRootIds: matched,
+        collapsed: !expandedRuleRootIdSet.has(rule.id),
+      })
+    }
+  }
+
+  const mainRootIds = rootNodes.filter(r => !archivedRootIdSet.has(r.id)).map(r => r.id)
+  const foldedRootIds = Array.from(archivedRootIdSet)
+
+  const buildSkeletonNode = (nodeId, visited = new Set()) => {
+    if (visited.has(nodeId) || !byId.has(nodeId)) return null
+    const nextVisited = new Set(visited)
+    nextVisited.add(nodeId)
+    const stat = descendantStats[nodeId]
+    const collapsed = effectiveCollapsedIds.has(nodeId)
+    if (collapsed) {
+      return {
+        id: nodeId,
+        collapsed: true,
+        autoCollapsed: autoCollapsedIds.has(nodeId),
+        childCount: stat?.total ?? 0,
+        acceptedCount: stat?.accepted ?? 0,
+      }
+    }
+    const kids = (childrenByParent.get(nodeId) ?? [])
+      .map(ch => buildSkeletonNode(ch.id, nextVisited))
+      .filter(Boolean)
+    return {
+      id: nodeId,
+      collapsed: false,
+      ...(kids.length > 0 ? { children: kids } : {}),
+    }
+  }
+
+  const mainVisibleTree = mainRootIds.map(id => buildSkeletonNode(id)).filter(Boolean)
+  const archiveVisibleRoots = activeArchiveRuleRoots.map(rule => ({
+    rule,
+    id: rule.id,
+    title: rule.title,
+    collapsed: rule.collapsed,
+    matchedRootIds: rule.matchedRootIds,
+    totalTrees: rule.matchedRootIds.length,
+    totalNodes: rule.totalNodes ?? 0,
+    children: rule.collapsed
+      ? []
+      : rule.matchedRootIds.map(rid => buildSkeletonNode(rid)).filter(Boolean),
+  }))
+
+  return {
+    viewState,
+    byId,
+    childrenByParent,
+    descendantsById,
+    rootNodes,
+    refCountById,
+    refCountOf,
+    descendantStats,
+    ruleRoots: ruleEval.ruleRoots,
+    activeArchiveRuleRoots,
+    archivedRootIds: foldedRootIds,
+    foldedRootIds,
+    mainRootIds,
+    effectiveCollapsedIds,
+    autoCollapsedIds,
+    mainVisibleTree,
+    archiveVisibleRoots,
+  }
+}
+
+function buildHorizonProjection(snapshot, opts = {}) {
+  const allNodes = Array.isArray(snapshot.nodes) ? snapshot.nodes : []
+  const fold = computeSharedFoldState(snapshot, opts.viewState !== undefined ? opts.viewState : snapshot?.viewState)
+  const {
+    viewState,
+    byId,
+    childrenByParent,
+    descendantsById,
+    refCountOf,
+    descendantStats,
+    ruleRoots,
+    mainRootIds,
+    foldedRootIds,
+    effectiveCollapsedIds,
+    autoCollapsedIds,
+    archiveVisibleRoots,
+  } = fold
 
   const rawFocusIds = []
   if (opts.focusId) rawFocusIds.push(String(opts.focusId).trim())
@@ -1488,73 +1679,141 @@ function buildHorizonProjection(snapshot, opts = {}) {
   const changedNodeIds = Array.isArray(opts.changedNodeIds)
     ? [...new Set(opts.changedNodeIds.map(id => String(id ?? '').trim()).filter(id => byId.has(id)))]
     : []
-
   const focusNodeIdSet = new Set([...rawFocusIds, ...changedNodeIds].filter(id => byId.has(id)))
-  const focusRootIdSet = new Set()
-  for (const nid of focusNodeIdSet) {
-    const rid = findRootOf(nid)
-    if (rid) focusRootIdSet.add(rid)
+
+  const projectVisibleNode = (nodeId, visited = new Set()) => {
+    const n = byId.get(nodeId)
+    if (!n || visited.has(nodeId)) return null
+    const nextVisited = new Set(visited)
+    nextVisited.add(nodeId)
+    const stat = descendantStats[nodeId]
+    const rc = refCountOf(n)
+
+    if (effectiveCollapsedIds.has(nodeId)) {
+      const compact = {
+        id: n.id,
+        title: n.title,
+        status: n.status,
+        collapsed: true,
+        childCount: stat?.total ?? 0,
+        acceptedCount: stat?.accepted ?? 0,
+      }
+      if (autoCollapsedIds.has(nodeId)) compact.autoCollapsed = true
+      if (n.pinned) compact.pinned = true
+      if (rc > 0) compact.refCount = rc
+      if (n.status === 'needs_decision') {
+        const dq = resolveNodeDecisionQuestion(n)
+        if (dq) compact.decisionQuestion = dq
+        if (Array.isArray(n.decisionOptions) && n.decisionOptions.length > 0) {
+          compact.decisionOptions = n.decisionOptions
+        }
+      }
+      return compact
+    }
+
+    const row = {
+      id: n.id,
+      title: n.title,
+      status: n.status,
+    }
+    if (n.summary) row.summary = clipText(n.summary, 90)
+    if (n.status === 'running' && n.holder) row.holder = n.holder
+    if (n.status === 'needs_decision') {
+      const dq = resolveNodeDecisionQuestion(n)
+      if (dq) row.decisionQuestion = dq
+      if (Array.isArray(n.decisionOptions) && n.decisionOptions.length > 0) {
+        row.decisionOptions = n.decisionOptions
+      }
+    }
+    if (Array.isArray(n.unmetDependencies) && n.unmetDependencies.length > 0) {
+      row.unmetDependencies = n.unmetDependencies
+    }
+    if (n.pinned) row.pinned = true
+    if (rc > 0) row.refCount = rc
+    const kids = childrenByParent.get(nodeId) ?? []
+    if (kids.length > 0) {
+      row.children = kids.map(ch => projectVisibleNode(ch.id, nextVisited)).filter(Boolean)
+    }
+    return row
   }
 
-  const foldedRootSet = new Set(evaluated.foldedRootIds)
-  const visibleRootNodes = rootNodes.filter(r => !foldedRootSet.has(r.id) || focusRootIdSet.has(r.id))
-  const hasExplicitFocus = focusRootIdSet.size > 0
+  const visibleTree = mainRootIds.map(rid => projectVisibleNode(rid)).filter(Boolean)
 
-  const roots = visibleRootNodes.map(root => {
-    const childStats = summarizeChildStats(root, childrenByParent, descendantsById)
-    const card = {
-      id: root.id,
-      title: root.title,
-      status: root.status,
-      summary: clipText(root.summary || '', 200),
-      epoch: root.epoch,
-      updatedAt: root.updatedAt,
-      childStats,
+  const archiveRoots = archiveVisibleRoots.map(ar => {
+    if (ar.collapsed) {
+      return {
+        id: ar.id,
+        title: ar.title,
+        kind: 'archive_root',
+        collapsed: true,
+        totalTrees: ar.totalTrees,
+        totalNodes: ar.totalNodes,
+      }
     }
-    if (root.userQuote) card.userQuote = clipText(root.userQuote, 180)
-    if (root.pinned) card.pinned = true
-    const rc = refCountOf(root)
-    if (rc > 0) card.refCount = rc
-    if (Array.isArray(root.dependsOn) && root.dependsOn.length > 0) card.dependsOn = root.dependsOn
-    if (Array.isArray(root.relatesTo) && root.relatesTo.length > 0) card.relatesTo = root.relatesTo
-    if (root.decisionQuestion) card.decisionQuestion = root.decisionQuestion
-    if (Array.isArray(root.decisionOptions) && root.decisionOptions.length > 0) card.decisionOptions = root.decisionOptions
-    if (Array.isArray(root.pendingDecisionChildren) && root.pendingDecisionChildren.length > 0) {
-      card.pendingDecisionChildren = root.pendingDecisionChildren
+    return {
+      id: ar.id,
+      title: ar.title,
+      kind: 'archive_root',
+      collapsed: false,
+      totalTrees: ar.totalTrees,
+      totalNodes: ar.totalNodes,
+      children: ar.matchedRootIds.map(rid => projectVisibleNode(rid)).filter(Boolean),
     }
-
-    const hasUrgent =
-      root.status === 'needs_decision' ||
-      root.status === 'blocked' ||
-      root.status === 'correction' ||
-      childStats.needs_decision > 0 ||
-      childStats.blocked > 0 ||
-      childStats.correction > 0
-
-    const shouldExpandL1 =
-      childStats.direct > 0 &&
-      !childStats.allChildrenAccepted &&
-      (
-        includeChildren === 'roots' ||
-        (includeChildren === 'focus' && (
-          focusRootIdSet.has(root.id) ||
-          hasUrgent ||
-          (!hasExplicitFocus && visibleRootNodes.length <= 3)
-        ))
-      )
-
-    if (shouldExpandL1) {
-      const directKids = childrenByParent.get(root.id) ?? []
-      card.children = directKids.map(ch => buildOneLineChild(ch, childrenByParent, descendantsById, refCountOf))
-    }
-
-    return card
   })
+
+  const archiveRootById = new Map(archiveRoots.map(a => [a.id, a]))
+  const compactRuleRoots = ruleRoots
+    .filter(r => r && r.enabled !== false && (r.totalNodes > 0 || !r.builtin))
+    .map(r => {
+      if (r.scope === 'roots' && r.foldFromMain && archiveRootById.has(r.id)) {
+        const ar = archiveRootById.get(r.id)
+        return {
+          id: r.id,
+          title: r.title,
+          builtin: Boolean(r.builtin),
+          enabled: true,
+          scope: r.scope,
+          foldFromMain: true,
+          collapsed: ar.collapsed,
+          totalTrees: ar.totalTrees,
+          totalNodes: ar.totalNodes,
+          ...(!ar.collapsed ? { children: ar.children } : {}),
+        }
+      }
+      return buildCompactRuleRootSummary(r, { maxItems: 12 })
+    })
+
+  // Urgent & focused nodes carry full actionable context (userQuote, decisionQuestion, decisionOptions, unmetDependencies)
+  const urgent = []
+  for (const n of allNodes) {
+    if (n.status !== 'needs_decision' && n.status !== 'blocked' && n.status !== 'correction') continue
+    const item = {
+      id: n.id,
+      title: n.title,
+      status: n.status,
+      parentId: n.parentId ?? null,
+    }
+    if (n.summary) item.summary = clipText(n.summary, 180)
+    if (n.userQuote) item.userQuote = n.userQuote
+    if (n.holder) item.holder = n.holder
+    if (n.status === 'needs_decision') {
+      const dq = resolveNodeDecisionQuestion(n)
+      if (dq) item.decisionQuestion = dq
+      if (Array.isArray(n.decisionOptions) && n.decisionOptions.length > 0) {
+        item.decisionOptions = n.decisionOptions
+      }
+    }
+    if (Array.isArray(n.unmetDependencies) && n.unmetDependencies.length > 0) {
+      item.unmetDependencies = n.unmetDependencies
+    }
+    urgent.push(item)
+  }
 
   // Surface 1-line accepted foundations referenced by active main-horizon nodes
   const mainSubtreeNodes = []
-  for (const r of visibleRootNodes) {
-    mainSubtreeNodes.push(r, ...(descendantsById.get(r.id) ?? []))
+  for (const rid of mainRootIds) {
+    const r = byId.get(rid)
+    if (r) mainSubtreeNodes.push(r, ...(descendantsById.get(rid) ?? []))
   }
   const refAccMap = new Map()
   for (const n of mainSubtreeNodes) {
@@ -1578,11 +1837,6 @@ function buildHorizonProjection(snapshot, opts = {}) {
   }
   const referencedAccepted = Array.from(refAccMap.values())
 
-  // Compact ruleRoots: include all non-empty enabled rule roots + any custom rule roots
-  const compactRuleRoots = evaluated.ruleRoots
-    .filter(r => r.enabled && (r.totalNodes > 0 || !r.builtin))
-    .map(r => buildCompactRuleRootSummary(r, { maxItems: 12 }))
-
   // Light open pool projection
   const projectedOpen = (Array.isArray(snapshot.open) ? snapshot.open : []).map(o => {
     const item = {
@@ -1594,11 +1848,11 @@ function buildHorizonProjection(snapshot, opts = {}) {
     return item
   })
 
-  // Optional local focus neighborhood for write mutations or deep focusId
+  // Optional local focus neighborhood for write mutations or explicit focusId
   let focusNeighborhood
   const neighborhoodIds = changedNodeIds.length > 0
     ? changedNodeIds
-    : Array.from(focusNodeIdSet).filter(id => byId.get(id)?.parentId)
+    : Array.from(focusNodeIdSet)
   if (neighborhoodIds.length > 0) {
     focusNeighborhood = neighborhoodIds.slice(0, 8).map(id => {
       const n = byId.get(id)
@@ -1622,15 +1876,18 @@ function buildHorizonProjection(snapshot, opts = {}) {
     revision: snapshot.revision,
     eventCount: snapshot.eventCount,
     counts: snapshot.counts,
-    mainRootIds: evaluated.mainRootIds,
-    foldedRootIds: evaluated.foldedRootIds,
-    roots,
+    viewState,
+    mainRootIds,
+    foldedRootIds,
+    visibleTree,
+    archiveRoots,
     ruleRoots: compactRuleRoots,
+    ...(urgent.length > 0 ? { urgent } : {}),
     referencedAccepted,
     open: projectedOpen,
     ...(focusNeighborhood ? { focusNeighborhood } : {}),
     updatedAt: snapshot.updatedAt,
-    drilldownHint: 'Use action="read" with nodeId (and optional depth=1..2) to inspect a subtree, or ruleRootId to expand a rule root.',
+    drilldownHint: 'visibleTree[] and archiveRoots[] mirror the canvas fold state (.intent-tree/view.json). Use action="read" with nodeId (and optional depth=1..2) or ruleRootId to inspect any collapsed subtree without changing canvas view state.',
   }
 }
 

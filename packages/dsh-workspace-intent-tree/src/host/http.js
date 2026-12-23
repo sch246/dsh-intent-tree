@@ -429,6 +429,22 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
   // POST /api/dsh-intent-tree.mutate — lightweight structure & relation mutation route (update/wrap/merge/anchor_open)
   mount('/api/dsh-intent-tree.mutate', ['POST'], handlePostMutation)
 
+  // POST /api/dsh-intent-tree.view — persist shared canvas fold state to .intent-tree/view.json (Web UI Boss auth)
+  mount('/api/dsh-intent-tree.view', ['POST'], async (req) => {
+    const body = await readJsonBody(req)
+    const bossAuth = verifyBossWebRequest(req, body, uiSessionToken)
+    if (!bossAuth.ok) {
+      throw new IntentTreeError(
+        'FORBIDDEN_VIEW_WRITE',
+        '保存画布折叠视图状态（view）需要可信的 DSH Web UI 老板会话鉴权，已拒绝未鉴权或代理发起的请求',
+        { reason: bossAuth.reason },
+      )
+    }
+    const { actorRole: _ignoredBodyRole, ...safeBody } = body
+    const res = service.saveViewState(safeBody)
+    return jsonResponse(res)
+  })
+
   return () => {
     for (const closeStream of [...activeEventClosers]) {
       try { closeStream() } catch {}
