@@ -3709,3 +3709,661 @@ test('25. On-canvas special Archive Root node (zero bottom-left dock), TB/LR zer
   assert.equal(walkText.includes('intent-tree-trophy-pack'), false)
   assert.equal(walkText.includes('dsh-it-trophy-dock'), false)
 })
+
+test('26. LiveSessionTracker + GET /api/dsh-intent-tree.session-links: multi-node main & subagent bindings, live agent/status updates, graceful empty workspace, and lean horizon', async () => {
+  const ws = mkWorkspace('it-live-links-')
+  const emptyWs = mkWorkspace('it-live-empty-')
+  try {
+    const eventHandlers = new Map()
+    const liveAgents = [
+      { status: 'idle', session: { id: 'sess-main-1', header: { id: 'sess-main-1', cwd: ws, title: '主线指挥官' } } },
+      { status: 'running', session: { id: 'sess-sub-1', header: { id: 'sess-sub-1', cwd: ws, title: '子代理施工猫' } } },
+      { status: 'idle', session: { id: 'sess-insp-1', header: { id: 'sess-insp-1', cwd: ws, title: '督察猫' } } },
+    ]
+    const emitEvent = (name, ...args) => {
+      for (const fn of [...(eventHandlers.get(name) || [])]) fn(...args)
+    }
+    const effectDisposers = []
+    const routes = new Map()
+    const ctx = {
+      agents: {
+        list: () => liveAgents,
+        get: (sid) => liveAgents.find(a => a.session.id === sid) || null,
+      },
+      on(name, fn) {
+        if (!eventHandlers.has(name)) eventHandlers.set(name, new Set())
+        eventHandlers.get(name).add(fn)
+        return () => eventHandlers.get(name)?.delete(fn)
+      },
+      effect(fn) {
+        const d = fn()
+        if (typeof d === 'function') effectDisposers.push(d)
+      },
+      connection: {
+        fetch: {
+          register(def) {
+            routes.set(def.path, def)
+            return () => routes.delete(def.path)
+          },
+        },
+      },
+    }
+
+    // Apply full plugin to verify ctx.effect lifecycle wiring + HTTP route registration
+    const { apply } = await import('../index.js')
+    await apply(ctx, { defaultWorkspace: ws })
+
+    const linksRoute = routes.get('/api/dsh-intent-tree.session-links')
+    const snapRoute = routes.get('/api/dsh-intent-tree.snapshot')
+    const actionRoute = routes.get('/api/dsh-intent-tree.action')
+    assert.ok(linksRoute, '/api/dsh-intent-tree.session-links must be registered')
+    assert.ok(snapRoute, '/api/dsh-intent-tree.snapshot must be registered')
+
+    // 1. Workspace with NO .intent-tree/ yet returns graceful 200 empty maps without creating .intent-tree/
+    const emptyResp = await linksRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.session-links?workspace=${encodeURIComponent(emptyWs)}`, {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )
+    assert.equal(emptyResp.status, 200)
+    const emptyJson = await emptyResp.json()
+    assert.equal(emptyJson.ok, true)
+    assert.deepEqual(emptyJson.runningSessionIds, ['sess-sub-1'])
+    assert.deepEqual(emptyJson.bySessionId, {})
+    assert.deepEqual(emptyJson.byNodeId, {})
+    assert.equal(fs.existsSync(path.join(emptyWs, '.intent-tree')), false, 'session-links must be strictly read-only')
+
+    // 2. Seed multi-node main + subagent + generic holder + inspector scenario via IntentTreeService on the same ws
+    const service = new IntentTreeService({
+      ctx,
+      defaultWorkspace: ws,
+      inspectorDispatcher: async () => ({ inspectorSessionId: 'sess-insp-1', title: '🐾 督察' }),
+    })
+    await service.execute({ action: 'create', workspace: ws, id: 'N-main-1', title: '主线任务一', status: 'running', holder: 'sess-main-1', actorRole: 'user' })
+    await service.execute({ action: 'create', workspace: ws, id: 'N-main-2', title: '主线任务二', status: 'needs_decision', holder: 'sess-main-1', actorRole: 'user' })
+    await service.execute({ action: 'create', workspace: ws, id: 'N-sub-1', title: '子代理显式持票', status: 'running', holder: 'sess-sub-1', actorRole: 'user' })
+    await service.execute({ action: 'create', workspace: ws, id: 'N-sub-2', title: '子代理来源节点', status: 'running', holder: 'worker', originSession: 'sess-sub-1', actorRole: 'user' })
+    await service.execute({ action: 'create', workspace: ws, id: 'N-generic', title: '通用角色节点', status: 'running', holder: 'lead', actorRole: 'user' })
+    await service.execute({ action: 'inspect', workspace: ws, id: 'N-main-1', inspector: 'inspector-cat', scope: '复核', actorRole: 'user' })
+
+    const linksResp = await linksRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.session-links?workspace=${encodeURIComponent(ws)}`, {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )
+    assert.equal(linksResp.status, 200)
+    const linksJson = await linksResp.json()
+    assert.equal(linksJson.ok, true)
+    assert.deepEqual(linksJson.runningSessionIds, ['sess-sub-1'])
+
+    // Multi-node per session (both main & subagent)
+    assert.deepEqual(linksJson.bySessionId['sess-main-1'].map(x => x.nodeId), ['N-main-1', 'N-main-2'])
+    assert.deepEqual(linksJson.bySessionId['sess-sub-1'].map(x => ({ id: x.nodeId, role: x.role })), [
+      { id: 'N-sub-1', role: 'holder' },
+      { id: 'N-sub-2', role: 'origin' },
+    ])
+    assert.deepEqual(linksJson.bySessionId['sess-insp-1'].map(x => ({ id: x.nodeId, role: x.role })), [
+      { id: 'N-main-1', role: 'inspector' },
+    ])
+
+    // Generic holders ('worker', 'lead') are excluded from dispatchable session bindings
+    assert.equal(linksJson.bySessionId['worker'], undefined)
+    assert.equal(linksJson.bySessionId['lead'], undefined)
+    assert.equal(linksJson.byNodeId['N-generic'], undefined)
+
+    // byNodeId carries accurate live running flags + titles
+    assert.deepEqual(
+      linksJson.byNodeId['N-main-1'].map(b => ({ sid: b.sessionId, role: b.role, running: b.isRunning })),
+      [
+        { sid: 'sess-main-1', role: 'holder', running: false },
+        { sid: 'sess-insp-1', role: 'inspector', running: false },
+      ],
+    )
+    assert.equal(linksJson.byNodeId['N-sub-1'][0].isRunning, true)
+    assert.equal(linksJson.byNodeId['N-sub-1'][0].title, '子代理施工猫')
+    assert.equal(linksJson.byNodeId['N-sub-2'][0].isRunning, true)
+
+    // 3. Live `agent/status` transition immediately updates runningSessionIds & byNodeId.isRunning
+    liveAgents[0].status = 'running'
+    emitEvent('agent/status', liveAgents[0], 'running')
+    emitEvent('agent/status', liveAgents[1], 'idle')
+    liveAgents[1].status = 'idle'
+
+    const linksAfter = await (await linksRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.session-links?workspace=${encodeURIComponent(ws)}`, {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )).json()
+    assert.deepEqual(linksAfter.runningSessionIds, ['sess-main-1'])
+    assert.equal(linksAfter.byNodeId['N-main-1'].find(b => b.sessionId === 'sess-main-1').isRunning, true)
+    assert.equal(linksAfter.byNodeId['N-sub-1'][0].isRunning, false)
+
+    // 4. GET /api/dsh-intent-tree.snapshot attaches liveSessions/sessionBindings on full, keeps horizon lean
+    const fullSnapJson = await (await snapRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.snapshot?workspace=${encodeURIComponent(ws)}`, {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )).json()
+    assert.deepEqual(fullSnapJson.snapshot.liveSessions.runningIds, ['sess-main-1'])
+    assert.equal(fullSnapJson.snapshot.sessionBindings.byNodeId['N-main-1'][0].isRunning, true)
+
+    const horizonSnapJson = await (await snapRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.snapshot?workspace=${encodeURIComponent(ws)}&detail=horizon`, {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )).json()
+    assert.equal(horizonSnapJson.snapshot.detail, 'horizon')
+    assert.equal(horizonSnapJson.snapshot.liveSessions, undefined, 'detail=horizon must stay lean')
+    assert.equal(horizonSnapJson.snapshot.sessionBindings, undefined, 'detail=horizon must stay lean')
+
+    // 5. Disposing via ctx.effect cleanly unsubscribes agent listeners
+    service.dispose()
+    for (const d of effectDisposers) d()
+    assert.equal(eventHandlers.get('agent/status')?.size ?? 0, 0)
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+    fs.rmSync(emptyWs, { recursive: true, force: true })
+  }
+})
+
+// Reusable lightweight interactive React harness for client.js tests (27 & 29)
+function createInteractiveClientHarness({ initialSnapshot, initialSessionsState = { byId: {} }, preferWide = true }) {
+  const clientCode = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const windowListeners = new Map()
+  const dispatchedEvents = []
+  const openedSessions = []
+  let currentSessionsState = initialSessionsState
+
+  class MockCustomEvent {
+    constructor(type, init = {}) {
+      this.type = type
+      this.detail = init.detail
+    }
+  }
+
+  let loadedModule = null
+  const mockWindow = {
+    __ModuleLoader__: { load(def) { loadedModule = def } },
+    addEventListener(type, fn) {
+      if (!windowListeners.has(type)) windowListeners.set(type, new Set())
+      windowListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) {
+      windowListeners.get(type)?.delete(fn)
+    },
+    dispatchEvent(ev) {
+      dispatchedEvents.push(ev)
+      for (const fn of [...(windowListeners.get(ev.type) || [])]) fn(ev)
+      return true
+    },
+  }
+
+  const sandbox = {
+    window: mockWindow,
+    CustomEvent: MockCustomEvent,
+    fetch: async (url) => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'mock-ui-token' },
+      json: async () => {
+        if (String(url).includes('dsh-intent-tree.workspaces')) {
+          return { ok: true, workspaces: [{ path: initialSnapshot.workspacePath, name: 'ws' }] }
+        }
+        return { ok: true, snapshot: initialSnapshot }
+      },
+    }),
+    console,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+    URLSearchParams,
+  }
+  vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' })
+
+  const stateSlots = []
+  const refSlots = []
+  const memoSlots = []
+  const cbSlots = []
+  const effectSlots = []
+  let sCur = 0
+  let rCur = 0
+  let mCur = 0
+  let cCur = 0
+  let eCur = 0
+  let pendingEffects = []
+
+  const depsChanged = (prev, next) => {
+    if (!prev || !next) return true
+    if (prev.length !== next.length) return true
+    for (let i = 0; i < prev.length; i += 1) {
+      if (!Object.is(prev[i], next[i])) return true
+    }
+    return false
+  }
+
+  const fakeReact = {
+    createElement: (type, props, ...children) => ({
+      type,
+      props: props || {},
+      children: children.flat(Infinity).filter(x => x !== null && x !== undefined && x !== false && x !== true),
+    }),
+    Fragment: Symbol('Fragment'),
+    useState(init) {
+      const idx = sCur++
+      if (!(idx in stateSlots)) stateSlots[idx] = typeof init === 'function' ? init() : init
+      const setState = (next) => {
+        stateSlots[idx] = typeof next === 'function' ? next(stateSlots[idx]) : next
+      }
+      return [stateSlots[idx], setState]
+    },
+    useRef(init) {
+      const idx = rCur++
+      if (!(idx in refSlots)) refSlots[idx] = { current: init }
+      return refSlots[idx]
+    },
+    useMemo(fn, deps) {
+      const idx = mCur++
+      const prev = memoSlots[idx]
+      if (!prev || depsChanged(prev.deps, deps)) {
+        const val = fn()
+        memoSlots[idx] = { deps, val }
+        return val
+      }
+      return prev.val
+    },
+    useCallback(fn, deps) {
+      const idx = cCur++
+      const prev = cbSlots[idx]
+      if (!prev || depsChanged(prev.deps, deps)) {
+        cbSlots[idx] = { deps, fn }
+        return fn
+      }
+      return prev.fn
+    },
+    useEffect(fn, deps) {
+      const idx = eCur++
+      const prev = effectSlots[idx]
+      if (!prev || depsChanged(prev.deps, deps)) {
+        pendingEffects.push({ idx, fn, deps })
+      }
+    },
+  }
+
+  const plugin = loadedModule.factory((id) => {
+    if (id === 'react') return fakeReact
+    throw new Error(`unexpected require(${id})`)
+  })
+  const helpers = plugin.__testHelpers
+
+  const ctx = {
+    uiWorkspace: {
+      openSession(sid) {
+        openedSessions.push(sid)
+      },
+    },
+  }
+
+  const useSessions = (selector) => selector(currentSessionsState)
+  const wsState = { items: [{ path: initialSnapshot.workspacePath, title: 'ws', sessionIds: [] }] }
+  const useWorkspaces = (selector) => selector(wsState)
+
+  const renderOnce = () => {
+    sCur = 0
+    rCur = 0
+    mCur = 0
+    cCur = 0
+    eCur = 0
+    pendingEffects = []
+    const tree = helpers.IntentTreeApp({
+      ctx,
+      useSessions,
+      useWorkspaces,
+      tabVisible: true,
+      preferWide,
+    })
+    const toRun = pendingEffects
+    pendingEffects = []
+    for (const eff of toRun) {
+      const prev = effectSlots[eff.idx]
+      if (prev && typeof prev.cleanup === 'function') {
+        try { prev.cleanup() } catch {}
+      }
+      const cleanup = eff.fn()
+      effectSlots[eff.idx] = { deps: eff.deps, cleanup }
+    }
+    return tree
+  }
+
+  const renderSettled = async (cycles = 4) => {
+    let tree = null
+    for (let i = 0; i < cycles; i += 1) {
+      tree = renderOnce()
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    return tree
+  }
+
+  const findNodes = (root, predicate, out = []) => {
+    if (!root || typeof root !== 'object') return out
+    if (predicate(root)) out.push(root)
+    if (Array.isArray(root.children)) {
+      for (const c of root.children) findNodes(c, predicate, out)
+    }
+    return out
+  }
+
+  const collectText = (node) => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (!node || typeof node !== 'object') return ''
+    return (node.children || []).map(collectText).join(' ')
+  }
+
+  return {
+    helpers,
+    mockWindow,
+    MockCustomEvent,
+    dispatchedEvents,
+    openedSessions,
+    setSessionsState(next) { currentSessionsState = next },
+    setSnapshotData(next) { initialSnapshot = next },
+    renderOnce,
+    renderSettled,
+    findNodes,
+    collectText,
+  }
+}
+
+test('27. Honest Orbit Rule, Clickable Live Session Jump, and Zero Misleading 待认领 on Completed/Archived Nodes', async () => {
+  const ws = '/tmp/ws-honest-orbit'
+  const baseSnap = {
+    workspaceId: 'ws-honest-orbit',
+    workspaceName: 'ws-honest-orbit',
+    workspacePath: ws,
+    revision: 7,
+    nodes: [
+      {
+        id: 'N-run-idle',
+        parentId: null,
+        title: '施工中但会话空闲',
+        summary: '当前没有实时轮次在跑',
+        status: 'running',
+        holder: 'sess-worker-1',
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+      {
+        id: 'N-done-no-holder',
+        parentId: null,
+        title: '已完工无持票人',
+        summary: '已经彻底完工验收',
+        status: 'accepted',
+        holder: null,
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+      {
+        id: 'N-debt-open',
+        parentId: null,
+        title: '待点亮任务',
+        summary: '尚未认领的待点亮项',
+        status: 'debt',
+        holder: null,
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+    ],
+    edges: [],
+    open: [],
+    counts: { running: 1, accepted: 1, debt: 1, needs_decision: 0, archived: 0, open: 0, total: 3 },
+    liveSessions: { runningIds: [] },
+    sessionBindings: {
+      byNodeId: {
+        'N-run-idle': [{ sessionId: 'sess-worker-1', role: 'holder', isRunning: false }],
+      },
+      bySessionId: {
+        'sess-worker-1': [{ nodeId: 'N-run-idle', title: '施工中但会话空闲', status: 'running', role: 'holder' }],
+      },
+    },
+  }
+
+  const harness = createInteractiveClientHarness({
+    initialSnapshot: baseSnap,
+    initialSessionsState: { byId: { 'sess-worker-1': { id: 'sess-worker-1', status: 'idle', running: false } } },
+  })
+
+  // 0. Pure helper check: accepted / archived / archive_root NEVER return '待认领'
+  assert.equal(harness.helpers.formatNodeHolderDisplay({ status: 'accepted', holder: null }), '已完工')
+  assert.equal(harness.helpers.formatNodeHolderDisplay({ status: 'debt', archivedReason: 'cancelled', holder: null }), '已完工')
+  assert.equal(harness.helpers.formatNodeHolderDisplay({ status: 'archive_root', isRuleRoot: true }), '归档根')
+  assert.equal(harness.helpers.formatNodeHolderDisplay({ status: 'debt', holder: null }), '待认领')
+  assert.equal(harness.helpers.formatNodeHolderDisplay({ status: 'accepted', holder: 'sess-x' }), 'sess-x')
+
+  // 1. When sess-worker-1 is IDLE: status==='running' node MUST NOT render .dsh-it-running-orbit!
+  let tree = await harness.renderSettled()
+  const idleOrbits = harness.findNodes(tree, n => n.props?.className === 'dsh-it-running-orbit')
+  assert.equal(idleOrbits.length, 0, 'status=running with idle session must NOT render spinning .dsh-it-running-orbit')
+  const idleNodeEl = harness.findNodes(tree, n => n.props?.['data-node-id'] === 'N-run-idle')[0]
+  assert.ok(idleNodeEl, 'N-run-idle should be rendered')
+  assert.equal(idleNodeEl.props['data-live-running'], undefined)
+  assert.match(harness.collectText(idleNodeEl), /推进中/)
+
+  // 2. When sess-worker-1 transitions to RUNNING in useSessions: .dsh-it-running-orbit + clickable jump button appear!
+  harness.setSessionsState({
+    byId: { 'sess-worker-1': { id: 'sess-worker-1', status: 'running', running: true, title: '施工子代理' } },
+  })
+  tree = await harness.renderSettled()
+
+  const liveOrbits = harness.findNodes(tree, n => n.props?.['data-testid'] === 'running-orbit-N-run-idle')
+  assert.equal(liveOrbits.length, 1, 'live running bound session must render spinning .dsh-it-running-orbit')
+
+  const livePill = harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-live-session-N-run-idle')[0]
+  assert.ok(livePill, 'live running node must render clickable live session pill')
+  assert.match(harness.collectText(livePill), /运行中 ↗/)
+
+  // Clicking the live pill calls openSession AND dispatches dsh:node-tree:focus-session
+  livePill.props.onClick({ stopPropagation() {}, preventDefault() {} })
+  assert.deepEqual(harness.openedSessions, ['sess-worker-1'])
+  const focusSessEvt = harness.dispatchedEvents.find(e => e.type === 'dsh:node-tree:focus-session')
+  assert.ok(focusSessEvt, 'clicking live pill must dispatch dsh:node-tree:focus-session')
+  assert.deepEqual(JSON.parse(JSON.stringify(focusSessEvt.detail)), {
+    workspace: ws,
+    sessionId: 'sess-worker-1',
+    nodeId: 'N-run-idle',
+    source: 'intent-tree',
+  })
+
+  // 3. Selecting N-done-no-holder (expand archive root first, select & hover) NEVER renders '待认领' in drawer or hover bubble!
+  harness.mockWindow.__DSH_INTENT_TREE_UI__.toggleRuleExpanded('rule:completed')
+  tree = await harness.renderSettled()
+  const doneNodeEl = harness.findNodes(tree, n => n.props?.['data-node-id'] === 'N-done-no-holder')[0]
+  assert.ok(doneNodeEl)
+  // Trigger hover + select on N-done-no-holder
+  const medWrap = harness.findNodes(doneNodeEl, n => n.props?.className === 'dsh-it-medallion-wrap')[0]
+  medWrap.props.onMouseEnter()
+  doneNodeEl.props.onClick({ stopPropagation() {} })
+  tree = await harness.renderSettled()
+  const drawerEl = harness.findNodes(tree, n => n.props?.['data-testid'] === 'intent-tree-drawer')[0]
+  assert.ok(drawerEl, 'drawer should open for selected accepted node')
+  const drawerMeta = harness.findNodes(drawerEl, n => n.props?.className === 'dsh-it-drawer-meta')[0]
+  assert.ok(drawerMeta, 'drawer meta should exist')
+  assert.equal(harness.collectText(drawerMeta).includes('待认领'), false, 'accepted node drawer meta must NEVER show 待认领')
+  assert.equal(harness.collectText(drawerEl).includes('待认领'), false, 'accepted node drawer must NEVER show 待认领')
+  assert.equal(harness.collectText(drawerMeta).includes('已完工'), true)
+  // Also hover again to check hover bubble text
+  medWrap.props.onMouseEnter()
+  tree = await harness.renderSettled()
+  const hoverEl = harness.findNodes(tree, n => n.props?.className === 'dsh-it-hover-bubble')[0]
+  assert.ok(hoverEl, 'hover bubble should render')
+  assert.equal(harness.collectText(hoverEl).includes('待认领'), false, 'accepted node hover bubble must NEVER show 待认领')
+})
+
+test('28. Zoomed-in Hover Bubble Positioning Clears Scaled Medallion + 2-Line Title + Collapse Pill Bounding Box at 0.5x / 1x / 2.0x / 2.5x / 3.0x', () => {
+  const clientCode = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  let loadedModule = null
+  vm.runInNewContext(clientCode, {
+    window: { __ModuleLoader__: { load(def) { loadedModule = def } } },
+    console, setTimeout, clearTimeout, setInterval, clearInterval, URLSearchParams,
+  })
+  const plugin = loadedModule.factory(() => ({
+    createElement: () => ({}),
+    Fragment: Symbol('Fragment'),
+    useState: (i) => [i, () => {}],
+    useEffect: () => {},
+    useMemo: (f) => f(),
+    useRef: (i) => ({ current: i }),
+    useCallback: (f) => f,
+  }))
+  const { computeHoverBubbleLayout } = plugin.__testHelpers
+
+  const rectsOverlap = (a, b) => !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom)
+
+  // Check across zoom levels, both directions, with collapse pill (e.g. 10/10)
+  for (const scale of [0.5, 1.0, 2.0, 2.5, 3.0]) {
+    for (const dir of ['tb', 'lr']) {
+      // Wide canvas, node near center -> prefers right and clears full scaled nodeBox
+      const resCenter = computeHoverBubbleLayout({
+        sx: 360,
+        sy: 240,
+        scale,
+        viewportWidth: 1100,
+        viewportHeight: 720,
+        bubbleWidth: 244,
+        bubbleHeight: 120,
+        isRoot: true,
+        hasCollapsePill: true,
+        layoutDirection: dir,
+        titleLength: 18,
+      })
+      const bubbleRect = {
+        left: resCenter.left,
+        right: resCenter.left + 244,
+        top: resCenter.top,
+        bottom: resCenter.top + 120,
+      }
+      assert.equal(
+        rectsOverlap(bubbleRect, resCenter.nodeBox),
+        false,
+        `scale=${scale} dir=${dir} center hover bubble overlapped scaled nodeBox: bubble=${JSON.stringify(bubbleRect)} nodeBox=${JSON.stringify(resCenter.nodeBox)}`,
+      )
+
+      // Node near right edge -> flips to left and still clears full scaled nodeBox
+      const resRightEdge = computeHoverBubbleLayout({
+        sx: 960,
+        sy: 240,
+        scale,
+        viewportWidth: 1100,
+        viewportHeight: 720,
+        bubbleWidth: 244,
+        bubbleHeight: 120,
+        isRoot: false,
+        hasCollapsePill: true,
+        layoutDirection: dir,
+        titleLength: 16,
+      })
+      const rightEdgeRect = {
+        left: resRightEdge.left,
+        right: resRightEdge.left + 244,
+        top: resRightEdge.top,
+        bottom: resRightEdge.top + 120,
+      }
+      assert.equal(resRightEdge.placement, 'left', `scale=${scale} near right edge should place tooltip on left`)
+      assert.equal(rectsOverlap(rightEdgeRect, resRightEdge.nodeBox), false)
+    }
+  }
+
+  // Tight narrow sidebar at 2.0x where neither left nor right fits -> places strictly below or above scaled label+pill stack
+  const resNarrow = computeHoverBubbleLayout({
+    sx: 210,
+    sy: 180,
+    scale: 2.0,
+    viewportWidth: 420,
+    viewportHeight: 760,
+    bubbleWidth: 244,
+    bubbleHeight: 118,
+    isRoot: true,
+    hasCollapsePill: true,
+    layoutDirection: 'tb',
+    titleLength: 16,
+  })
+  assert.equal(resNarrow.placement, 'below')
+  assert.ok(resNarrow.top >= resNarrow.nodeBox.bottom + 12, 'narrow zoomed-in tooltip must clear entire scaled label + collapse pill stack')
+})
+
+test('29. Browser Event Bus Bridge: window.__DSH_INTENT_TREE_LINKS__, dsh:intent-tree:links-updated, and dsh:intent-tree:focus-node Auto-Expands Collapsed Ancestor & Archive Root', async () => {
+  const ws = '/tmp/ws-event-bus'
+  const snap = {
+    workspaceId: 'ws-event-bus',
+    workspaceName: 'ws-event-bus',
+    workspacePath: ws,
+    revision: 11,
+    nodes: [
+      {
+        id: 'N-parent',
+        parentId: null,
+        title: '活跃父主线',
+        status: 'running',
+        holder: 'sess-alpha',
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+      {
+        id: 'N-child-hidden',
+        parentId: 'N-parent',
+        title: '全部完成而被自动收起的子项',
+        status: 'accepted',
+        holder: 'sess-beta',
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+      {
+        id: 'N-arch-done',
+        parentId: null,
+        title: '收纳在归档根的已完工根树',
+        status: 'accepted',
+        holder: 'sess-gamma',
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+    ],
+    edges: [
+      { id: 'e-1', from: 'N-parent', to: 'N-child-hidden', kind: 'owner' },
+    ],
+    open: [],
+    counts: { running: 1, accepted: 2, debt: 0, needs_decision: 0, archived: 0, open: 0, total: 3 },
+    liveSessions: { runningIds: ['sess-alpha'] },
+  }
+
+  const harness = createInteractiveClientHarness({ initialSnapshot: snap })
+  let tree = await harness.renderSettled()
+
+  // 1. Published read-only links on window.__DSH_INTENT_TREE_LINKS__ + dispatched dsh:intent-tree:links-updated
+  const published = harness.mockWindow.__DSH_INTENT_TREE_LINKS__?.[ws]
+  assert.ok(published, 'window.__DSH_INTENT_TREE_LINKS__[workspace] must be published')
+  assert.deepEqual(JSON.parse(JSON.stringify(published.runningSessionIds)), ['sess-alpha'])
+  assert.deepEqual(Array.from(published.bySessionId['sess-alpha'], x => x.nodeId), ['N-parent'])
+  assert.equal(published.byNodeId['N-parent'][0].isRunning, true)
+  const linksEvt = harness.dispatchedEvents.find(e => e.type === 'dsh:intent-tree:links-updated')
+  assert.ok(linksEvt && linksEvt.detail.workspace === ws)
+
+  // Before focus-node: N-parent is auto-collapsed (all children accepted), so N-child-hidden is NOT visible on canvas
+  assert.equal(harness.mockWindow.__DSH_INTENT_TREE_UI__.getCollapsedIds().includes('N-parent'), true)
+  assert.equal(harness.findNodes(tree, n => n.props?.['data-node-id'] === 'N-child-hidden').length, 0)
+
+  // 2. Dispatch dsh:intent-tree:focus-node for hidden child N-child-hidden -> auto-expands parent, selects & focuses child!
+  harness.mockWindow.dispatchEvent(new harness.MockCustomEvent('dsh:intent-tree:focus-node', {
+    detail: { workspace: ws, nodeId: 'N-child-hidden' },
+  }))
+  tree = await harness.renderSettled()
+
+  assert.equal(harness.mockWindow.__DSH_INTENT_TREE_UI__.getCollapsedIds().includes('N-parent'), false, 'collapsed parent must auto-expand')
+  const revealedChild = harness.findNodes(tree, n => n.props?.['data-node-id'] === 'N-child-hidden')[0]
+  assert.ok(revealedChild, 'hidden child must now render on canvas')
+  assert.match(revealedChild.props.className, /\bis-selected\b/, 'target child must become selected')
+
+  // 3. Dispatch dsh:intent-tree:focus-node for archived completed root N-arch-done -> auto-expands rule:completed, selects & focuses!
+  assert.equal(harness.mockWindow.__DSH_INTENT_TREE_UI__.getExpandedRuleIds().includes('rule:completed'), false)
+  harness.mockWindow.dispatchEvent(new harness.MockCustomEvent('dsh:intent-tree:focus-node', {
+    detail: { workspace: ws, nodeId: 'N-arch-done' },
+  }))
+  tree = await harness.renderSettled()
+
+  assert.equal(harness.mockWindow.__DSH_INTENT_TREE_UI__.getExpandedRuleIds().includes('rule:completed'), true, 'collapsed archive root must auto-expand')
+  const revealedArch = harness.findNodes(tree, n => n.props?.['data-node-id'] === 'N-arch-done')[0]
+  assert.ok(revealedArch, 'archived completed root must now render on canvas')
+  assert.match(revealedArch.props.className, /\bis-selected\b/, 'archived completed root must become selected')
+})

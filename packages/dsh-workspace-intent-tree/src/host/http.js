@@ -213,7 +213,27 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
       actor: 'user',
       actorRole: 'user',
     })
-    return jsonResponse(res, 200, maybeUiTokenHeader(req))
+    const payload = res?.snapshot?.liveSessions
+      ? {
+          ...res,
+          liveSessions: res.snapshot.liveSessions,
+          sessionBindings: res.snapshot.sessionBindings,
+        }
+      : res
+    return jsonResponse(payload, 200, maybeUiTokenHeader(req))
+  })
+
+  // GET /api/dsh-intent-tree.session-links?workspace=...&sessionId=... — lightweight read-only node<->session links
+  mount('/api/dsh-intent-tree.session-links', ['GET'], async (req, url) => {
+    const workspace = url.searchParams.get('workspace') || undefined
+    const workspaceId = url.searchParams.get('workspaceId') || undefined
+    const sessionId = url.searchParams.get('sessionId') || undefined
+    const links = service.getSessionLinks({
+      workspace,
+      workspaceId,
+      sessionId,
+    })
+    return jsonResponse(links, 200, maybeUiTokenHeader(req))
   })
 
   // GET /api/dsh-intent-tree.events?workspace=...&sessionId=... — real-time SSE revision stream
@@ -244,6 +264,7 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
         let fsDebounceTimer = null
         let fsWatcher = null
         let unsubService = null
+        let unsubLiveSessions = null
 
         const enqueueText = (text) => {
           if (closed) return
@@ -277,6 +298,10 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
           if (unsubService) {
             try { unsubService() } catch {}
             unsubService = null
+          }
+          if (unsubLiveSessions) {
+            try { unsubLiveSessions() } catch {}
+            unsubLiveSessions = null
           }
           try { controller.close() } catch {}
         }
@@ -315,6 +340,19 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
               revision: nextRev,
               action: evt?.action || 'mutation',
               updatedAt: evt?.updatedAt || new Date().toISOString(),
+            })
+          })
+        }
+
+        // 1b. Instant live running-session push so orbit rings reflect honest Host agent activity
+        if (typeof service.subscribeLiveSessions === 'function') {
+          unsubLiveSessions = service.subscribeLiveSessions((evt) => {
+            if (closed) return
+            sendEvent('live_sessions', {
+              type: 'live_sessions',
+              workspacePath: canonicalWs,
+              runningIds: Array.isArray(evt?.runningIds) ? evt.runningIds : [],
+              updatedAt: evt?.observedAt || new Date().toISOString(),
             })
           })
         }

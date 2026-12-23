@@ -21,6 +21,24 @@ export async function apply(ctx, config = {}) {
     defaultWorkspace: config.defaultWorkspace || process.cwd(),
   })
 
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(
+      () => () => service.dispose(),
+      'dsh-workspace-intent-tree.live-sessions',
+    )
+  }
+
+  // Bind live agents registry whenever injected asynchronously
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['agents'], (scope) => {
+      if (scope.agents) {
+        service.liveSessionTracker.bindAgents(scope.agents)
+      }
+    })
+  } else if (ctx.agents) {
+    service.liveSessionTracker.bindAgents(ctx.agents)
+  }
+
   // 1. Register native `intent_tree` tool
   if (typeof ctx.inject === 'function') {
     ctx.inject(['tools'], (scope) => {

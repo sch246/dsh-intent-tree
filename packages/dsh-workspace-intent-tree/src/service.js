@@ -43,8 +43,11 @@ import {
   normalizeSnapshotDetail,
   normalizeText,
 } from './schema.js'
-
-const NON_SESSION_HOLDERS = new Set(['', 'boss', 'user', 'guild', 'unassigned', 'agent', 'worker', 'inspector-cat'])
+import {
+  LiveSessionTracker,
+  computeSessionBindings,
+  isDispatchableSessionId,
+} from './host/live-sessions.js'
 
 function shortId(prefix) {
   return `${prefix}-${randomUUID().slice(0, 8)}`
@@ -59,13 +62,6 @@ function getService(ctx, name) {
     } catch {}
   }
   return ctx[name]
-}
-
-function isDispatchableSessionId(holder) {
-  if (!holder || typeof holder !== 'string') return false
-  const clean = holder.trim()
-  if (!clean) return false
-  return !NON_SESSION_HOLDERS.has(clean.toLowerCase())
 }
 
 function buildInspectorBrief({ workspacePath, inspectionId, node, scope, reportPath, absReportPath, requestedBy }) {
@@ -196,6 +192,94 @@ export class IntentTreeService {
     this.sessionNotifier = typeof sessionNotifier === 'function' ? sessionNotifier : null
     this._listeners = new Map()
     this._allListeners = new Set()
+    this.liveSessionTracker = new LiveSessionTracker(ctx)
+    this.liveSessionTracker.start()
+  }
+
+  dispose() {
+    this.liveSessionTracker.dispose()
+  }
+
+  subscribeLiveSessions(listener) {
+    return this.liveSessionTracker.subscribe(listener)
+  }
+
+  getLiveSessionState() {
+    return this.liveSessionTracker.getLiveState()
+  }
+
+  computeSnapshotSessionLinks(snapshot) {
+    const liveState = this.liveSessionTracker.getLiveState()
+    const bindings = computeSessionBindings(snapshot, liveState.runningSet, liveState.metaBySession)
+    return {
+      liveSessions: {
+        runningIds: bindings.runningSessionIds,
+      },
+      sessionBindings: {
+        byNodeId: bindings.byNodeId,
+        bySessionId: bindings.bySessionId,
+      },
+      runningSessionIds: bindings.runningSessionIds,
+    }
+  }
+
+  getSessionLinks(args = {}) {
+    const liveState = this.liveSessionTracker.getLiveState()
+    const runningSessionIds = liveState.runningIds
+    let rawWs = ''
+    try {
+      rawWs = this.resolveWorkspacePath(args) || ''
+    } catch {
+      rawWs = typeof args.workspace === 'string' ? args.workspace.trim() : ''
+    }
+    const canonicalWs = rawWs ? this._canonicalizePath(rawWs) : ''
+    if (!canonicalWs) {
+      return {
+        ok: true,
+        workspace: '',
+        revision: 0,
+        runningSessionIds,
+        bySessionId: {},
+        byNodeId: {},
+      }
+    }
+
+    const intentDir = path.join(canonicalWs, '.intent-tree')
+    const hasLedger =
+      fs.existsSync(path.join(intentDir, 'ledger.events.jsonl')) ||
+      fs.existsSync(path.join(intentDir, 'snapshot.json'))
+    if (!hasLedger) {
+      return {
+        ok: true,
+        workspace: canonicalWs,
+        revision: 0,
+        runningSessionIds,
+        bySessionId: {},
+        byNodeId: {},
+      }
+    }
+
+    try {
+      const snapshot = loadWorkspaceSnapshot(canonicalWs)
+      const bindings = computeSessionBindings(snapshot, liveState.runningSet, liveState.metaBySession)
+      return {
+        ok: true,
+        workspace: snapshot.workspacePath || canonicalWs,
+        revision: typeof snapshot.revision === 'number' ? snapshot.revision : 0,
+        runningSessionIds: bindings.runningSessionIds,
+        bySessionId: bindings.bySessionId,
+        byNodeId: bindings.byNodeId,
+      }
+    } catch {
+      return {
+        ok: true,
+        workspace: canonicalWs,
+        revision: 0,
+        runningSessionIds,
+        bySessionId: {},
+        byNodeId: {},
+      }
+    }
   }
 
   _canonicalizePath(rawPath) {
@@ -570,15 +654,27 @@ export class IntentTreeService {
         ? normalizeViewState(args.viewState)
         : loadWorkspaceViewState(res.snapshot.workspacePath)
       const snapshotWithView = { ...res.snapshot, viewState }
+      const projected = projectSnapshot(snapshotWithView, detail, {
+        focusId: args.focusId,
+        focusIds: args.focusIds,
+        includeChildren: args.includeChildren,
+        changedNodeIds,
+        viewState,
+      })
+      if (detail === 'full') {
+        const links = this.computeSnapshotSessionLinks(snapshotWithView)
+        return {
+          ...res,
+          snapshot: {
+            ...projected,
+            liveSessions: links.liveSessions,
+            sessionBindings: links.sessionBindings,
+          },
+        }
+      }
       return {
         ...res,
-        snapshot: projectSnapshot(snapshotWithView, detail, {
-          focusId: args.focusId,
-          focusIds: args.focusIds,
-          includeChildren: args.includeChildren,
-          changedNodeIds,
-          viewState,
-        }),
+        snapshot: projected,
       }
     }
     return res

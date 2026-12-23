@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node --check index.js && node --check client.js && node --check src/schema.js && node --check src/ledger.js && node --check src/service.js && node --check src/host/http.js && node --check src/host/prompt.js && node --check src/host/tools.js && node --check tests/intent-tree.test.mjs",
+    "check": "node --check index.js && node --check client.js && node --check src/schema.js && node --check src/ledger.js && node --check src/service.js && node --check src/host/live-sessions.js && node --check src/host/http.js && node --check src/host/prompt.js && node --check src/host/tools.js && node --check tests/intent-tree.test.mjs",
     "test": "node --test tests/*.test.mjs"
   },
   "description": "Workspace Intent Tree sidebar plugin and event-sourced ledger for DeepSeek Harness.",

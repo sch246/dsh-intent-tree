@@ -933,8 +933,11 @@ window.__ModuleLoader__.load({
 .dsh-it-node[data-it-visual="running"] .dsh-it-medallion {
   background: radial-gradient(circle at 30% 25%, var(--it-running-fill-1), var(--it-running-fill-2));
   border: 2px solid var(--it-running-rim);
-  box-shadow: 0 0 18px var(--it-running-glow), 0 4px 12px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 0 14px var(--it-running-glow), 0 4px 12px rgba(0, 0, 0, 0.22);
   color: #e0f2fe;
+}
+.dsh-it-node.is-live-running .dsh-it-medallion {
+  box-shadow: 0 0 20px var(--it-running-glow), 0 4px 12px rgba(0, 0, 0, 0.24);
   animation: dshItBreatheBlue 2.8s ease-in-out infinite;
 }
 .dsh-it-running-orbit {
@@ -1163,6 +1166,55 @@ window.__ModuleLoader__.load({
   background: #0284c7;
   color: #f0f9ff;
   border: 1px solid rgba(186, 230, 253, 0.65);
+}
+.dsh-it-micro-pill.worker-calm {
+  top: -11px;
+  right: -24px;
+  background: rgba(14, 116, 144, 0.82);
+  color: #ecfeff;
+  border: 1px solid rgba(165, 243, 252, 0.45);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+}
+.dsh-it-micro-pill.live-run {
+  appearance: none;
+  font-family: inherit;
+  top: -22px;
+  right: 50%;
+  transform: translateX(50%);
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  color: #f0f9ff;
+  border: 1px solid rgba(186, 230, 253, 0.85);
+  padding: 2px 7.5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  box-shadow: 0 3px 10px rgba(2, 132, 199, 0.42);
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+.dsh-it-micro-pill.live-run:hover {
+  filter: brightness(1.12);
+  transform: translateX(50%) translateY(-1px);
+}
+.dsh-it-live-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #38bdf8;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.9);
+  flex: none;
+  animation: dshItBreatheBlue 1.8s ease-in-out infinite;
+}
+.dsh-it-live-dot.on-pill {
+  background: #bae6fd;
+  box-shadow: 0 0 6px #e0f2fe;
+}
+.dsh-it-live-dot.is-idle {
+  background: var(--it-text-muted);
+  box-shadow: none;
+  animation: none;
+  opacity: 0.55;
 }
 .dsh-it-micro-pill.approved-run {
   top: -13px;
@@ -1462,6 +1514,95 @@ window.__ModuleLoader__.load({
   font-size: 10.5px;
   line-height: 1.4;
   color: var(--it-text-secondary);
+}
+.dsh-it-hb-sessions {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--it-chrome-border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.dsh-it-hb-sess-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 600;
+  background: var(--it-pill-bg);
+  border: 1px solid var(--it-pill-border);
+  color: var(--it-text-secondary);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh-it-hb-sess-chip.is-running {
+  background: rgba(14, 165, 233, 0.14);
+  border-color: rgba(14, 165, 233, 0.55);
+  color: #0369a1;
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-hb-sess-chip.is-running {
+  background: rgba(14, 165, 233, 0.22);
+  color: #7dd3fc;
+}
+.dsh-it-bound-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border-radius: 10px;
+  background: var(--it-pill-bg);
+  border: 1px solid var(--it-pill-border);
+}
+.dsh-it-bound-sessions-head {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--it-text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.dsh-it-bound-sess-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.dsh-it-bound-sess-btn {
+  appearance: none;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3.5px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  background: var(--it-label-bg);
+  border: 1px solid var(--it-pill-border);
+  color: var(--it-text-primary);
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+  max-width: 100%;
+}
+.dsh-it-bound-sess-btn:hover {
+  border-color: var(--it-accent-gold);
+  transform: translateY(-1px);
+}
+.dsh-it-bound-sess-btn.is-running {
+  background: rgba(14, 165, 233, 0.14);
+  border-color: rgba(14, 165, 233, 0.62);
+  color: #0369a1;
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-bound-sess-btn.is-running {
+  background: rgba(14, 165, 233, 0.22);
+  color: #7dd3fc;
+}
+.dsh-it-bound-sess-role {
+  font-size: 9px;
+  opacity: 0.78;
 }
 
 /* Zero-Footprint Floating Right Slide-Over Detail Drawer */
@@ -4299,6 +4440,252 @@ window.__ModuleLoader__.load({
       return hay.toLowerCase().includes(qLower)
     }
 
+    const CLIENT_NON_SESSION_HOLDERS = new Set([
+      '', 'boss', 'user', 'lead', 'worker', 'agent', 'unassigned', 'guild', 'inspector-cat',
+    ])
+
+    function isClientDispatchableSessionId(raw) {
+      if (!raw || typeof raw !== 'string') return false
+      const clean = raw.trim()
+      if (!clean) return false
+      return !CLIENT_NON_SESSION_HOLDERS.has(clean.toLowerCase())
+    }
+
+    function formatNodeHolderDisplay(node, { isOpen = false, isArchiveRoot = false } = {}) {
+      if (isOpen) return '90% 开放灵感池'
+      if (isArchiveRoot || node?.isRuleRoot || node?.status === 'archive_root') return '归档根'
+      const label = typeof node?.holderLabel === 'string' ? node.holderLabel.trim() : ''
+      if (label) return label
+      const holder = typeof node?.holder === 'string' ? node.holder.trim() : ''
+      if (holder) return holder
+      if (node?.status === 'accepted' || Boolean(node?.archivedReason)) return '已完工'
+      return '待认领'
+    }
+
+    function formatBindingRoleZh(role) {
+      if (role === 'inspector') return '督察'
+      if (role === 'origin') return '来源'
+      return '持票'
+    }
+
+    function readRunningSessionIdsFromClientState(sessionsState) {
+      const byId = sessionsState?.byId
+      if (!byId || typeof byId !== 'object') return []
+      const out = []
+      for (const [sid, row] of Object.entries(byId)) {
+        if (!row || typeof row !== 'object') continue
+        const isLive =
+          row.running === true ||
+          row.status === 'running' ||
+          row.phase === 'running' ||
+          row.activeTurn != null ||
+          row.busy === true
+        if (isLive) {
+          const resolvedId = typeof row.id === 'string' && row.id.trim() ? row.id.trim() : sid
+          if (resolvedId) out.push(resolvedId)
+        }
+      }
+      out.sort()
+      return out
+    }
+
+    function readSessionTitlesFromClientState(sessionsState) {
+      const byId = sessionsState?.byId
+      if (!byId || typeof byId !== 'object') return {}
+      const out = {}
+      for (const [sid, row] of Object.entries(byId)) {
+        if (!row || typeof row !== 'object') continue
+        const resolvedId = typeof row.id === 'string' && row.id.trim() ? row.id.trim() : sid
+        const title = row.title || row.header?.title || ''
+        if (resolvedId && typeof title === 'string' && title.trim()) {
+          out[resolvedId] = title.trim()
+        }
+      }
+      return out
+    }
+
+    function computeClientSessionBindings(snapshot, liveRunningInput = [], clientTitles = null) {
+      const runningSet = liveRunningInput instanceof Set
+        ? new Set(Array.from(liveRunningInput).filter(Boolean).map(s => String(s).trim()))
+        : new Set((Array.isArray(liveRunningInput) ? liveRunningInput : []).filter(Boolean).map(s => String(s).trim()))
+      const runningSessionIds = Array.from(runningSet).sort()
+
+      const backendTitleBySid = {}
+      const serverByNode = snapshot?.sessionBindings?.byNodeId
+      if (serverByNode && typeof serverByNode === 'object') {
+        for (const list of Object.values(serverByNode)) {
+          if (!Array.isArray(list)) continue
+          for (const item of list) {
+            if (item?.sessionId && item?.title && !backendTitleBySid[item.sessionId]) {
+              backendTitleBySid[item.sessionId] = item.title
+            }
+          }
+        }
+      }
+
+      const byNodeId = {}
+      const bySessionId = {}
+      const activeNodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : []
+
+      for (const n of activeNodes) {
+        if (!n || !n.id) continue
+        if (n.archivedReason || n.isRuleRoot || n.status === 'archive_root') continue
+
+        const seenForNode = new Set()
+        const nodeBindings = []
+
+        const addBinding = (rawSid, role) => {
+          if (!isClientDispatchableSessionId(rawSid)) return false
+          const sid = rawSid.trim()
+          if (seenForNode.has(sid)) return false
+          seenForNode.add(sid)
+
+          const title = (clientTitles && clientTitles[sid]) || backendTitleBySid[sid] || null
+          const entry = {
+            sessionId: sid,
+            role,
+            isRunning: runningSet.has(sid),
+            ...(title ? { title } : {}),
+          }
+          nodeBindings.push(entry)
+
+          if (!bySessionId[sid]) bySessionId[sid] = []
+          bySessionId[sid].push({
+            nodeId: n.id,
+            title: n.title || n.id,
+            status: n.status || 'debt',
+            role,
+          })
+          return true
+        }
+
+        const hasExplicitHolder = addBinding(n.holder, 'holder')
+
+        if (Array.isArray(n.inspections)) {
+          for (const insp of n.inspections) {
+            if (!insp) continue
+            if (insp.status === 'pending' || insp.status === 'running') {
+              addBinding(insp.inspectorSessionId, 'inspector')
+            }
+          }
+        }
+
+        if (isClientDispatchableSessionId(n.originSession)) {
+          const originSid = n.originSession.trim()
+          const activeFallback =
+            !hasExplicitHolder &&
+            (n.status === 'running' || n.status === 'needs_decision' || n.status === 'correction')
+          const liveOriginOnActiveNode = n.status !== 'accepted' && runningSet.has(originSid)
+          if (activeFallback || liveOriginOnActiveNode) {
+            addBinding(originSid, 'origin')
+          }
+        }
+
+        if (nodeBindings.length > 0) {
+          byNodeId[n.id] = nodeBindings
+        }
+      }
+
+      return { byNodeId, bySessionId, runningSessionIds }
+    }
+
+    function computeHoverBubbleLayout({
+      sx,
+      sy,
+      scale = 1,
+      viewportWidth = 820,
+      viewportHeight = 540,
+      bubbleWidth = 244,
+      bubbleHeight = 118,
+      maxRight = null,
+      isOpen = false,
+      isRoot = false,
+      isArchiveRoot = false,
+      isDebt = false,
+      hasCollapsePill = false,
+      layoutDirection = 'tb',
+      titleLength = 12,
+      hasTopPill = false,
+    }) {
+      const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1
+      const rightLimit = maxRight != null ? maxRight : (viewportWidth - 10)
+      const minX = 10
+      const minY = 10
+      const maxBottom = Math.max(minY + bubbleHeight, viewportHeight - 10)
+
+      let nodeBox
+      if (isOpen) {
+        const halfW = clamp(Math.max(54, titleLength * 6 + 34), 54, 92) * safeScale
+        const halfH = 18 * safeScale
+        nodeBox = {
+          left: sx - halfW,
+          right: sx + halfW,
+          top: sy - halfH,
+          bottom: sy + halfH,
+        }
+      } else {
+        const baseRadius = isArchiveRoot ? 28 : (isRoot ? (isDebt ? 25 : 27) : (isDebt ? 22 : 24))
+        const medallionHalf = (baseRadius * 1.12 + 4) * safeScale
+        const maxLabelW = layoutDirection === 'lr' ? 184 : 172
+        const estLabelW = clamp(Math.max(baseRadius * 2, titleLength * 11 + 18), baseRadius * 2, maxLabelW)
+        const halfW = Math.max(medallionHalf, (estLabelW / 2 + 4) * safeScale)
+        const topExtra = (hasTopPill ? 24 : 8) * safeScale
+        const labelHeight = (titleLength > 8 ? 36 : 22) * safeScale
+        const pillHeight = hasCollapsePill ? 26 * safeScale : 0
+        const bottomExtent = medallionHalf + (5 * safeScale) + labelHeight + pillHeight + (4 * safeScale)
+        nodeBox = {
+          left: sx - halfW,
+          right: sx + halfW,
+          top: sy - medallionHalf - topExtra,
+          bottom: sy + bottomExtent,
+        }
+      }
+
+      const gap = Math.max(12, Math.round(10 * Math.min(safeScale, 1.8)))
+      const sideTop = clamp(sy - bubbleHeight * 0.42, minY, Math.max(minY, maxBottom - bubbleHeight))
+      const centeredLeft = clamp(sx - bubbleWidth / 2, minX, Math.max(minX, rightLimit - bubbleWidth))
+
+      // 1. Prefer right of scaled node box (clears medallion + full expanded label)
+      const rightCandLeft = nodeBox.right + gap
+      if (rightCandLeft + bubbleWidth <= rightLimit) {
+        return { left: Math.round(rightCandLeft), top: Math.round(sideTop), placement: 'right', nodeBox }
+      }
+
+      // 2. Next prefer left of scaled node box
+      const leftCandLeft = nodeBox.left - gap - bubbleWidth
+      if (leftCandLeft >= minX) {
+        return { left: Math.round(leftCandLeft), top: Math.round(sideTop), placement: 'left', nodeBox }
+      }
+
+      // 3. Strictly below scaled medallion + label + collapse pill stack
+      const belowCandTop = nodeBox.bottom + gap
+      if (belowCandTop + bubbleHeight <= maxBottom) {
+        return { left: Math.round(centeredLeft), top: Math.round(belowCandTop), placement: 'below', nodeBox }
+      }
+
+      // 4. Strictly above scaled node box
+      const aboveCandTop = nodeBox.top - gap - bubbleHeight
+      if (aboveCandTop >= minY) {
+        return { left: Math.round(centeredLeft), top: Math.round(aboveCandTop), placement: 'above', nodeBox }
+      }
+
+      // 5. Fallback for ultra-zoomed tiny viewports: place outside nodeBox on side with largest clearance
+      const spaces = [
+        { placement: 'right', space: rightLimit - nodeBox.right, left: rightCandLeft, top: sideTop },
+        { placement: 'left', space: nodeBox.left - minX, left: leftCandLeft, top: sideTop },
+        { placement: 'below', space: maxBottom - nodeBox.bottom, left: centeredLeft, top: belowCandTop },
+        { placement: 'above', space: nodeBox.top - minY, left: centeredLeft, top: aboveCandTop },
+      ]
+      spaces.sort((a, b) => b.space - a.space)
+      const best = spaces[0]
+      return {
+        left: Math.round(best.left),
+        top: Math.round(best.top),
+        placement: best.placement,
+        nodeBox,
+      }
+    }
+
     function IntentTreeApp({
       ctx,
       sessionId: propSessionId = null,
@@ -4369,6 +4756,22 @@ window.__ModuleLoader__.load({
         Array.isArray(state?.items) ? state.items : null
       ))
 
+      const clientRunningKey = useSessionsSafe((state) => readRunningSessionIdsFromClientState(state).join('\u0001')) || ''
+      const clientRunningSessionIds = useMemo(
+        () => (clientRunningKey ? clientRunningKey.split('\u0001').filter(Boolean) : []),
+        [clientRunningKey],
+      )
+      const clientSessionTitlesKey = useSessionsSafe((state) => {
+        const titles = readSessionTitlesFromClientState(state)
+        const keys = Object.keys(titles).sort()
+        return keys.length > 0 ? JSON.stringify(titles) : ''
+      }) || ''
+      const clientSessionTitles = useMemo(() => {
+        if (!clientSessionTitlesKey) return {}
+        try { return JSON.parse(clientSessionTitlesKey) } catch { return {} }
+      }, [clientSessionTitlesKey])
+      const [sseLiveRunningIds, setSseLiveRunningIds] = useState(null)
+
       const [theme, setTheme] = useState('garden')
       const [layoutDirection, setLayoutDirection] = useState(() => readSavedLayoutDirection())
       const [serverWorkspaces, setServerWorkspaces] = useState([])
@@ -4429,6 +4832,7 @@ window.__ModuleLoader__.load({
       const latestRevisionRef = useRef(-1)
       const prevSessionKeyRef = useRef('')
       const prevTabVisibleRef = useRef(tabVisible)
+      const pendingFocusNodeIdRef = useRef(null)
 
       const showToast = useCallback((msg) => {
         setToast(msg)
@@ -4619,6 +5023,7 @@ window.__ModuleLoader__.load({
           const prevWs = activeWorkspaceRef.current
           const nextWs = nextSnap?.workspacePath || targetWs || ''
           setSnapshot(nextSnap)
+          setSseLiveRunningIds(null)
           if (prevWs && nextWs && prevWs !== nextWs) {
             setSelectedId(null)
             setConflictError(null)
@@ -4785,6 +5190,16 @@ window.__ModuleLoader__.load({
             } catch {
               void loadSnapshot(sseWorkspaceTarget || activeWorkspaceRef.current, { silent: true })
             }
+          })
+
+          es.addEventListener('live_sessions', (ev) => {
+            if (disposed) return
+            try {
+              const msg = JSON.parse(ev.data || '{}')
+              if (Array.isArray(msg.runningIds)) {
+                setSseLiveRunningIds(msg.runningIds)
+              }
+            } catch {}
           })
 
           es.onerror = () => {
@@ -5044,6 +5459,26 @@ window.__ModuleLoader__.load({
       const edges = snapshot?.edges ?? []
       const nodes = snapshot?.nodes ?? []
       const openItems = snapshot?.open ?? []
+
+      // Merge backend liveSessions.runningIds (or real-time SSE live_sessions) WITH browser useSessions state
+      const liveRunningSet = useMemo(() => {
+        const set = new Set()
+        const backendIds = sseLiveRunningIds !== null
+          ? sseLiveRunningIds
+          : (Array.isArray(snapshot?.liveSessions?.runningIds) ? snapshot.liveSessions.runningIds : [])
+        for (const sid of backendIds) {
+          if (sid && typeof sid === 'string' && sid.trim()) set.add(sid.trim())
+        }
+        for (const sid of clientRunningSessionIds) {
+          if (sid && typeof sid === 'string' && sid.trim()) set.add(sid.trim())
+        }
+        return set
+      }, [sseLiveRunningIds, snapshot?.liveSessions?.runningIds, clientRunningSessionIds])
+
+      const sessionBindings = useMemo(
+        () => computeClientSessionBindings(snapshot, liveRunningSet, clientSessionTitles),
+        [snapshot, liveRunningSet, clientSessionTitles],
+      )
 
       const decisionNodes = useMemo(() => {
         const actionable = nodes.filter(
@@ -5403,6 +5838,7 @@ window.__ModuleLoader__.load({
           getWorkspacePath: () => activeWorkspaceRef.current || workspacePath,
           getBoundSessionId: () => boundSessionId,
           getSyncStatus: () => syncStatus,
+          getSessionBindings: () => sessionBindings,
           simulateStaleAction: async (nodeId) => runMutation({
             action: 'decide',
             id: nodeId,
@@ -5412,9 +5848,88 @@ window.__ModuleLoader__.load({
         }
       }, [
         tabVisible, allowWorkspaceSwitch, loadSnapshot, workspacePath, followedWorkspacePath, boundSessionId,
-        syncStatus, snapshot, layout, layoutDirection, switchLayoutDirection, viewportSize, applyViewport, fitAll, focusActive, focusNodeById,
+        syncStatus, snapshot, sessionBindings, layout, layoutDirection, switchLayoutDirection, viewportSize, applyViewport, fitAll, focusActive, focusNodeById,
         toggleCollapseNode, toggleRuleExpandedOnCanvas, collapsedIds, effectiveCollapsedIds, autoCollapsedIds, expandedRuleIds, ruleRoots, archiveRootNodes, trophySummary, runMutation,
       ])
+
+      // Browser Event Bus Bridge: publish read-only node<->session links whenever snapshot or live running sessions update
+      useEffect(() => {
+        if (typeof window === 'undefined' || !snapshot) return
+        const currentWs = snapshot.workspacePath || activeWorkspaceRef.current || workspacePath || ''
+        if (!currentWs) return
+        const payload = {
+          workspace: currentWs,
+          revision: typeof snapshot.revision === 'number' ? snapshot.revision : 0,
+          updatedAt: new Date().toISOString(),
+          runningSessionIds: sessionBindings.runningSessionIds,
+          bySessionId: sessionBindings.bySessionId,
+          byNodeId: sessionBindings.byNodeId,
+        }
+        if (!window.__DSH_INTENT_TREE_LINKS__ || typeof window.__DSH_INTENT_TREE_LINKS__ !== 'object') {
+          window.__DSH_INTENT_TREE_LINKS__ = {}
+        }
+        window.__DSH_INTENT_TREE_LINKS__[currentWs] = payload
+        try {
+          if (typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('dsh:intent-tree:links-updated', { detail: payload }))
+          }
+        } catch {}
+      }, [snapshot, sessionBindings, workspacePath])
+
+      // Consume queued focus request once newly-uncollapsed / newly-loaded node gets laid out
+      useEffect(() => {
+        const pendingId = pendingFocusNodeIdRef.current
+        if (!pendingId) return
+        if (!itemMap.has(pendingId)) return
+        revealNodeOnCanvas(pendingId)
+        if (layout.positions[pendingId]) {
+          pendingFocusNodeIdRef.current = null
+          setSelectedId(pendingId)
+          focusNodeById(pendingId, true)
+        }
+      }, [itemMap, layout.positions, revealNodeOnCanvas, focusNodeById])
+
+      // Browser Event Bus Bridge: listen for external `dsh:intent-tree:focus-node` requests
+      useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
+        const handleFocusNodeEvent = (ev) => {
+          const detail = ev?.detail || {}
+          const targetNodeId = typeof detail.nodeId === 'string' ? detail.nodeId.trim() : ''
+          if (!targetNodeId) return
+          const targetWs = typeof detail.workspace === 'string' ? detail.workspace.trim() : ''
+          const currentWs = snapshot?.workspacePath || activeWorkspaceRef.current || workspacePath || ''
+          if (targetWs && currentWs && targetWs !== currentWs) {
+            if (allowWorkspaceSwitch) {
+              pendingFocusNodeIdRef.current = targetNodeId
+              setManualWorkspacePath(targetWs)
+              setFilterStatus(null)
+              setSearchQuery('')
+              void loadSnapshot(targetWs, { silent: false })
+            }
+            return
+          }
+          if (!itemMap.has(targetNodeId)) {
+            if (targetWs && allowWorkspaceSwitch) {
+              pendingFocusNodeIdRef.current = targetNodeId
+              setManualWorkspacePath(targetWs)
+              void loadSnapshot(targetWs, { silent: false })
+            }
+            return
+          }
+          setFilterStatus(null)
+          setSearchQuery('')
+          revealNodeOnCanvas(targetNodeId)
+          setSelectedId(targetNodeId)
+          if (layout.positions[targetNodeId]) {
+            pendingFocusNodeIdRef.current = null
+            focusNodeById(targetNodeId, true)
+          } else {
+            pendingFocusNodeIdRef.current = targetNodeId
+          }
+        }
+        window.addEventListener('dsh:intent-tree:focus-node', handleFocusNodeEvent)
+        return () => window.removeEventListener('dsh:intent-tree:focus-node', handleFocusNodeEvent)
+      }, [snapshot?.workspacePath, workspacePath, allowWorkspaceSwitch, loadSnapshot, itemMap, revealNodeOnCanvas, layout.positions, focusNodeById])
 
       const activeFocusId = hoveredId || selectedId
       const causalFocus = useMemo(() => {
@@ -5454,6 +5969,24 @@ window.__ModuleLoader__.load({
         } catch {}
         showToast(`会话 ID：${sessionId}`)
       }, [ctx, showToast])
+
+      const jumpToSession = useCallback((sessionId, nodeId = null) => {
+        if (!sessionId) return
+        openSession(sessionId)
+        try {
+          const currentWs = snapshot?.workspacePath || activeWorkspaceRef.current || workspacePath || ''
+          if (typeof window !== 'undefined' && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('dsh:node-tree:focus-session', {
+              detail: {
+                workspace: currentWs,
+                sessionId,
+                nodeId,
+                source: 'intent-tree',
+              },
+            }))
+          }
+        } catch {}
+      }, [openSession, snapshot?.workspacePath, workspacePath])
 
       /* ---- Status Capsule Toggle + Smooth Camera Fly ---- */
       const handleCapsuleClick = (st) => {
@@ -5632,7 +6165,7 @@ window.__ModuleLoader__.load({
         )
       }
 
-      /* ---- Render Hover 3-line Boss Bubble (Viewport Space — Always Crisp!) ---- */
+      /* ---- Render Hover 3-line Boss Bubble (Viewport Space — Always Crisp & Zero-Overlap at Any Zoom!) ---- */
       const renderHoverBubble = () => {
         if (isDragging || !hoveredEntry || !layout.positions[hoveredId]) return null
         const [wx, wy] = layout.positions[hoveredId]
@@ -5643,14 +6176,45 @@ window.__ModuleLoader__.load({
         const d = hoveredEntry.data
         const vStatus = layout.visualStatus[hoveredId] || (isOpen ? 'open' : (isArchiveRoot ? 'archive_root' : d.status))
         const meta = STATUS_META[vStatus] || STATUS_META.debt
+        const isRoot = isArchiveRoot || Boolean(layout.isRootMap[hoveredId])
+        const hasCollapsePill = isArchiveRoot || Boolean(!isOpen && descendantStats[hoveredId]?.hasChildren)
+        const nodeBindings = !isOpen && !isArchiveRoot ? (sessionBindings.byNodeId[hoveredId] || []) : []
+        const hasLiveRunning = !isOpen && !isArchiveRoot && d.status !== 'accepted' && nodeBindings.some(b => b.isRunning)
+        const pendingKids = !isOpen && Array.isArray(d.pendingDecisionChildren) ? d.pendingDecisionChildren : []
+        const hasTopPill = !isOpen && !isArchiveRoot && (
+          hasLiveRunning ||
+          pendingKids.length > 0 ||
+          vStatus === 'needs_decision' ||
+          vStatus === 'running'
+        )
         const bw = 244
+        const estBh = nodeBindings.length > 0 ? 142 : 114
         const maxRight = selectedEntry && !isCompact ? viewportSize.width - 376 : viewportSize.width - 10
-        const left = clamp(sx - bw / 2, 10, Math.max(10, maxRight - bw))
-        const placeAbove = sy > viewportSize.height - 160
-        const top = placeAbove ? clamp(sy - 122, 10, viewportSize.height - 110) : clamp(sy + 44, 10, viewportSize.height - 110)
+        const bubblePos = computeHoverBubbleLayout({
+          sx,
+          sy,
+          scale: viewport.scale,
+          viewportWidth: viewportSize.width,
+          viewportHeight: viewportSize.height,
+          bubbleWidth: bw,
+          bubbleHeight: estBh,
+          maxRight,
+          isOpen,
+          isRoot,
+          isArchiveRoot,
+          isDebt: vStatus === 'debt',
+          hasCollapsePill,
+          layoutDirection,
+          titleLength: (d.title || '').length,
+          hasTopPill,
+        })
 
         if (isArchiveRoot) {
-          return h('div', { className: 'dsh-it-hover-bubble', style: { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` } },
+          return h('div', {
+            className: 'dsh-it-hover-bubble',
+            'data-placement': bubblePos.placement,
+            style: { left: `${bubblePos.left}px`, top: `${bubblePos.top}px` },
+          },
             h('div', { className: 'dsh-it-hb-top' },
               h('span', { style: { color: meta.color } }, `● ${meta.label}`),
               h('span', { className: 'dsh-it-hb-who' }, d.archiveCollapsed ? '点击在画布展开' : '已展开 · 点击收起'),
@@ -5662,16 +6226,22 @@ window.__ModuleLoader__.load({
 
         const decisionQ = !isOpen && d.status === 'needs_decision' ? resolveDisplayDecisionQuestion(d) : ''
         const optCount = !isOpen && Array.isArray(d.decisionOptions) ? d.decisionOptions.length : 0
-        const pendingKids = !isOpen && Array.isArray(d.pendingDecisionChildren) ? d.pendingDecisionChildren : []
+        const holderText = formatNodeHolderDisplay(d, { isOpen, isArchiveRoot })
 
-        return h('div', { className: 'dsh-it-hover-bubble', style: { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` } },
+        return h('div', {
+          className: 'dsh-it-hover-bubble',
+          'data-placement': bubblePos.placement,
+          style: { left: `${bubblePos.left}px`, top: `${bubblePos.top}px` },
+        },
           h('div', { className: 'dsh-it-hb-top' },
             h('span', { style: { color: meta.color } },
-              !isOpen && d.status === 'running' && d.decisionApproved
-                ? '● 施工中（已拍板）'
-                : `● ${meta.label}`,
+              hasLiveRunning
+                ? '● 会话运行中'
+                : (!isOpen && d.status === 'running' && d.decisionApproved
+                    ? '● 施工中（已拍板）'
+                    : `● ${meta.label}`),
             ),
-            h('span', { className: 'dsh-it-hb-who' }, isOpen ? '90% 开放灵感池' : (d.holderLabel || d.holder || '待认领')),
+            h('span', { className: 'dsh-it-hb-who' }, holderText),
           ),
           pendingKids.length > 0
             ? h(React.Fragment, null,
@@ -5687,6 +6257,16 @@ window.__ModuleLoader__.load({
                   d.userQuote && h('div', { className: 'dsh-it-hb-quote' }, `「${d.userQuote}」`),
                   h('div', { className: 'dsh-it-hb-note' }, isOpen ? d.text : (d.summary || d.title)),
                 ),
+          nodeBindings.length > 0 && h('div', { className: 'dsh-it-hb-sessions' },
+            ...nodeBindings.slice(0, 3).map((b) => h('span', {
+              key: b.sessionId,
+              className: `dsh-it-hb-sess-chip${b.isRunning ? ' is-running' : ''}`,
+            },
+              h('i', { className: `dsh-it-live-dot${b.isRunning ? '' : ' is-idle'}` }),
+              `${formatBindingRoleZh(b.role)} · ${b.title || b.sessionId}`,
+            )),
+            nodeBindings.length > 3 && h('span', { className: 'dsh-it-hb-sess-chip' }, `+${nodeBindings.length - 3}`),
+          ),
         )
       }
 
@@ -5840,6 +6420,8 @@ window.__ModuleLoader__.load({
         const latestInsp = !isOpen && Array.isArray(d.inspections) && d.inspections.length > 0
           ? d.inspections[d.inspections.length - 1]
           : null
+        const drawerBindings = !isOpen ? (sessionBindings.byNodeId[d.id] || []) : []
+        const drawerHolderText = formatNodeHolderDisplay(d, { isOpen, isArchiveRoot: false })
 
         return h('section', {
           className: 'dsh-it-drawer',
@@ -5870,7 +6452,7 @@ window.__ModuleLoader__.load({
                     h('span', { className: `dsh-it-chip ${vStatus}` }, meta.label),
                     !isOpen && layout.isRootMap[d.id] && h('span', { className: 'dsh-it-chip' }, '主线根'),
                     h('span', { style: { fontSize: '10.5px', color: 'var(--it-text-muted)' } },
-                      isOpen ? '90% 开放灵感池' : (d.holderLabel || d.holder || '待认领'),
+                      drawerHolderText,
                     ),
                   ),
                 ),
@@ -5881,6 +6463,32 @@ window.__ModuleLoader__.load({
                 onClick: () => setSelectedId(null),
                 'aria-label': '关闭抽屉',
               }, '×'),
+            ),
+
+            !isOpen && drawerBindings.length > 0 && h('div', {
+              className: 'dsh-it-bound-sessions',
+              'data-testid': 'node-bound-sessions',
+            },
+              h('div', { className: 'dsh-it-bound-sessions-head' },
+                h('span', null, `关联会话（${drawerBindings.length}）`),
+                drawerBindings.some(b => b.isRunning) && h('span', { style: { color: '#0284c7' } }, '● 实时运行中'),
+              ),
+              h('div', { className: 'dsh-it-bound-sess-list' },
+                ...drawerBindings.map((b) => h('button', {
+                  key: b.sessionId,
+                  type: 'button',
+                  className: `dsh-it-bound-sess-btn${b.isRunning ? ' is-running' : ''}`,
+                  'data-testid': `btn-jump-session-${b.sessionId}`,
+                  'data-session-running': b.isRunning ? 'true' : 'false',
+                  title: `跳转到会话 ${b.sessionId}`,
+                  onClick: () => jumpToSession(b.sessionId, d.id),
+                },
+                  h('i', { className: `dsh-it-live-dot${b.isRunning ? '' : ' is-idle'}` }),
+                  h('span', { className: 'dsh-it-bound-sess-role' }, formatBindingRoleZh(b.role)),
+                  h('span', null, b.title || b.sessionId),
+                  h('span', null, '↗'),
+                )),
+              ),
             ),
 
             // Top-of-Drawer Parent Aggregation Card (root summarizes & jumps only)
@@ -7525,14 +8133,20 @@ window.__ModuleLoader__.load({
                             ? `▸ ✓ ${stat.accepted}/${stat.total}`
                             : `▾ ${stat.accepted}/${stat.total}`)
                         : ''
+                      const nodeBindings = sessionBindings.byNodeId[n.id] || []
+                      const liveRunningBindings = n.status !== 'accepted'
+                        ? nodeBindings.filter(b => b.isRunning)
+                        : []
+                      const hasLiveRunningSession = liveRunningBindings.length > 0
 
                       return h('div', {
                         key: n.id,
-                        className: `dsh-it-node${isRoot ? ' is-root' : ''}${isDimmed ? ' is-dimmed' : ''}${isFocused ? ' is-focused' : ''}${isSelected ? ' is-selected' : ''}`,
+                        className: `dsh-it-node${isRoot ? ' is-root' : ''}${hasLiveRunningSession ? ' is-live-running' : ''}${isDimmed ? ' is-dimmed' : ''}${isFocused ? ' is-focused' : ''}${isSelected ? ' is-selected' : ''}`,
                         'data-it-visual': vStatus,
                         'data-it-root': isRoot ? 'true' : undefined,
                         'data-node-id': n.id,
                         'data-node-status': n.status,
+                        'data-live-running': hasLiveRunningSession ? 'true' : undefined,
                         'data-collapsed': isCollapsed ? 'true' : undefined,
                         style: { left: `${pos[0]}px`, top: `${pos[1]}px` },
                         tabIndex: 0,
@@ -7557,17 +8171,38 @@ window.__ModuleLoader__.load({
                           isRoot && h('div', { className: 'dsh-it-root-ring' }),
                           pendingChildCount > 0 && h('span', { className: 'dsh-it-micro-pill child-decision' }, `子项待拍板 (${pendingChildCount})`),
                           vStatus === 'accepted' && h('span', { className: 'dsh-it-seal dsh-it-seal-check' }, h(Glyph, { name: 'checkMini', size: 10 })),
-                          vStatus === 'running' && h(React.Fragment, null,
-                            h('div', { className: 'dsh-it-running-orbit' }),
-                            pendingChildCount === 0 && n.decisionApproved
-                              ? h('span', { className: 'dsh-it-micro-pill approved-run' }, '已拍板·施工')
-                              : (pendingChildCount === 0 && n.holder && h('span', { className: 'dsh-it-micro-pill worker' }, '施工')),
+                          hasLiveRunningSession && h(React.Fragment, null,
+                            h('div', { className: 'dsh-it-running-orbit', 'data-testid': `running-orbit-${n.id}` }),
+                            pendingChildCount === 0 && h('button', {
+                              type: 'button',
+                              className: 'dsh-it-micro-pill live-run',
+                              'data-testid': `btn-live-session-${n.id}`,
+                              title: `跳转到正在运行的会话 ${liveRunningBindings[0].sessionId}`,
+                              onPointerDown: (ev) => ev.stopPropagation(),
+                              onClick: (ev) => {
+                                ev.stopPropagation()
+                                ev.preventDefault()
+                                jumpToSession(liveRunningBindings[0].sessionId, n.id)
+                              },
+                            },
+                              h('i', { className: 'dsh-it-live-dot on-pill' }),
+                              liveRunningBindings.length > 1 ? `${liveRunningBindings.length} 会话 ↗` : '运行中 ↗',
+                            ),
                           ),
-                          vStatus === 'needs_decision' && pendingChildCount === 0 && h(React.Fragment, null,
+                          vStatus === 'running' && !hasLiveRunningSession && pendingChildCount === 0 && (
+                            n.decisionApproved
+                              ? h('span', { className: 'dsh-it-micro-pill approved-run' }, '已拍板·推进中')
+                              : h('span', { className: 'dsh-it-micro-pill worker-calm' }, '推进中')
+                          ),
+                          vStatus === 'needs_decision' && pendingChildCount === 0 && !hasLiveRunningSession && h(React.Fragment, null,
                             h('div', { className: 'dsh-it-pulse-ring' }),
                             h('div', { className: 'dsh-it-pulse-ring delay' }),
                             h('span', { className: 'dsh-it-seal dsh-it-seal-alert' }, '!'),
                             h('span', { className: 'dsh-it-micro-pill boss-cta' }, '等你拍板'),
+                          ),
+                          vStatus === 'needs_decision' && pendingChildCount === 0 && hasLiveRunningSession && h(React.Fragment, null,
+                            h('div', { className: 'dsh-it-pulse-ring' }),
+                            h('span', { className: 'dsh-it-seal dsh-it-seal-alert' }, '!'),
                           ),
                           vStatus === 'correction' && h(React.Fragment, null,
                             h('div', { className: 'dsh-it-violet-pulse' }),
@@ -7788,6 +8423,12 @@ window.__ModuleLoader__.load({
         readSessionCwd,
         readWorkspacePathForSession,
         readCtxLiveFollowState,
+        isClientDispatchableSessionId,
+        formatNodeHolderDisplay,
+        readRunningSessionIdsFromClientState,
+        readSessionTitlesFromClientState,
+        computeClientSessionBindings,
+        computeHoverBubbleLayout,
         IntentTreeApp,
       },
       apply(ctx) {
