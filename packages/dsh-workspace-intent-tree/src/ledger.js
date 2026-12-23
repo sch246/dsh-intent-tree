@@ -515,15 +515,23 @@ export function replayEvents(meta, events) {
     } else if (ev.type === 'node.assigned') {
       const node = nodesById.get(p.id)
       if (node) {
+        const prevStatus = node.status
+        const leavingNeedsDecision = prevStatus === 'needs_decision' && p.status && p.status !== 'needs_decision'
         node.holder = p.holder ?? node.holder
         if (p.holderLabel !== undefined) node.holderLabel = p.holderLabel
-        if (p.needsDecision !== undefined) node.needsDecision = p.needsDecision
-        if (p.decisionQuestion !== undefined) {
-          node.decisionQuestion = p.decisionQuestion
-        } else if (typeof p.needsDecision === 'string' && p.needsDecision.trim()) {
-          node.decisionQuestion = p.needsDecision.trim()
+        if (leavingNeedsDecision) {
+          node.needsDecision = p.needsDecision !== undefined ? p.needsDecision : null
+          node.decisionQuestion = p.decisionQuestion !== undefined ? p.decisionQuestion : ''
+          node.decisionOptions = Array.isArray(p.decisionOptions) ? p.decisionOptions.map(o => ({ ...o })) : []
+        } else {
+          if (p.needsDecision !== undefined) node.needsDecision = p.needsDecision
+          if (p.decisionQuestion !== undefined) {
+            node.decisionQuestion = p.decisionQuestion
+          } else if (typeof p.needsDecision === 'string' && p.needsDecision.trim()) {
+            node.decisionQuestion = p.needsDecision.trim()
+          }
+          if (Array.isArray(p.decisionOptions)) node.decisionOptions = p.decisionOptions.map(o => ({ ...o }))
         }
-        if (Array.isArray(p.decisionOptions)) node.decisionOptions = p.decisionOptions.map(o => ({ ...o }))
         if (p.status) {
           node.status = p.status
           if (p.status !== 'blocked') node.readyStatus = p.status
@@ -536,6 +544,8 @@ export function replayEvents(meta, events) {
     } else if (ev.type === 'node.updated') {
       const node = nodesById.get(p.id)
       if (node) {
+        const prevStatus = node.status
+        const leavingNeedsDecision = prevStatus === 'needs_decision' && p.status !== undefined && p.status !== 'needs_decision'
         if (p.title !== undefined) node.title = p.title
         if (p.summary !== undefined) node.summary = p.summary
         if (p.icon !== undefined) node.icon = p.icon
@@ -552,13 +562,19 @@ export function replayEvents(meta, events) {
           if (node.kind === 'decision') node.decisionOnly = true
         }
         if (p.decisionOnly !== undefined) node.decisionOnly = Boolean(p.decisionOnly)
-        if (p.needsDecision !== undefined) node.needsDecision = p.needsDecision
-        if (p.decisionQuestion !== undefined) {
-          node.decisionQuestion = p.decisionQuestion
-        } else if (typeof p.needsDecision === 'string' && p.needsDecision.trim()) {
-          node.decisionQuestion = p.needsDecision.trim()
+        if (leavingNeedsDecision) {
+          node.needsDecision = p.needsDecision !== undefined ? p.needsDecision : null
+          node.decisionQuestion = p.decisionQuestion !== undefined ? p.decisionQuestion : ''
+          node.decisionOptions = Array.isArray(p.decisionOptions) ? p.decisionOptions.map(o => ({ ...o })) : []
+        } else {
+          if (p.needsDecision !== undefined) node.needsDecision = p.needsDecision
+          if (p.decisionQuestion !== undefined) {
+            node.decisionQuestion = p.decisionQuestion
+          } else if (typeof p.needsDecision === 'string' && p.needsDecision.trim()) {
+            node.decisionQuestion = p.needsDecision.trim()
+          }
+          if (Array.isArray(p.decisionOptions)) node.decisionOptions = p.decisionOptions.map(o => ({ ...o }))
         }
-        if (Array.isArray(p.decisionOptions)) node.decisionOptions = p.decisionOptions.map(o => ({ ...o }))
         if (p.correctionOld !== undefined) node.correctionOld = p.correctionOld
         if (p.correctionNew !== undefined) node.correctionNew = p.correctionNew
         if (p.pinned !== undefined) node.pinned = Boolean(p.pinned)
@@ -583,6 +599,8 @@ export function replayEvents(meta, events) {
         if (p.handoffPath) node.handoffPath = p.handoffPath
         if (p.summary) node.summary = p.summary
         node.needsDecision = null
+        node.decisionQuestion = ''
+        node.decisionOptions = []
         node.epoch += 1
         node.updatedAt = ts
         recomputeDependencyLocks(nodesById, ts)
@@ -729,6 +747,10 @@ export function replayEvents(meta, events) {
         dispatchedAt: p.dispatchedAt ?? null,
         completedAt: p.completedAt ?? null,
         completedBy: p.completedBy ?? null,
+        archivedBy: p.archivedBy ?? null,
+        takeoverReason: p.takeoverReason ?? null,
+        archivedAt: p.archivedAt ?? null,
+        fallbackArchived: Boolean(p.fallbackArchived),
         timestamp: ts,
         updatedAt: ts,
       }
@@ -752,6 +774,10 @@ export function replayEvents(meta, events) {
         if (p.dispatchedAt !== undefined) insp.dispatchedAt = p.dispatchedAt
         if (p.completedAt !== undefined) insp.completedAt = p.completedAt
         if (p.completedBy !== undefined) insp.completedBy = p.completedBy
+        if (p.archivedBy !== undefined) insp.archivedBy = p.archivedBy
+        if (p.takeoverReason !== undefined) insp.takeoverReason = p.takeoverReason
+        if (p.archivedAt !== undefined) insp.archivedAt = p.archivedAt
+        if (p.fallbackArchived !== undefined) insp.fallbackArchived = Boolean(p.fallbackArchived)
         insp.updatedAt = ts
         const node = nodesById.get(insp.nodeId)
         if (node) node.updatedAt = ts
@@ -1266,10 +1292,13 @@ export function buildSnapshot(state) {
     }
   }
 
+  const heatResult = computeNodeHeatMap(activeNodes, { refCountById })
+
   const projectedActiveNodes = activeNodes.map(n => ({
     ...n,
     pinned: Boolean(n.pinned),
     refCount: refCountById.get(n.id) ?? 0,
+    heat: heatResult.heatById.get(n.id) ?? 'cold',
     relatesTo: Array.isArray(n.relatesTo)
       ? n.relatesTo.filter(rid => rid !== n.id && nodesById.has(rid) && !nodesById.get(rid).archivedReason)
       : [],
@@ -1279,6 +1308,11 @@ export function buildSnapshot(state) {
     decisionApproved: Boolean(n.decisionApproved),
     lastDecision: n.lastDecision ?? n.latestDecision ?? null,
     pendingDecisionChildren: collectPendingDecisionChildren(n.id),
+  }))
+
+  const projectedArchivedNodes = archivedNodes.map(n => ({
+    ...n,
+    heat: 'cold',
   }))
 
   const ruleEval = evaluateRuleRoots(
@@ -1359,7 +1393,7 @@ export function buildSnapshot(state) {
     ruleRootDefs: ruleEval.ruleRootDefs,
     ruleRoots: ruleEval.ruleRoots,
     nodes: projectedActiveNodes,
-    archivedNodes,
+    archivedNodes: projectedArchivedNodes,
     edges,
     open,
     inbox: inboxItems,
@@ -1370,8 +1404,87 @@ export function buildSnapshot(state) {
 }
 
 const HOT_PRIMARY_STATUS_SET = new Set(['running', 'needs_decision', 'correction', 'blocked'])
+const WARM_ACCEPTED_WINDOW_MS = 24 * 60 * 60 * 1000
+const OPEN_COMPACT_PREVIEW_MAX = 72
 
-function compactDebtNode(n, refCount) {
+/**
+ * Pure read-only runtime heat derivation ('hot' | 'warm' | 'cold').
+ * Never written to event logs; implements Splay promotion when any hot node
+ * directly references a node via relatesTo or dependsOn.
+ */
+export function computeNodeHeatMap(nodes, { nowMs = Date.now(), refCountById = null } = {}) {
+  const list = Array.isArray(nodes) ? nodes : []
+  const byId = new Map(list.map(n => [n.id, n]))
+  const resolvedRefCountById = refCountById instanceof Map ? refCountById : computeRefCountMap(list, byId)
+
+  const primaryHotIds = new Set()
+  for (const n of list) {
+    if (!n || n.archivedReason) continue
+    if (HOT_PRIMARY_STATUS_SET.has(n.status) || Boolean(n.pinned)) {
+      primaryHotIds.add(n.id)
+    }
+  }
+
+  // Splay promotion: any active node directly referenced by a primary hot node via relatesTo / dependsOn floats to 'hot'
+  const hotNodeIds = new Set(primaryHotIds)
+  const splayedNodeIds = new Set()
+  for (const hotId of primaryHotIds) {
+    const hotNode = byId.get(hotId)
+    if (!hotNode) continue
+    for (const refId of [...(hotNode.relatesTo ?? []), ...(hotNode.dependsOn ?? [])]) {
+      const target = refId ? byId.get(refId) : null
+      if (!target || target.archivedReason) continue
+      if (!primaryHotIds.has(refId)) {
+        splayedNodeIds.add(refId)
+      }
+      hotNodeIds.add(refId)
+    }
+  }
+
+  const heatById = new Map()
+  for (const n of list) {
+    if (!n) continue
+    if (n.archivedReason) {
+      heatById.set(n.id, 'cold')
+      continue
+    }
+    if (hotNodeIds.has(n.id)) {
+      heatById.set(n.id, 'hot')
+      continue
+    }
+    if (n.status === 'debt') {
+      heatById.set(n.id, 'warm')
+      continue
+    }
+    if (n.status === 'accepted') {
+      const rc = typeof n.refCount === 'number' ? n.refCount : (resolvedRefCountById.get(n.id) ?? 0)
+      const latestMs = Math.max(parseTimestampMs(n.updatedAt), parseTimestampMs(n.createdAt))
+      const isRecent = latestMs > 0 && (nowMs - latestMs) <= WARM_ACCEPTED_WINDOW_MS
+      heatById.set(n.id, (rc > 0 || isRecent) ? 'warm' : 'cold')
+      continue
+    }
+    heatById.set(n.id, 'cold')
+  }
+
+  return { heatById, primaryHotIds, hotNodeIds, splayedNodeIds, refCountById: resolvedRefCountById }
+}
+
+function projectOpenItemCompact(o) {
+  const previewSource = (typeof o.text === 'string' && o.text.trim())
+    ? o.text
+    : ((typeof o.userQuote === 'string' && o.userQuote.trim()) ? o.userQuote : (o.title || ''))
+  return {
+    id: o.id,
+    title: o.title,
+    anchorNodeId: o.anchorNodeId ?? null,
+    promotedNodeId: o.promotedNodeId ?? null,
+    createdAt: o.createdAt ?? null,
+    compact: true,
+    preview: clipText(previewSource, OPEN_COMPACT_PREVIEW_MAX),
+  }
+}
+
+function compactDebtNode(n, refCount, heat = 'warm') {
   const out = {
     id: n.id,
     title: n.title,
@@ -1381,6 +1494,7 @@ function compactDebtNode(n, refCount) {
     dependsOn: Array.isArray(n.dependsOn) ? n.dependsOn : [],
     relatesTo: Array.isArray(n.relatesTo) ? n.relatesTo : [],
     status: n.status,
+    heat,
     epoch: n.epoch,
     refCount,
     updatedAt: n.updatedAt,
@@ -1404,13 +1518,14 @@ function compactDebtNode(n, refCount) {
   return out
 }
 
-function compactAcceptedNode(n, refCount) {
+function compactAcceptedNode(n, refCount, heat = 'cold') {
   return {
     id: n.id,
     title: n.title,
     parentId: n.parentId ?? null,
     belongsTo: n.belongsTo ?? n.parentId ?? null,
     status: n.status,
+    heat,
     evidence: n.evidence || '',
     updatedAt: n.updatedAt,
     createdAt: n.createdAt,
@@ -1658,6 +1773,7 @@ function buildHorizonProjection(snapshot, opts = {}) {
     byId,
     childrenByParent,
     descendantsById,
+    refCountById,
     refCountOf,
     descendantStats,
     ruleRoots,
@@ -1667,6 +1783,12 @@ function buildHorizonProjection(snapshot, opts = {}) {
     autoCollapsedIds,
     archiveVisibleRoots,
   } = fold
+
+  const { heatById, splayedNodeIds } = computeNodeHeatMap(allNodes, {
+    nowMs: typeof opts.nowMs === 'number' ? opts.nowMs : Date.now(),
+    refCountById,
+  })
+  const heatOf = (n) => heatById.get(n?.id) ?? 'cold'
 
   const rawFocusIds = []
   if (opts.focusId) rawFocusIds.push(String(opts.focusId).trim())
@@ -1688,12 +1810,14 @@ function buildHorizonProjection(snapshot, opts = {}) {
     nextVisited.add(nodeId)
     const stat = descendantStats[nodeId]
     const rc = refCountOf(n)
+    const heat = heatOf(n)
 
     if (effectiveCollapsedIds.has(nodeId)) {
       const compact = {
         id: n.id,
         title: n.title,
         status: n.status,
+        heat,
         collapsed: true,
         childCount: stat?.total ?? 0,
         acceptedCount: stat?.accepted ?? 0,
@@ -1715,6 +1839,7 @@ function buildHorizonProjection(snapshot, opts = {}) {
       id: n.id,
       title: n.title,
       status: n.status,
+      heat,
     }
     if (n.summary) row.summary = clipText(n.summary, 90)
     if (n.status === 'running' && n.holder) row.holder = n.holder
@@ -1791,6 +1916,7 @@ function buildHorizonProjection(snapshot, opts = {}) {
       id: n.id,
       title: n.title,
       status: n.status,
+      heat: heatOf(n),
       parentId: n.parentId ?? null,
     }
     if (n.summary) item.summary = clipText(n.summary, 180)
@@ -1809,23 +1935,25 @@ function buildHorizonProjection(snapshot, opts = {}) {
     urgent.push(item)
   }
 
-  // Surface 1-line accepted foundations referenced by active main-horizon nodes
-  const mainSubtreeNodes = []
-  for (const rid of mainRootIds) {
-    const r = byId.get(rid)
-    if (r) mainSubtreeNodes.push(r, ...(descendantsById.get(rid) ?? []))
-  }
+  // Surface accepted foundations referenced by active nodes (including Splay-promoted hot accepted nodes)
   const refAccMap = new Map()
-  for (const n of mainSubtreeNodes) {
+  for (const n of allNodes) {
     if (n.status === 'accepted') continue
+    const nHeat = heatOf(n)
+    const isMainOrHot = nHeat === 'hot' || mainRootIds.includes(n.id) || (n.parentId && byId.has(n.parentId))
+    if (!isMainOrHot) continue
     for (const refId of [...(n.dependsOn ?? []), ...(n.relatesTo ?? [])]) {
       const target = byId.get(refId)
       if (!target || target.status !== 'accepted') continue
       let entry = refAccMap.get(target.id)
       if (!entry) {
+        const targetHeat = heatOf(target)
         entry = {
           id: target.id,
           title: target.title,
+          heat: targetHeat,
+          ...(splayedNodeIds.has(target.id) ? { splayed: true } : {}),
+          ...(target.summary || target.reply ? { summary: clipText(target.summary || target.reply || '', 120) } : {}),
           evidence: target.evidence || '',
           refCount: refCountOf(target),
           referencedBy: [],
@@ -1837,16 +1965,8 @@ function buildHorizonProjection(snapshot, opts = {}) {
   }
   const referencedAccepted = Array.from(refAccMap.values())
 
-  // Light open pool projection
-  const projectedOpen = (Array.isArray(snapshot.open) ? snapshot.open : []).map(o => {
-    const item = {
-      id: o.id,
-      title: o.title,
-      anchorNodeId: o.anchorNodeId ?? null,
-    }
-    if (o.path) item.path = o.path
-    return item
-  })
+  // Light open pool projection (compact preview without full text/userQuote/source/path)
+  const projectedOpen = (Array.isArray(snapshot.open) ? snapshot.open : []).map(projectOpenItemCompact)
 
   // Optional local focus neighborhood for write mutations or explicit focusId
   let focusNeighborhood
@@ -1859,9 +1979,9 @@ function buildHorizonProjection(snapshot, opts = {}) {
       const parent = n.parentId ? byId.get(n.parentId) : null
       const directKids = childrenByParent.get(n.id) ?? []
       return {
-        node: compactDebtNode(n, refCountOf(n)),
-        parent: parent ? { id: parent.id, title: parent.title, status: parent.status } : null,
-        children: directKids.map(ch => buildOneLineChild(ch, childrenByParent, descendantsById, refCountOf)),
+        node: compactDebtNode(n, refCountOf(n), heatOf(n)),
+        parent: parent ? { id: parent.id, title: parent.title, status: parent.status, heat: heatOf(parent) } : null,
+        children: directKids.map(ch => ({ ...buildOneLineChild(ch, childrenByParent, descendantsById, refCountOf), heat: heatOf(ch) })),
       }
     })
   }
@@ -1898,88 +2018,60 @@ function buildHorizonProjection(snapshot, opts = {}) {
 export function projectSnapshot(snapshot, rawDetail = 'full', opts = {}) {
   const detail = normalizeSnapshotDetail(rawDetail, 'full')
   if (!snapshot || typeof snapshot !== 'object') return snapshot
+  const nowMs = typeof opts.nowMs === 'number' ? opts.nowMs : Date.now()
   if (detail === 'full') {
-    return snapshot.detail === 'full' ? snapshot : { ...snapshot, detail: 'full' }
+    const allNodes = Array.isArray(snapshot.nodes) ? snapshot.nodes : []
+    const { heatById, refCountById } = computeNodeHeatMap(allNodes, { nowMs })
+    const projectedNodes = allNodes.map(n => ({
+      ...n,
+      refCount: typeof n.refCount === 'number' ? n.refCount : (refCountById.get(n.id) ?? 0),
+      heat: heatById.get(n.id) ?? 'cold',
+    }))
+    const projectedArchived = (Array.isArray(snapshot.archivedNodes) ? snapshot.archivedNodes : []).map(n => ({
+      ...n,
+      heat: 'cold',
+    }))
+    return {
+      ...snapshot,
+      detail: 'full',
+      nodes: projectedNodes,
+      archivedNodes: projectedArchived,
+    }
   }
   if (detail === 'horizon') {
     return buildHorizonProjection(snapshot, opts)
   }
 
   const allNodes = Array.isArray(snapshot.nodes) ? snapshot.nodes : []
-  const nodesById = new Map(allNodes.map(n => [n.id, n]))
-
-  // Recompute fallback refCount in case snapshot was loaded from an older snapshot.json on disk
-  const refCountById = new Map()
-  for (const n of allNodes) {
-    const referenced = new Set()
-    for (const depId of n.dependsOn ?? []) {
-      if (depId && depId !== n.id && nodesById.has(depId)) referenced.add(depId)
-    }
-    for (const relId of n.relatesTo ?? []) {
-      if (relId && relId !== n.id && nodesById.has(relId)) referenced.add(relId)
-    }
-    for (const targetId of referenced) {
-      refCountById.set(targetId, (refCountById.get(targetId) ?? 0) + 1)
-    }
-  }
-
-  // Primary hot set: active non-accepted/non-debt statuses + explicitly pinned nodes
-  const primaryHotIds = new Set()
-  for (const n of allNodes) {
-    if (HOT_PRIMARY_STATUS_SET.has(n.status) || Boolean(n.pinned)) {
-      primaryHotIds.add(n.id)
-    }
-  }
-
-  // Splay promotion: any accepted (or other) node directly referenced by a hot node via relatesTo or dependsOn stays hot
-  const hotNodeIds = new Set(primaryHotIds)
-  for (const hotId of primaryHotIds) {
-    const hotNode = nodesById.get(hotId)
-    if (!hotNode) continue
-    for (const refId of [...(hotNode.relatesTo ?? []), ...(hotNode.dependsOn ?? [])]) {
-      if (refId && nodesById.has(refId)) {
-        hotNodeIds.add(refId)
-      }
-    }
-  }
+  const { heatById, hotNodeIds, refCountById } = computeNodeHeatMap(allNodes, { nowMs })
 
   let compactedAcceptedCount = 0
   const projectedNodes = allNodes.map(n => {
     const refCount = typeof n.refCount === 'number' ? n.refCount : (refCountById.get(n.id) ?? 0)
+    const heat = heatById.get(n.id) ?? 'cold'
     if (hotNodeIds.has(n.id)) {
-      return typeof n.refCount === 'number' ? n : { ...n, refCount }
+      return { ...n, refCount, heat }
     }
     if (n.status === 'accepted') {
       compactedAcceptedCount += 1
-      return compactAcceptedNode(n, refCount)
+      return compactAcceptedNode(n, refCount, heat)
     }
     if (n.status === 'debt') {
-      return compactDebtNode(n, refCount)
+      return compactDebtNode(n, refCount, heat)
     }
-    return typeof n.refCount === 'number' ? n : { ...n, refCount }
+    return { ...n, refCount, heat }
   })
 
   const projectedArchivedNodes = (Array.isArray(snapshot.archivedNodes) ? snapshot.archivedNodes : []).map(n => ({
     id: n.id,
     title: n.title,
+    heat: 'cold',
     archivedReason: n.archivedReason ?? null,
     archivedAt: n.archivedAt ?? null,
     compact: true,
   }))
 
-  const projectedOpen = (Array.isArray(snapshot.open) ? snapshot.open : []).map(o => {
-    const item = {
-      id: o.id,
-      title: o.title,
-      text: clipText(o.text || '', 120),
-      anchorNodeId: o.anchorNodeId ?? null,
-      path: o.path ?? null,
-      source: o.source ?? 'ledger',
-      createdAt: o.createdAt,
-    }
-    if (o.userQuote) item.userQuote = clipText(o.userQuote, 120)
-    return item
-  })
+  const projectedOpen = (Array.isArray(snapshot.open) ? snapshot.open : []).map(projectOpenItemCompact)
 
   const projectedDecisions = (Array.isArray(snapshot.decisions) ? snapshot.decisions : [])
     .filter(d => hotNodeIds.has(d.nodeId))
@@ -2107,6 +2199,47 @@ export function buildNodeReadEntry(snapshot, nodeId, opts = {}) {
   }
 
   return entry
+}
+
+/**
+ * Read a full uncompressed open inspiration item by ID (with optional anchor node summary).
+ */
+export function buildOpenReadEntry(snapshot, openId) {
+  const cleanId = String(openId ?? '').trim()
+  if (!cleanId) return null
+  const openList = Array.isArray(snapshot?.open) ? snapshot.open : []
+  const item = openList.find(o => o && o.id === cleanId) || null
+  if (!item) return null
+
+  const activeNodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : []
+  const anchorNode = item.anchorNodeId
+    ? activeNodes.find(n => n && n.id === item.anchorNodeId) || null
+    : null
+
+  return {
+    open: {
+      id: item.id,
+      title: item.title,
+      text: item.text || '',
+      userQuote: item.userQuote || '',
+      anchorNodeId: item.anchorNodeId ?? null,
+      promotedNodeId: item.promotedNodeId ?? null,
+      source: item.source || 'ledger',
+      path: item.path ?? null,
+      icon: item.icon || 'iceFire',
+      createdAt: item.createdAt ?? null,
+    },
+    ...(anchorNode
+      ? {
+          anchorNode: {
+            id: anchorNode.id,
+            title: anchorNode.title,
+            status: anchorNode.status,
+            heat: anchorNode.heat ?? 'cold',
+          },
+        }
+      : {}),
+  }
 }
 
 /**

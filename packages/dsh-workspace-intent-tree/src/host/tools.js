@@ -61,11 +61,16 @@ export function registerIntentTreeTool(ctx, { service }) {
           description: 'L1 child expansion mode in detail="horizon": "focus" (default), "roots" (1-line L1 for all active main roots), or "none" (pure L0 roots).',
         },
         id: { type: 'string', description: 'Node ID (N-...), Open ID (O-...), Inspection ID (INSP-...), or Rule Root ID (rule:...).' },
-        nodeId: { type: 'string', description: 'Target node ID (alias of id, especially for action="read").' },
+        nodeId: { type: 'string', description: 'Target node ID (or O-... open ID, alias of id, especially for action="read").' },
         nodeIds: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Batch of node IDs to inspect in full via action="read".',
+          description: 'Batch of node IDs (or O-... open IDs) to inspect in full via action="read".',
+        },
+        openIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Batch of open inspiration IDs (O-...) to read full text/userQuote/source/path via action="read".',
         },
         depth: {
           type: 'number',
@@ -181,7 +186,7 @@ export function registerIntentTreeTool(ctx, { service }) {
         },
         openId: {
           type: 'string',
-          description: 'Open idea ID (O-...) for action="promote_open" or action="anchor_open".',
+          description: 'Open idea ID (O-...) for action="read", action="promote_open", or action="anchor_open".',
         },
         anchorNodeId: {
           type: 'string',
@@ -215,6 +220,18 @@ export function registerIntentTreeTool(ctx, { service }) {
         path: { type: 'string', description: 'Relative handoff or report file path (for handoff, finish, or complete_inspect).' },
         reportPath: { type: 'string', description: 'Disk report file path verified non-empty during complete_inspect.' },
         verdict: { type: 'string', description: 'Optional inspection verdict (e.g. PASS | BLOCKED | NEEDS_FIX) for complete_inspect.' },
+        archivedBy: {
+          type: 'string',
+          description: 'Optional coordinator/boss verifier identity for controlled stale-inspection fallback archival in complete_inspect when the original inspectorSessionId can no longer continue (requires an existing non-empty disk report file; preserves original inspectorSessionId).',
+        },
+        takeoverReason: {
+          type: 'string',
+          description: 'Optional audit reason explaining why a pending inspection is archived via controlled fallback in complete_inspect.',
+        },
+        fallbackArchive: {
+          type: 'boolean',
+          description: 'Explicit opt-in flag (paired with archivedBy and an existing non-empty disk report) to archive a stale pending inspection without spoofing inspectorSessionId.',
+        },
         text: { type: 'string', description: 'Open idea text (for action="open").' },
         inspector: { type: 'string', description: 'Independent inspector label (for action="inspect").' },
         scope: { type: 'string', description: 'Inspection scope (for action="inspect").' },

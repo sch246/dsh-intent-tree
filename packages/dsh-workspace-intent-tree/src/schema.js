@@ -22,6 +22,9 @@ export const NODE_STATUSES = Object.freeze([
 
 export const NODE_STATUS_SET = new Set(NODE_STATUSES)
 
+export const NODE_HEATS = Object.freeze(['hot', 'warm', 'cold'])
+export const NODE_HEAT_SET = new Set(NODE_HEATS)
+
 export const ARCHIVE_REASONS = Object.freeze(['cancelled', 'failed', 'merged'])
 export const ARCHIVE_REASON_SET = new Set(ARCHIVE_REASONS)
 

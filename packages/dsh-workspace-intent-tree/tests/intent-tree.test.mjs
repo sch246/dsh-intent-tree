@@ -12,6 +12,7 @@ import {
   loadWorkspaceViewState,
   saveWorkspaceViewState,
   computeSharedFoldState,
+  computeNodeHeatMap,
   projectSnapshot,
   evaluateRuleRoots,
 } from '../src/ledger.js'
@@ -3872,6 +3873,7 @@ function createInteractiveClientHarness({ initialSnapshot, initialSessionsState 
   const windowListeners = new Map()
   const dispatchedEvents = []
   const openedSessions = []
+  const fetchCalls = []
   let currentSessionsState = initialSessionsState
 
   class MockCustomEvent {
@@ -3901,17 +3903,20 @@ function createInteractiveClientHarness({ initialSnapshot, initialSessionsState 
   const sandbox = {
     window: mockWindow,
     CustomEvent: MockCustomEvent,
-    fetch: async (url) => ({
-      ok: true,
-      status: 200,
-      headers: { get: () => 'mock-ui-token' },
-      json: async () => {
-        if (String(url).includes('dsh-intent-tree.workspaces')) {
-          return { ok: true, workspaces: [{ path: initialSnapshot.workspacePath, name: 'ws' }] }
-        }
-        return { ok: true, snapshot: initialSnapshot }
-      },
-    }),
+    fetch: async (url, init) => {
+      fetchCalls.push({ url: String(url), init })
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'mock-ui-token' },
+        json: async () => {
+          if (String(url).includes('dsh-intent-tree.workspaces')) {
+            return { ok: true, workspaces: [{ path: initialSnapshot.workspacePath, name: 'ws' }] }
+          }
+          return { ok: true, snapshot: initialSnapshot }
+        },
+      }
+    },
     console,
     setTimeout: () => 0,
     clearTimeout: () => {},
@@ -4065,6 +4070,7 @@ function createInteractiveClientHarness({ initialSnapshot, initialSessionsState 
     MockCustomEvent,
     dispatchedEvents,
     openedSessions,
+    fetchCalls,
     setSessionsState(next) { currentSessionsState = next },
     setSnapshotData(next) { initialSnapshot = next },
     renderOnce,
@@ -4401,4 +4407,479 @@ test('30. P0 Canvas & Compositor Perf Guards: Zero backdrop-filter, Zero Idle Re
   assert.equal(/\.dsh-it-world\s*\{[^}]*will-change\s*:\s*transform/s.test(clientCode), false, '.dsh-it-world must not permanently set will-change: transform (causes blurry zoomed bitmap)')
   assert.match(clientCode, /\.dsh-it-world\.is-interacting,\s*\n\.dsh-it-world\.is-animating\s*\{[^}]*will-change:\s*transform/s)
   assert.equal(/translate3d\(\$\{viewport\.tx\}px/.test(clientCode), false, '.dsh-it-world should use 2D translate() scale() for crisp zoomed text/SVG')
+})
+
+test('31. P1 Heat Derivation (hot/warm/cold + Splay), Compact open[] in tiered/horizon, action="read" openId lookup, & Canvas data-heat / +N Open Overflow Pill', async () => {
+  const ws = mkWorkspace('it-p1-heat-open-')
+  try {
+    const service = new IntentTreeService({ defaultWorkspace: ws })
+    fs.mkdirSync(path.join(ws, 'proofs'), { recursive: true })
+    fs.writeFileSync(path.join(ws, 'proofs', 'ok.txt'), 'verified\n', 'utf8')
+
+    // Create nodes covering all heat bands
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-old-cold', title: '久远冷完工',
+      summary: '很久以前完工且无人引用的冷节点总结。', userQuote: '早期原话。',
+      status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'finish', workspace: ws, id: 'N-old-cold',
+      reply: '已完成。', evidence: 'proofs/ok.txt', actorRole: 'user',
+    })
+
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-splay-acc', title: '被引用的冷地基',
+      summary: '旧地基协议核心摘要，应被活跃节点 Splay 浮起。', userQuote: '地基原话。',
+      status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'finish', workspace: ws, id: 'N-splay-acc',
+      reply: '地基已验收。', evidence: 'proofs/ok.txt', actorRole: 'user',
+    })
+
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-ref-by-debt', title: '欠账引用的旧完工',
+      summary: '被 debt 节点引用（refCount > 0）应为 warm。', userQuote: '旧完工原话。',
+      status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'finish', workspace: ws, id: 'N-ref-by-debt',
+      reply: '旧完工已验收。', evidence: 'proofs/ok.txt', actorRole: 'user',
+    })
+
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-pinned-acc', title: '置顶已完工',
+      summary: '手动 pinned 的节点保持 hot。', userQuote: '置顶原话。',
+      pinned: true, status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'finish', workspace: ws, id: 'N-pinned-acc',
+      reply: '置顶验收。', evidence: 'proofs/ok.txt', actorRole: 'user',
+    })
+
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-run', title: '活跃主线',
+      summary: '当前施工中的活跃节点。', userQuote: '推进主线。',
+      relatesTo: ['N-splay-acc'], status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-debt', title: '后续欠账',
+      summary: '延后处理的欠账项。', relatesTo: ['N-ref-by-debt'],
+      status: 'debt', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-arch', title: '已归档废稿',
+      summary: '取消节点。', status: 'debt', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'archive', workspace: ws, id: 'N-arch', reason: 'cancelled', actorRole: 'user',
+    })
+
+    // Add verbose open ideas (anchored + unanchored)
+    const longOpenText = '这是一条非常详细的开放灵感记录，包含多段背景推演、边界分析与未定方案细节，在 tiered 和 horizon 下应当被瘦身为短 preview，而在 full 和 read 下完整保留。'
+    const longOpenQuote = '老板原话：这个灵感先别急着落地成硬任务，等主线跑稳了再决定要不要升格。'
+    await service.execute({
+      action: 'open', workspace: ws, id: 'O-anchored-1', title: '挂靠灵感一',
+      text: longOpenText, userQuote: longOpenQuote, anchorNodeId: 'N-run', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'open', workspace: ws, id: 'O-free-1', title: '自由灵感一',
+      text: longOpenText, userQuote: longOpenQuote, actorRole: 'user',
+    })
+
+    // 1. Heat is strictly read-only derived, NEVER written into ledger.events.jsonl
+    const rawEvents = fs.readFileSync(path.join(ws, '.intent-tree', 'ledger.events.jsonl'), 'utf8')
+    assert.equal(rawEvents.includes('"heat"'), false, 'heat must NEVER be persisted into ledger.events.jsonl')
+
+    // 2. Test full / tiered / horizon with simulated +48h clock to verify 24h warm window & cold decay + Splay promotion
+    const fullSnap = (await service.execute({ action: 'snapshot', workspace: ws, detail: 'full', actorRole: 'user' })).snapshot
+    const futureNowMs = Date.now() + 48 * 60 * 60 * 1000
+    const heatAtFuture = computeNodeHeatMap(fullSnap.nodes, { nowMs: futureNowMs })
+    assert.equal(heatAtFuture.heatById.get('N-run'), 'hot')
+    assert.equal(heatAtFuture.heatById.get('N-pinned-acc'), 'hot')
+    assert.equal(heatAtFuture.heatById.get('N-splay-acc'), 'hot', 'cold accepted node referenced by hot node MUST Splay-float to hot')
+    assert.equal(heatAtFuture.heatById.get('N-debt'), 'warm')
+    assert.equal(heatAtFuture.heatById.get('N-ref-by-debt'), 'warm', 'accepted node with refCount > 0 stays warm')
+    assert.equal(heatAtFuture.heatById.get('N-old-cold'), 'cold', 'old unreferenced accepted node decays to cold')
+
+    // Immediate window (<24h): fresh accepted node is warm
+    const fullNow = projectSnapshot(fullSnap, 'full')
+    assert.equal(fullNow.nodes.find(n => n.id === 'N-old-cold').heat, 'warm')
+    assert.equal(fullNow.archivedNodes.find(n => n.id === 'N-arch').heat, 'cold')
+
+    // Tiered projection at +48h: Splay node stays full + hot; cold node compacted + cold; open[] slimmed
+    const tieredSnap = projectSnapshot(fullSnap, 'tiered', { nowMs: futureNowMs })
+    const tSplay = tieredSnap.nodes.find(n => n.id === 'N-splay-acc')
+    const tCold = tieredSnap.nodes.find(n => n.id === 'N-old-cold')
+    assert.equal(tSplay.heat, 'hot')
+    assert.equal(tSplay.compact, undefined, 'Splay-promoted accepted node must NOT be over-trimmed in tiered')
+    assert.match(tSplay.summary, /地基已验收/)
+    assert.equal(tSplay.userQuote, '地基原话。')
+    assert.equal(tCold.heat, 'cold')
+    assert.equal(tCold.compact, true)
+    assert.equal(tieredSnap.archivedNodes[0].heat, 'cold')
+
+    // Horizon projection at +48h: visibleTree carries heat; referencedAccepted surfaces splayed hot node with summary + evidence; open[] slimmed
+    const horizonSnap = projectSnapshot(fullSnap, 'horizon', { nowMs: futureNowMs })
+    assert.equal(horizonSnap.visibleTree.find(n => n.id === 'N-run').heat, 'hot')
+    assert.equal(horizonSnap.visibleTree.find(n => n.id === 'N-debt').heat, 'warm')
+    const hRefSplay = horizonSnap.referencedAccepted.find(r => r.id === 'N-splay-acc')
+    assert.ok(hRefSplay, 'horizon must surface splayed accepted node in referencedAccepted')
+    assert.equal(hRefSplay.heat, 'hot')
+    assert.equal(hRefSplay.splayed, true)
+    assert.match(hRefSplay.summary, /地基已验收/)
+    assert.equal(hRefSplay.evidence, 'proofs/ok.txt')
+
+    // 3. open[] slim projection in tiered & horizon vs lossless in full
+    for (const proj of [tieredSnap, horizonSnap]) {
+      assert.equal(proj.open.length, 2)
+      for (const o of proj.open) {
+        assert.equal(o.compact, true)
+        assert.ok(typeof o.preview === 'string' && o.preview.length > 0 && o.preview.length <= 74)
+        assert.ok('id' in o && 'title' in o && 'anchorNodeId' in o && 'promotedNodeId' in o && 'createdAt' in o)
+        assert.equal(Object.hasOwn(o, 'text'), false, `${proj.detail} open must omit bulky text`)
+        assert.equal(Object.hasOwn(o, 'userQuote'), false, `${proj.detail} open must omit bulky userQuote`)
+        assert.equal(Object.hasOwn(o, 'source'), false, `${proj.detail} open must omit source`)
+        assert.equal(Object.hasOwn(o, 'path'), false, `${proj.detail} open must omit path`)
+      }
+    }
+    const fullOpen = fullNow.open.find(o => o.id === 'O-anchored-1')
+    assert.equal(fullOpen.text, longOpenText)
+    assert.equal(fullOpen.userQuote, longOpenQuote)
+    assert.ok(fullOpen.path)
+    assert.ok(fullOpen.source)
+
+    // 4. action="read" supports openId, openIds[], and passing O-... via nodeId / nodeIds[]
+    const readByOpenId = await service.execute({ action: 'read', workspace: ws, openId: 'O-anchored-1', actorRole: 'agent' })
+    assert.equal(readByOpenId.ok, true)
+    assert.equal(readByOpenId.open.id, 'O-anchored-1')
+    assert.equal(readByOpenId.open.text, longOpenText)
+    assert.equal(readByOpenId.open.userQuote, longOpenQuote)
+    assert.ok(readByOpenId.open.path)
+    assert.equal(readByOpenId.anchorNode.id, 'N-run')
+
+    const readByNodeIdAuto = await service.execute({ action: 'read', workspace: ws, nodeId: 'O-free-1', actorRole: 'agent' })
+    assert.equal(readByNodeIdAuto.ok, true)
+    assert.equal(readByNodeIdAuto.open.id, 'O-free-1')
+    assert.equal(readByNodeIdAuto.open.text, longOpenText)
+
+    const readBatchMixed = await service.execute({
+      action: 'read', workspace: ws, nodeIds: ['N-run', 'O-anchored-1'], openIds: ['O-free-1'], actorRole: 'agent',
+    })
+    assert.equal(readBatchMixed.items.length, 1)
+    assert.equal(readBatchMixed.items[0].node.id, 'N-run')
+    assert.equal(readBatchMixed.openItems.length, 2)
+
+    await assert.rejects(
+      () => service.execute({ action: 'read', workspace: ws, openId: 'O-does-not-exist', actorRole: 'agent' }),
+      (err) => err.code === 'UNKNOWN_OPEN',
+    )
+
+    // 5. Real /root/dsh-context-os/.intent-tree/snapshot.json read-only verification of heat & open[] slimming
+    const realSnapPath = '/root/dsh-context-os/.intent-tree/snapshot.json'
+    if (fs.existsSync(realSnapPath)) {
+      const realFull = JSON.parse(fs.readFileSync(realSnapPath, 'utf8'))
+      const realTiered = projectSnapshot(realFull, 'tiered')
+      const realHorizon = projectSnapshot(realFull, 'horizon')
+      const fullOpenBytes = Buffer.byteLength(JSON.stringify(realFull.open || []), 'utf8')
+      const tieredOpenBytes = Buffer.byteLength(JSON.stringify(realTiered.open || []), 'utf8')
+      const horizonOpenBytes = Buffer.byteLength(JSON.stringify(realHorizon.open || []), 'utf8')
+      assert.ok(fullOpenBytes > 0)
+      assert.ok(tieredOpenBytes < fullOpenBytes * 0.6, `expected tiered open[] < 60% of full (${fullOpenBytes}B -> ${tieredOpenBytes}B)`)
+      assert.equal(tieredOpenBytes, horizonOpenBytes)
+      for (const n of realTiered.nodes) {
+        assert.ok(['hot', 'warm', 'cold'].includes(n.heat), `node ${n.id} must have valid heat`)
+      }
+    }
+
+    // 6. Client UI: data-heat attribute on nodes + free open overflow pill (>6) toggle expand/collapse with zero overlap
+    const manyFreeOpens = Array.from({ length: 10 }, (_, idx) => ({
+      id: `O-f-${idx + 1}`,
+      title: `灵感气泡 ${idx + 1}`,
+      text: `灵感正文 ${idx + 1}`,
+      anchorNodeId: null,
+      createdAt: `2026-12-${String(10 + idx).padStart(2, '0')}T00:00:00Z`,
+    }))
+    const uiSnap = {
+      workspaceId: 'ws-heat-ui',
+      workspaceName: 'ws-heat-ui',
+      workspacePath: '/tmp/ws-heat-ui',
+      revision: 3,
+      nodes: [
+        { id: 'N-ui-hot', parentId: null, title: '热任务', status: 'running', heat: 'hot', updatedAt: '2026-12-23T00:00:00Z' },
+        { id: 'N-ui-warm', parentId: 'N-ui-hot', title: '温欠账', status: 'debt', heat: 'warm', updatedAt: '2026-12-23T00:00:00Z' },
+        { id: 'N-ui-cold', parentId: 'N-ui-hot', title: '冷完工', status: 'accepted', heat: 'cold', updatedAt: '2026-11-01T00:00:00Z' },
+      ],
+      edges: [
+        { id: 'e1', from: 'N-ui-hot', to: 'N-ui-warm', kind: 'owner' },
+        { id: 'e2', from: 'N-ui-hot', to: 'N-ui-cold', kind: 'owner' },
+      ],
+      open: manyFreeOpens,
+      counts: { running: 1, debt: 1, accepted: 1, needs_decision: 0, archived: 0, open: 10, total: 3 },
+    }
+    const harness = createInteractiveClientHarness({ initialSnapshot: uiSnap })
+    let tree = await harness.renderSettled()
+
+    assert.equal(harness.findNodes(tree, n => n.props?.['data-node-id'] === 'N-ui-hot')[0]?.props['data-heat'], 'hot')
+    assert.equal(harness.findNodes(tree, n => n.props?.['data-node-id'] === 'N-ui-warm')[0]?.props['data-heat'], 'warm')
+    assert.equal(harness.findNodes(tree, n => n.props?.['data-node-id'] === 'N-ui-cold')[0]?.props['data-heat'], 'cold')
+
+    // Default collapsed free opens: 6 visible + 1 "+4 条灵感" pill
+    const renderedOpenNodes = harness.findNodes(tree, n => Boolean(n.props?.['data-open-id']))
+    assert.equal(renderedOpenNodes.length, 6)
+    const overflowPill = harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-open-overflow')[0]
+    assert.ok(overflowPill, '+N 条灵感 overflow pill must render when >6 free opens')
+    assert.match(harness.collectText(overflowPill), /\+4 条灵感/)
+
+    // Clicking overflow pill expands all 10 opens & does NOT mutate ledger (0 POST fetch calls)
+    const postCountBefore = harness.fetchCalls.filter(c => c.init?.method === 'POST').length
+    overflowPill.props.onClick({ stopPropagation() {} })
+    tree = await harness.renderSettled()
+    assert.equal(harness.findNodes(tree, n => Boolean(n.props?.['data-open-id'])).length, 10)
+    const collapsePill = harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-open-overflow')[0]
+    assert.match(harness.collectText(collapsePill), /收起灵感/)
+    assert.equal(harness.fetchCalls.filter(c => c.init?.method === 'POST').length, postCountBefore)
+
+    // Clicking again collapses back to 6 + pill
+    collapsePill.props.onClick({ stopPropagation() {} })
+    tree = await harness.renderSettled()
+    assert.equal(harness.findNodes(tree, n => Boolean(n.props?.['data-open-id'])).length, 6)
+
+    // Zero overlap check for both collapsed and expanded free open layouts
+    for (const expanded of [false, true]) {
+      const view = harness.helpers.buildCanvasViewSnapshot(uiSnap, { freeOpenExpanded: expanded })
+      for (const dir of ['tb', 'lr']) {
+        const lay = harness.helpers.computeTreeLayout(view.viewSnapshot, { direction: dir })
+        const ids = Object.keys(lay.positions)
+        assert.equal(ids.length, view.viewSnapshot.nodes.length + view.viewSnapshot.open.length)
+        const openSet = new Set(view.viewSnapshot.open.map(o => o.id))
+        for (let i = 0; i < ids.length; i += 1) {
+          for (let j = i + 1; j < ids.length; j += 1) {
+            const a = lay.positions[ids[i]]
+            const b = lay.positions[ids[j]]
+            const isO = openSet.has(ids[i]) || openSet.has(ids[j])
+            const overlaps = Math.abs(a[0] - b[0]) < (isO ? 60 : 66) && Math.abs(a[1] - b[1]) < (isO ? 30 : 60)
+            assert.equal(overlaps, false, `open overflow (${expanded}, ${dir}): overlap ${ids[i]} vs ${ids[j]}`)
+          }
+        }
+      }
+    }
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('32. P1 Decision Guard (No Empty needs_decision Write, Stale Field Cleanup on Exit & Replay) + Controlled Stale Inspection Fallback Archival', async () => {
+  const ws = mkWorkspace('it-p1-decision-insp-')
+  try {
+    // 1. UI Ask-Decision guard: clicking "请老板拍板" opens inline form, does NOT write immediately, disables confirm while empty
+    const uiSnap = {
+      workspaceId: 'ws-ask-dec',
+      workspaceName: 'ws-ask-dec',
+      workspacePath: '/tmp/ws-ask-dec',
+      revision: 4,
+      nodes: [
+        {
+          id: 'N-work',
+          parentId: null,
+          title: '正在施工节点',
+          summary: '测试防空壳拍板确认区',
+          status: 'running',
+          epoch: 2,
+          updatedAt: '2026-12-23T00:00:00Z',
+        },
+      ],
+      edges: [],
+      open: [],
+      counts: { running: 1, debt: 0, accepted: 0, needs_decision: 0, archived: 0, open: 0, total: 1 },
+    }
+    const harness = createInteractiveClientHarness({ initialSnapshot: uiSnap })
+    let tree = await harness.renderSettled()
+
+    // Select N-work to open drawer
+    const nodeEl = harness.findNodes(tree, n => n.props?.['data-node-id'] === 'N-work')[0]
+    nodeEl.props.onClick({ stopPropagation() {} })
+    tree = await harness.renderSettled()
+
+    const postsBeforeAsk = harness.fetchCalls.filter(c => c.init?.method === 'POST').length
+    const askBtn = harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-ask-decision')[0]
+    assert.ok(askBtn, 'btn-ask-decision must exist on running node')
+    askBtn.props.onClick()
+    tree = await harness.renderSettled()
+
+    // Clicking "请老板拍板" MUST NOT write to backend!
+    assert.equal(harness.fetchCalls.filter(c => c.init?.method === 'POST').length, postsBeforeAsk)
+    const panel = harness.findNodes(tree, n => n.props?.['data-testid'] === 'ask-decision-panel')[0]
+    assert.ok(panel, 'inline ask-decision-panel must appear')
+    const confirmEmpty = harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-confirm-ask-decision')[0]
+    assert.equal(confirmEmpty.props.disabled, true, 'confirm button must be disabled when decisionQuestion is empty')
+
+    // Fill question & 2 options -> confirm button enables and sends structured payload
+    const qInput = harness.findNodes(tree, n => n.props?.['data-testid'] === 'ask-decision-question-input')[0]
+    const oInput = harness.findNodes(tree, n => n.props?.['data-testid'] === 'ask-decision-options-input')[0]
+    qInput.props.onChange({ target: { value: '是否放开最大重试次数上限？' } })
+    oInput.props.onChange({ target: { value: '方案A：放开上限\n方案B：保留3次上限' } })
+    tree = await harness.renderSettled()
+
+    const confirmReady = harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-confirm-ask-decision')[0]
+    assert.equal(confirmReady.props.disabled, false)
+    await confirmReady.props.onClick()
+    tree = await harness.renderSettled()
+
+    const postCalls = harness.fetchCalls.filter(c => c.init?.method === 'POST')
+    assert.equal(postCalls.length, postsBeforeAsk + 1)
+    const sentBody = JSON.parse(postCalls[postCalls.length - 1].init.body)
+    assert.equal(sentBody.action, 'update')
+    assert.equal(sentBody.status, 'needs_decision')
+    assert.equal(sentBody.decisionQuestion, '是否放开最大重试次数上限？')
+    assert.equal(sentBody.decisionOptions.length, 2)
+    assert.equal(sentBody.decisionOptions[0].label, '方案A：放开上限')
+
+    // 2. Backend stale decision field cleanup when exiting needs_decision -> running / debt, plus ledger replay parity
+    const service = new IntentTreeService({
+      defaultWorkspace: ws,
+      inspectorDispatcher: async () => ({ inspectorSessionId: 'sess-insp-orig', title: '🐾 督察' }),
+    })
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-dec', title: '拍板回退测试',
+      status: 'needs_decision',
+      decisionQuestion: '要采用方案 A 还是 B？',
+      decisionOptions: [
+        { id: 'a', label: '方案 A', summary: '快', recommended: true, effect: 'approve' },
+        { id: 'b', label: '方案 B', summary: '稳', recommended: false, effect: 'approve' },
+      ],
+      actorRole: 'user',
+    })
+
+    const reverted = await service.execute({
+      action: 'update', workspace: ws, id: 'N-dec', status: 'running', actorRole: 'user',
+    })
+    const nRev = reverted.snapshot.nodes.find(n => n.id === 'N-dec')
+    assert.equal(nRev.status, 'running')
+    assert.equal(nRev.needsDecision, null)
+    assert.equal(nRev.decisionQuestion, '')
+    assert.deepEqual(nRev.decisionOptions, [])
+
+    // Also verify assign exiting needs_decision -> debt cleans up stale fields
+    await service.execute({
+      action: 'update', workspace: ws, id: 'N-dec', status: 'needs_decision',
+      decisionQuestion: '二次拍板问题',
+      decisionOptions: [{ id: 'x', label: '选项X', summary: '', effect: 'approve' }],
+      actorRole: 'user',
+    })
+    const assignedOut = await service.execute({
+      action: 'assign', workspace: ws, id: 'N-dec', holder: 'worker-1', status: 'debt', actorRole: 'user',
+    })
+    const nAss = assignedOut.snapshot.nodes.find(n => n.id === 'N-dec')
+    assert.equal(nAss.status, 'debt')
+    assert.equal(nAss.needsDecision, null)
+    assert.equal(nAss.decisionQuestion, '')
+    assert.deepEqual(nAss.decisionOptions, [])
+
+    // Replay from ledger.events.jsonl matches snapshot cleanly with zero residue
+    fs.unlinkSync(path.join(ws, '.intent-tree', 'snapshot.json'))
+    const replayed = loadWorkspaceSnapshot(ws)
+    const nRep = replayed.nodes.find(n => n.id === 'N-dec')
+    assert.equal(nRep.needsDecision, null)
+    assert.equal(nRep.decisionQuestion, '')
+    assert.deepEqual(nRep.decisionOptions, [])
+
+    // 3. Controlled stale inspection fallback archival in complete_inspect
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-insp', title: '待督察节点',
+      status: 'running', holder: 'sess-worker-holder', actorRole: 'user',
+    })
+    const inspRes = await service.execute({
+      action: 'inspect', workspace: ws, id: 'N-insp', inspector: 'inspector-cat', scope: '黑盒核查', actorRole: 'user',
+    })
+    const inspId = inspRes.result.inspectionId
+    const reportRelPath = inspRes.result.reportPath
+    const reportAbsPath = path.join(ws, reportRelPath)
+
+    // 3a. Default mismatch without fallback fields is STILL strictly rejected
+    await assert.rejects(
+      () => service.execute({
+        action: 'complete_inspect', workspace: ws, inspectionId: inspId,
+        status: 'completed', summary: '擅自结案', actor: 'sess-coordinator', actorRole: 'agent',
+      }),
+      (err) => err.code === 'FORBIDDEN_INSPECT_COMPLETE',
+    )
+
+    // 3b. Node's own holder STILL cannot self-complete even with fallbackArchive
+    await assert.rejects(
+      () => service.execute({
+        action: 'complete_inspect', workspace: ws, inspectionId: inspId,
+        status: 'completed', summary: '持票人尝试自审归档',
+        archivedBy: 'sess-worker-holder', takeoverReason: '尝试绕过', fallbackArchive: true,
+        actor: 'sess-worker-holder', actorRole: 'agent',
+      }),
+      (err) => err.code === 'FORBIDDEN_SELF_INSPECT',
+    )
+
+    // 3c. Fallback archival with MISSING report file is STILL hard-rejected
+    await assert.rejects(
+      () => service.execute({
+        action: 'complete_inspect', workspace: ws, inspectionId: inspId,
+        status: 'completed', summary: '报告不存在强行归档',
+        archivedBy: 'sess-coordinator', takeoverReason: '原督察会话已超时断开', fallbackArchive: true,
+        actor: 'sess-coordinator', actorRole: 'agent',
+      }),
+      (err) => err.code === 'INSPECTION_REPORT_MISSING',
+    )
+
+    // 3d. Fallback archival with EMPTY (whitespace-only) report file is STILL hard-rejected
+    fs.mkdirSync(path.dirname(reportAbsPath), { recursive: true })
+    fs.writeFileSync(reportAbsPath, '   \n\t  \n', 'utf8')
+    await assert.rejects(
+      () => service.execute({
+        action: 'complete_inspect', workspace: ws, inspectionId: inspId,
+        status: 'completed', summary: '空报告归档',
+        archivedBy: 'sess-coordinator', takeoverReason: '原督察会话已断开', fallbackArchive: true,
+        actor: 'sess-coordinator', actorRole: 'agent',
+      }),
+      (err) => err.code === 'INSPECTION_REPORT_MISSING',
+    )
+
+    // 3e. Write real non-empty report on disk -> controlled coordinator fallback archival succeeds, preserves original inspectorSessionId!
+    fs.writeFileSync(reportAbsPath, '# 独立督察报告\n\n- Verdict: PASS\n- 核查结论：实盘证据齐全。\n', 'utf8')
+    const archivedRes = await service.execute({
+      action: 'complete_inspect', workspace: ws, inspectionId: inspId,
+      status: 'completed', reportPath: reportRelPath, verdict: 'PASS',
+      summary: '原督察已落盘报告但会话中断，协调者核验文件后归档',
+      archivedBy: 'sess-coordinator', takeoverReason: '原督察会话已超时不可继续，磁盘报告已核验非空',
+      actor: 'sess-coordinator', actorRole: 'agent',
+    })
+    assert.equal(archivedRes.ok, true)
+    assert.equal(archivedRes.result.inspectorSessionId, 'sess-insp-orig', 'MUST preserve original inspectorSessionId without spoofing')
+    assert.equal(archivedRes.result.archivedBy, 'sess-coordinator')
+    assert.equal(archivedRes.result.takeoverReason, '原督察会话已超时不可继续，磁盘报告已核验非空')
+    assert.ok(archivedRes.result.archivedAt)
+    assert.equal(archivedRes.result.fallbackArchived, true)
+
+    // Verify replay preserves audit trail and original inspectorSessionId
+    fs.unlinkSync(path.join(ws, '.intent-tree', 'snapshot.json'))
+    const replayedInspSnap = loadWorkspaceSnapshot(ws)
+    const replayedInsp = replayedInspSnap.inspections.find(i => i.id === inspId)
+    assert.equal(replayedInsp.status, 'completed')
+    assert.equal(replayedInsp.inspectorSessionId, 'sess-insp-orig')
+    assert.equal(replayedInsp.archivedBy, 'sess-coordinator')
+    assert.equal(replayedInsp.takeoverReason, '原督察会话已超时不可继续，磁盘报告已核验非空')
+    assert.ok(replayedInsp.archivedAt)
+    assert.equal(replayedInsp.fallbackArchived, true)
+
+    // 4. Verify tool schema exposes openIds, archivedBy, takeoverReason, fallbackArchive
+    let registeredTool = null
+    const disposeTool = registerIntentTreeTool(
+      { tools: { register(def) { registeredTool = def; return () => { registeredTool = null } } } },
+      { service },
+    )
+    const props = registeredTool.parameters.properties
+    assert.ok(props.openIds, 'tool schema must expose openIds')
+    assert.ok(props.archivedBy, 'tool schema must expose archivedBy')
+    assert.ok(props.takeoverReason, 'tool schema must expose takeoverReason')
+    assert.ok(props.fallbackArchive, 'tool schema must expose fallbackArchive')
+    disposeTool()
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
 })

@@ -1079,6 +1079,18 @@ window.__ModuleLoader__.load({
   border-color: rgba(110, 231, 183, 0.48);
 }
 
+/* Subtle read-only heat visual stratification (zero animation, zero backdrop-filter) */
+.dsh-it-node[data-heat="cold"]:not(.is-selected):not(.is-focused):not(:hover) {
+  opacity: 0.72;
+  filter: saturate(0.82);
+}
+.dsh-it-node[data-heat="warm"]:not(.is-selected):not(.is-focused):not(:hover) {
+  opacity: 0.92;
+}
+.dsh-it-node[data-heat="hot"] .dsh-it-label {
+  font-weight: 700;
+}
+
 /* Open Floating Cloud (static at idle; zero backdrop-filter & zero idle animation churn) */
 .dsh-it-open-cloud {
   display: inline-flex;
@@ -1097,6 +1109,56 @@ window.__ModuleLoader__.load({
   text-overflow: ellipsis;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
   transition: transform 0.2s ease, border-color 0.2s ease;
+}
+.dsh-it-open-cloud.is-overflow-pill {
+  background: rgba(180, 134, 52, 0.12);
+  border: 1.3px solid rgba(180, 134, 52, 0.48);
+  color: var(--it-accent-gold);
+  font-weight: 700;
+  cursor: pointer;
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-open-cloud.is-overflow-pill {
+  background: rgba(232, 199, 122, 0.14);
+  border-color: rgba(232, 199, 122, 0.5);
+  color: #f3d284;
+}
+.dsh-it-ask-decision-box {
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.dsh-it-ask-decision-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #b45309;
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-ask-decision-title {
+  color: #fbbf24;
+}
+.dsh-it-ask-decision-input,
+.dsh-it-ask-decision-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 7px;
+  border: 1px solid var(--it-border);
+  background: var(--it-surface);
+  color: var(--it-text);
+  padding: 6px 8px;
+  font-size: 12px;
+  font-family: inherit;
+}
+.dsh-it-ask-decision-textarea {
+  min-height: 54px;
+  resize: vertical;
+}
+.dsh-it-ask-decision-hint {
+  font-size: 10.5px;
+  color: var(--it-text-muted);
 }
 .dsh-it-node[data-it-visual="open"]:hover .dsh-it-open-cloud,
 .dsh-it-node[data-it-visual="open"].is-selected .dsh-it-open-cloud {
@@ -3971,6 +4033,60 @@ window.__ModuleLoader__.load({
       return parts.join(' · ')
     }
 
+    const MAX_FREE_OPEN_VISIBLE = 6
+    const CLIENT_HOT_PRIMARY_STATUSES = new Set(['running', 'needs_decision', 'correction', 'blocked'])
+    const CLIENT_WARM_WINDOW_MS = 24 * 60 * 60 * 1000
+
+    function computeClientNodeHeatMap(nodes, nowMs = Date.now()) {
+      const list = Array.isArray(nodes) ? nodes : []
+      const byId = new Map(list.map(n => [n.id, n]))
+      const refCountById = new Map()
+      for (const n of list) {
+        const referenced = new Set()
+        for (const depId of n.dependsOn ?? []) {
+          if (depId && depId !== n.id && byId.has(depId)) referenced.add(depId)
+        }
+        for (const relId of n.relatesTo ?? []) {
+          if (relId && relId !== n.id && byId.has(relId)) referenced.add(relId)
+        }
+        for (const tid of referenced) {
+          refCountById.set(tid, (refCountById.get(tid) ?? 0) + 1)
+        }
+      }
+      const primaryHot = new Set()
+      for (const n of list) {
+        if (!n || n.archivedReason) continue
+        if (CLIENT_HOT_PRIMARY_STATUSES.has(n.status) || Boolean(n.pinned)) primaryHot.add(n.id)
+      }
+      const hotIds = new Set(primaryHot)
+      for (const hid of primaryHot) {
+        const hn = byId.get(hid)
+        if (!hn) continue
+        for (const rid of [...(hn.relatesTo ?? []), ...(hn.dependsOn ?? [])]) {
+          if (rid && byId.has(rid) && !byId.get(rid).archivedReason) hotIds.add(rid)
+        }
+      }
+      const heatById = new Map()
+      for (const n of list) {
+        if (!n) continue
+        if (n.archivedReason) {
+          heatById.set(n.id, 'cold')
+        } else if (hotIds.has(n.id)) {
+          heatById.set(n.id, 'hot')
+        } else if (n.status === 'debt') {
+          heatById.set(n.id, 'warm')
+        } else if (n.status === 'accepted') {
+          const rc = typeof n.refCount === 'number' ? n.refCount : (refCountById.get(n.id) ?? 0)
+          const t = Math.max(Date.parse(n.updatedAt || '') || 0, Date.parse(n.createdAt || '') || 0)
+          const isRecent = t > 0 && (nowMs - t) <= CLIENT_WARM_WINDOW_MS
+          heatById.set(n.id, (rc > 0 || isRecent) ? 'warm' : 'cold')
+        } else {
+          heatById.set(n.id, 'cold')
+        }
+      }
+      return heatById
+    }
+
     function buildCanvasViewSnapshot(snapshot, opts = {}) {
       const toSet = (raw) => (
         raw && typeof raw !== 'string' && typeof raw[Symbol.iterator] === 'function'
@@ -3983,6 +4099,10 @@ window.__ModuleLoader__.load({
       const foldCompletedRoots = opts.foldCompletedRoots !== false
       const foldRuleRoots = opts.foldRuleRoots !== undefined ? Boolean(opts.foldRuleRoots) : foldCompletedRoots
       const autoCollapseCompletedSubtrees = opts.autoCollapseCompletedSubtrees !== false
+      const freeOpenExpanded = Boolean(opts.freeOpenExpanded)
+      const maxFreeOpenVisible = typeof opts.maxFreeOpenVisible === 'number' && opts.maxFreeOpenVisible > 0
+        ? Math.floor(opts.maxFreeOpenVisible)
+        : MAX_FREE_OPEN_VISIBLE
 
       const nodes = snapshot?.nodes ?? []
       const openItems = snapshot?.open ?? []
@@ -4145,15 +4265,70 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const heatById = computeClientNodeHeatMap(nodes, typeof opts.nowMs === 'number' ? opts.nowMs : Date.now())
+
       const visibleRealNodes = nodes
         .filter(n => !hiddenNodeIds.has(n.id))
         .map(n => {
           const archiveParentId = attachedRootToArchive.get(n.id)
-          return archiveParentId ? { ...n, parentId: archiveParentId, archivedUnderRuleId: archiveParentId } : n
+          const heat = n.heat || heatById.get(n.id) || 'cold'
+          return archiveParentId
+            ? { ...n, heat, parentId: archiveParentId, archivedUnderRuleId: archiveParentId }
+            : (n.heat ? n : { ...n, heat })
         })
       const visibleNodes = [...visibleRealNodes, ...archiveRootNodes]
-      const visibleIdSet = new Set(visibleNodes.map(n => n.id))
-      for (const o of openItems) visibleIdSet.add(o.id)
+      const visibleNodeIdSet = new Set(visibleNodes.map(n => n.id))
+
+      // Keep anchored opens beside their visible anchor nodes; gently cap unanchored free opens when > maxFreeOpenVisible
+      const anchoredVisibleOpens = []
+      const freeOpens = []
+      for (let i = 0; i < openItems.length; i++) {
+        const o = openItems[i]
+        if (o.anchorNodeId && visibleNodeIdSet.has(o.anchorNodeId)) {
+          anchoredVisibleOpens.push(o)
+        } else {
+          freeOpens.push({ item: o, idx: i, ts: Date.parse(o.createdAt || '') || 0 })
+        }
+      }
+
+      let visibleOpenItems = [...anchoredVisibleOpens]
+      let hiddenFreeOpenCount = 0
+      if (freeOpens.length > maxFreeOpenVisible) {
+        const sortedFree = [...freeOpens].sort((a, b) => (b.ts - a.ts) || (a.idx - b.idx))
+        hiddenFreeOpenCount = sortedFree.length - maxFreeOpenVisible
+        if (freeOpenExpanded) {
+          visibleOpenItems = [
+            ...anchoredVisibleOpens,
+            ...sortedFree.map(x => x.item),
+            {
+              id: 'open:more',
+              title: '收起灵感',
+              anchorNodeId: null,
+              isOpenOverflow: true,
+              overflowAction: 'collapse',
+              overflowCount: hiddenFreeOpenCount,
+            },
+          ]
+        } else {
+          visibleOpenItems = [
+            ...anchoredVisibleOpens,
+            ...sortedFree.slice(0, maxFreeOpenVisible).map(x => x.item),
+            {
+              id: 'open:more',
+              title: `+${hiddenFreeOpenCount} 条灵感`,
+              anchorNodeId: null,
+              isOpenOverflow: true,
+              overflowAction: 'expand',
+              overflowCount: hiddenFreeOpenCount,
+            },
+          ]
+        }
+      } else {
+        visibleOpenItems = [...anchoredVisibleOpens, ...freeOpens.map(x => x.item)]
+      }
+
+      const visibleIdSet = new Set(visibleNodeIdSet)
+      for (const o of visibleOpenItems) visibleIdSet.add(o.id)
       const visibleEdges = [
         ...edges.filter(e => visibleIdSet.has(e.from) && visibleIdSet.has(e.to)),
         ...archiveEdges.filter(e => visibleIdSet.has(e.from) && visibleIdSet.has(e.to)),
@@ -4163,13 +4338,15 @@ window.__ModuleLoader__.load({
         ? {
             ...snapshot,
             nodes: visibleNodes,
-            open: openItems,
+            open: visibleOpenItems,
             edges: visibleEdges,
           }
         : snapshot
 
       return {
         viewSnapshot,
+        heatById,
+        hiddenFreeOpenCount,
         descendantStats,
         hiddenNodeIds,
         effectiveCollapsedIds,
@@ -4807,6 +4984,10 @@ window.__ModuleLoader__.load({
       const [expandedOverrideIds, setExpandedOverrideIds] = useState(() => new Set())
       const [expandedRuleIds, setExpandedRuleIds] = useState(() => new Set())
       const [localCustomRules, setLocalCustomRules] = useState([])
+      const [freeOpenExpanded, setFreeOpenExpanded] = useState(false)
+      const [askDecisionTargetId, setAskDecisionTargetId] = useState(null)
+      const [askDecisionQuestion, setAskDecisionQuestion] = useState('')
+      const [askDecisionOptionsText, setAskDecisionOptionsText] = useState('')
       const [fxMap, setFxMap] = useState({})
       const [composerMode, setComposerMode] = useState(null)
       const [customRuling, setCustomRuling] = useState('')
@@ -5411,11 +5592,12 @@ window.__ModuleLoader__.load({
           expandedOverrideIds,
           expandedRuleIds,
           extraRuleDefs: localCustomRules,
+          freeOpenExpanded,
           foldCompletedRoots: true,
           foldRuleRoots: true,
           autoCollapseCompletedSubtrees: true,
         }),
-        [snapshot, collapsedIds, expandedOverrideIds, expandedRuleIds, localCustomRules],
+        [snapshot, collapsedIds, expandedOverrideIds, expandedRuleIds, localCustomRules, freeOpenExpanded],
       )
       const layout = useMemo(
         () => computeTreeLayout(canvasView.viewSnapshot, { direction: layoutDirection }),
@@ -6247,16 +6429,59 @@ window.__ModuleLoader__.load({
         )
       }
 
-      const handleAskDecision = async (node) => {
-        await runMutation(
+      useEffect(() => {
+        setAskDecisionTargetId(null)
+        setAskDecisionQuestion('')
+        setAskDecisionOptionsText('')
+      }, [selectedId, workspacePath])
+
+      const openAskDecisionForm = (node) => {
+        if (!node) return
+        setAskDecisionTargetId(node.id)
+        setAskDecisionQuestion(resolveDisplayDecisionQuestion(node) || '')
+        const existingOpts = Array.isArray(node.decisionOptions) && node.decisionOptions.length > 0
+          ? node.decisionOptions.map(o => o.label).filter(Boolean).join('\n')
+          : ''
+        setAskDecisionOptionsText(existingOpts)
+      }
+
+      const handleCancelAskDecision = () => {
+        setAskDecisionTargetId(null)
+        setAskDecisionQuestion('')
+        setAskDecisionOptionsText('')
+      }
+
+      const handleConfirmAskDecision = async (node) => {
+        const question = askDecisionQuestion.trim()
+        if (!node || !question) return
+        const optionLines = askDecisionOptionsText
+          .split('\n')
+          .map(line => line.trim())
+          .filter(Boolean)
+          .slice(0, 3)
+        const decisionOptions = optionLines.map((label, idx) => ({
+          id: `opt-${idx + 1}`,
+          label,
+          summary: '',
+          recommended: idx === 0,
+          effect: 'approve',
+        }))
+        const res = await runMutation(
           {
             action: 'update',
             id: node.id,
             status: 'needs_decision',
+            decisionQuestion: question,
+            ...(decisionOptions.length > 0 ? { decisionOptions } : {}),
             expectedEpoch: node.epoch,
           },
-          `🟠 「${node.title}」已挂起等待老板拍板`,
+          `🟠 「${node.title}」已提交老板拍板`,
         )
+        if (res) {
+          setAskDecisionTargetId(null)
+          setAskDecisionQuestion('')
+          setAskDecisionOptionsText('')
+        }
       }
 
       /* ---- Render Hover 3-line Boss Bubble (Viewport Space — Always Crisp & Zero-Overlap at Any Zoom!) ---- */
@@ -6880,8 +7105,9 @@ window.__ModuleLoader__.load({
                     h('button', {
                       type: 'button',
                       className: 'dsh-it-act-btn',
+                      'data-testid': 'btn-ask-decision',
                       disabled: busy,
-                      onClick: () => handleAskDecision(d),
+                      onClick: () => openAskDecisionForm(d),
                     }, '🟠 挂起待拍板'),
                   ),
 
@@ -6895,9 +7121,49 @@ window.__ModuleLoader__.load({
                     h('button', {
                       type: 'button',
                       className: 'dsh-it-act-btn',
+                      'data-testid': 'btn-ask-decision',
                       disabled: busy,
-                      onClick: () => handleAskDecision(d),
+                      onClick: () => openAskDecisionForm(d),
                     }, '🟠 请老板拍板'),
+                  ),
+
+                  askDecisionTargetId === d.id && d.status !== 'needs_decision' && h('div', {
+                    className: 'dsh-it-ask-decision-box',
+                    'data-testid': 'ask-decision-panel',
+                  },
+                    h('div', { className: 'dsh-it-ask-decision-title' }, '🟠 提交老板拍板（必填核心问题，防止空壳挂起）'),
+                    h('input', {
+                      type: 'text',
+                      className: 'dsh-it-ask-decision-input',
+                      'data-testid': 'ask-decision-question-input',
+                      placeholder: '必填：一句话写清待拍板的分歧或核心决定…',
+                      value: askDecisionQuestion,
+                      onChange: (e) => setAskDecisionQuestion(e.target.value),
+                    }),
+                    h('textarea', {
+                      className: 'dsh-it-ask-decision-textarea',
+                      'data-testid': 'ask-decision-options-input',
+                      placeholder: '可选：每行写 1 个备选方案（最多 3 个，留空则由老板直接拍板）',
+                      value: askDecisionOptionsText,
+                      onChange: (e) => setAskDecisionOptionsText(e.target.value),
+                    }),
+                    h('div', { className: 'dsh-it-ask-decision-hint' }, '填写核心待决问题后才允许提交，避免误触空壳写库。'),
+                    h('div', { className: 'dsh-it-btn-row' },
+                      h('button', {
+                        type: 'button',
+                        className: 'dsh-it-act-btn primary',
+                        'data-testid': 'btn-confirm-ask-decision',
+                        disabled: busy || !askDecisionQuestion.trim(),
+                        onClick: () => handleConfirmAskDecision(d),
+                      }, '确认提交拍板'),
+                      h('button', {
+                        type: 'button',
+                        className: 'dsh-it-act-btn',
+                        'data-testid': 'btn-cancel-ask-decision',
+                        disabled: busy,
+                        onClick: handleCancelAskDecision,
+                      }, '取消'),
+                    ),
                   ),
 
                   latestInsp && h('div', {
@@ -7867,6 +8133,8 @@ window.__ModuleLoader__.load({
             : []
           const hasLiveRunningSession = liveRunningBindings.length > 0
 
+          const nodeHeat = n.heat || canvasView.heatById?.get(n.id) || 'cold'
+
           return h('div', {
             key: n.id,
             className: `dsh-it-node${isRoot ? ' is-root' : ''}${hasLiveRunningSession ? ' is-live-running' : ''}${isDimmed ? ' is-dimmed' : ''}${isFocused ? ' is-focused' : ''}${isSelected ? ' is-selected' : ''}`,
@@ -7874,6 +8142,7 @@ window.__ModuleLoader__.load({
             'data-it-root': isRoot ? 'true' : undefined,
             'data-node-id': n.id,
             'data-node-status': n.status,
+            'data-heat': nodeHeat,
             'data-live-running': hasLiveRunningSession ? 'true' : undefined,
             'data-collapsed': isCollapsed ? 'true' : undefined,
             style: { left: `${pos[0]}px`, top: `${pos[1]}px` },
@@ -7984,6 +8253,35 @@ window.__ModuleLoader__.load({
         ...visibleOpenItems.map(o => {
           const pos = layout.positions[o.id]
           if (!pos) return null
+          if (o.isOpenOverflow) {
+            return h('div', {
+              key: o.id,
+              className: 'dsh-it-node',
+              'data-it-visual': 'open',
+              'data-open-overflow': o.overflowAction || 'expand',
+              'data-testid': 'btn-open-overflow',
+              style: { left: `${pos[0]}px`, top: `${pos[1]}px` },
+              tabIndex: 0,
+              role: 'button',
+              'aria-label': o.overflowAction === 'collapse' ? '收起多余开放灵感' : `展开其余 ${o.overflowCount} 条开放灵感`,
+              onPointerDown: (ev) => ev.stopPropagation(),
+              onClick: (ev) => {
+                ev.stopPropagation()
+                setHoveredId(null)
+                setFreeOpenExpanded(prev => !prev)
+              },
+              onKeyDown: (ev) => {
+                if (ev.key === 'Enter' || ev.key === ' ') {
+                  ev.preventDefault()
+                  setFreeOpenExpanded(prev => !prev)
+                }
+              },
+            },
+              h('div', { className: 'dsh-it-open-cloud is-overflow-pill' },
+                h('span', null, o.title),
+              ),
+            )
+          }
           const isSelected = selectedId === o.id
           const matchesFilter = filterStatus ? filterStatus === 'open' : true
           const matchesSearch = searchMatches ? searchMatches.set.has(o.id) : true
@@ -8034,6 +8332,7 @@ window.__ModuleLoader__.load({
         effectiveCollapsedIds,
         autoCollapsedIds,
         sessionBindings,
+        canvasView.heatById,
         toggleRuleExpandedOnCanvas,
         jumpToSession,
         toggleCollapseNode,
@@ -8533,6 +8832,8 @@ window.__ModuleLoader__.load({
         computeTreeLayout,
         computeTreeLayoutLR,
         CLIENT_BUILTIN_RULE_ROOTS,
+        MAX_FREE_OPEN_VISIBLE,
+        computeClientNodeHeatMap,
         evaluateClientRuleRoots,
         buildCanvasViewSnapshot,
         formatEvidenceList,

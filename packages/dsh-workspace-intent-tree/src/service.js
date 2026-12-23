@@ -9,6 +9,7 @@ import {
   assertExpectedEpoch,
   assertNodeExists,
   buildNodeReadEntry,
+  buildOpenReadEntry,
   buildRuleRootReadEntry,
   buildSnapshot,
   ensureWorkspaceLedger,
@@ -703,28 +704,55 @@ export class IntentTreeService {
     if (action === 'read') {
       const ruleRootId = String(args.ruleRootId ?? args.ruleId ?? '').trim()
       const singleId = String(args.nodeId ?? args.id ?? '').trim()
-      const hasBatch = Array.isArray(args.nodeIds)
-      const requestedIds = []
-      const seen = new Set()
-      const pushId = (raw) => {
+      const explicitOpenId = String(args.openId ?? '').trim()
+      const hasNodeBatch = Array.isArray(args.nodeIds)
+      const hasOpenBatch = Array.isArray(args.openIds)
+
+      const requestedNodeIds = []
+      const seenNodeIds = new Set()
+      const requestedOpenIds = []
+      const seenOpenIds = new Set()
+
+      const isOpenStyleId = (id) => /^O-/i.test(id)
+      const pushNodeId = (raw) => {
         const clean = String(raw ?? '').trim()
-        if (!clean || seen.has(clean)) return
-        seen.add(clean)
-        requestedIds.push(clean)
+        if (!clean || clean.startsWith('rule:')) return
+        if (isOpenStyleId(clean)) {
+          if (!seenOpenIds.has(clean)) {
+            seenOpenIds.add(clean)
+            requestedOpenIds.push(clean)
+          }
+          return
+        }
+        if (!seenNodeIds.has(clean)) {
+          seenNodeIds.add(clean)
+          requestedNodeIds.push(clean)
+        }
       }
-      if (singleId && !singleId.startsWith('rule:')) pushId(singleId)
-      if (hasBatch) {
-        for (const item of args.nodeIds) pushId(item)
+      const pushOpenId = (raw) => {
+        const clean = String(raw ?? '').trim()
+        if (!clean || seenOpenIds.has(clean)) return
+        seenOpenIds.add(clean)
+        requestedOpenIds.push(clean)
+      }
+
+      if (singleId && !singleId.startsWith('rule:')) pushNodeId(singleId)
+      if (hasNodeBatch) {
+        for (const item of args.nodeIds) pushNodeId(item)
+      }
+      if (explicitOpenId) pushOpenId(explicitOpenId)
+      if (hasOpenBatch) {
+        for (const item of args.openIds) pushOpenId(item)
       }
       const effectiveRuleRootId = ruleRootId || (singleId.startsWith('rule:') ? singleId : '')
 
-      if (requestedIds.length === 0 && !effectiveRuleRootId) {
-        throw new IntentTreeError('INVALID_INPUT', 'read requires id, nodeId, nodeIds[], or ruleRootId')
+      if (requestedNodeIds.length === 0 && requestedOpenIds.length === 0 && !effectiveRuleRootId) {
+        throw new IntentTreeError('INVALID_INPUT', 'read requires id, nodeId, nodeIds[], openId, openIds[], or ruleRootId')
       }
 
       const fullSnapshot = loadWorkspaceSnapshot(workspacePath)
 
-      if (effectiveRuleRootId && requestedIds.length === 0) {
+      if (effectiveRuleRootId && requestedNodeIds.length === 0 && requestedOpenIds.length === 0) {
         const ruleRoot = buildRuleRootReadEntry(fullSnapshot, effectiveRuleRootId)
         if (!ruleRoot) {
           throw new IntentTreeError('UNKNOWN_RULE_ROOT', `Rule root "${effectiveRuleRootId}" not found in this workspace`)
@@ -743,30 +771,64 @@ export class IntentTreeService {
       const includeCompletedChildren = Boolean(args.includeCompletedChildren)
       const items = []
       const missingIds = []
-      for (const targetId of requestedIds) {
+      for (const targetId of requestedNodeIds) {
         const entry = buildNodeReadEntry(fullSnapshot, targetId, { depth, includeCompletedChildren })
         if (entry) {
           items.push(entry)
         } else {
-          missingIds.push(targetId)
+          // Fallback: if caller passed a non-O- prefixed open ID via nodeId/id, try open lookup
+          const openFallback = buildOpenReadEntry(fullSnapshot, targetId)
+          if (openFallback) {
+            if (!seenOpenIds.has(targetId)) {
+              seenOpenIds.add(targetId)
+              requestedOpenIds.push(targetId)
+            }
+          } else {
+            missingIds.push(targetId)
+          }
         }
       }
 
-      if (items.length === 0) {
+      const openItems = []
+      const missingOpenIds = []
+      for (const targetOpenId of requestedOpenIds) {
+        const entry = buildOpenReadEntry(fullSnapshot, targetOpenId)
+        if (entry) {
+          openItems.push(entry)
+        } else {
+          missingOpenIds.push(targetOpenId)
+        }
+      }
+
+      if (items.length === 0 && openItems.length === 0) {
+        if (requestedOpenIds.length > 0 && requestedNodeIds.length === 0) {
+          throw new IntentTreeError(
+            'UNKNOWN_OPEN',
+            `Open idea ${requestedOpenIds.length === 1 ? `"${requestedOpenIds[0]}"` : `[${requestedOpenIds.join(', ')}]`} not found in this workspace`,
+            { missingOpenIds },
+          )
+        }
         throw new IntentTreeError(
           'UNKNOWN_NODE',
-          `Node ${requestedIds.length === 1 ? `"${requestedIds[0]}"` : `[${requestedIds.join(', ')}]`} not found in this workspace`,
-          { missingIds },
+          `Node ${requestedNodeIds.length === 1 ? `"${requestedNodeIds[0]}"` : `[${requestedNodeIds.join(', ')}]`} not found in this workspace`,
+          { missingIds, ...(missingOpenIds.length > 0 ? { missingOpenIds } : {}) },
         )
       }
 
-      const singleConveniences = requestedIds.length === 1 && items.length === 1
+      const singleConveniences = requestedNodeIds.length === 1 && items.length === 1
         ? {
             node: items[0].node,
             ancestors: items[0].ancestors,
             backlinks: items[0].backlinks,
             referencedAccepted: items[0].referencedAccepted,
             ...(items[0].children !== undefined ? { children: items[0].children, childStats: items[0].childStats } : {}),
+          }
+        : {}
+
+      const singleOpenConvenience = requestedOpenIds.length === 1 && openItems.length === 1
+        ? {
+            open: openItems[0].open,
+            ...(openItems[0].anchorNode ? { anchorNode: openItems[0].anchorNode } : {}),
           }
         : {}
 
@@ -779,9 +841,12 @@ export class IntentTreeService {
         workspacePath: fullSnapshot.workspacePath,
         revision: fullSnapshot.revision,
         ...singleConveniences,
+        ...singleOpenConvenience,
         ...(ruleRoot ? { ruleRoot } : {}),
-        items,
+        ...(items.length > 0 || requestedNodeIds.length > 0 ? { items } : {}),
+        ...(openItems.length > 0 ? { openItems } : {}),
         ...(missingIds.length > 0 ? { missingIds } : {}),
+        ...(missingOpenIds.length > 0 ? { missingOpenIds } : {}),
       }
     }
 
@@ -1382,15 +1447,22 @@ export class IntentTreeService {
           holderLabel: args.holderLabel ? normalizeText(args.holderLabel, { maxLen: 60 }) : `${holder} 施工中`,
           status,
         }
-        if (args.decisionQuestion !== undefined || args.question !== undefined) {
-          const dq = normalizeText(args.decisionQuestion ?? args.question ?? '', { maxLen: 240 })
-          assignPayload.decisionQuestion = dq
-          if (status === 'needs_decision') assignPayload.needsDecision = dq || node.summary || node.title
-        } else if (status === 'needs_decision') {
-          assignPayload.needsDecision = normalizeText(args.needsDecision ?? node.decisionQuestion ?? node.needsDecision ?? node.summary ?? node.title, { maxLen: 240 })
-        }
-        if (args.decisionOptions !== undefined) {
-          assignPayload.decisionOptions = normalizeDecisionOptions(args.decisionOptions)
+        const leavingNeedsDecision = node.status === 'needs_decision' && status !== 'needs_decision'
+        if (leavingNeedsDecision) {
+          assignPayload.needsDecision = null
+          assignPayload.decisionQuestion = ''
+          assignPayload.decisionOptions = []
+        } else {
+          if (args.decisionQuestion !== undefined || args.question !== undefined) {
+            const dq = normalizeText(args.decisionQuestion ?? args.question ?? '', { maxLen: 240 })
+            assignPayload.decisionQuestion = dq
+            if (status === 'needs_decision') assignPayload.needsDecision = dq || node.summary || node.title
+          } else if (status === 'needs_decision') {
+            assignPayload.needsDecision = normalizeText(args.needsDecision ?? node.decisionQuestion ?? node.needsDecision ?? node.summary ?? node.title, { maxLen: 240 })
+          }
+          if (args.decisionOptions !== undefined) {
+            assignPayload.decisionOptions = normalizeDecisionOptions(args.decisionOptions)
+          }
         }
         return {
           event: {
@@ -1485,9 +1557,14 @@ export class IntentTreeService {
               ? patch.decisionQuestion
               : (args.needsDecision !== undefined ? normalizeText(args.needsDecision, { maxLen: 240 }) : '')
             patch.needsDecision = explicitQ || node.decisionQuestion || node.needsDecision || node.summary || node.title
+          } else if (node.status === 'needs_decision') {
+            // Automatically clear stale decision fields when leaving needs_decision
+            patch.needsDecision = null
+            patch.decisionQuestion = ''
+            patch.decisionOptions = []
           }
         }
-        if (args.needsDecision !== undefined) {
+        if (args.needsDecision !== undefined && !(node.status === 'needs_decision' && patch.status && patch.status !== 'needs_decision')) {
           patch.needsDecision = args.needsDecision ? normalizeText(args.needsDecision, { maxLen: 240 }) : null
           if (patch.decisionQuestion === undefined && args.needsDecision) {
             patch.decisionQuestion = normalizeText(args.needsDecision, { maxLen: 240 })
@@ -1961,6 +2038,20 @@ export class IntentTreeService {
         const node = state.nodesById.get(insp.nodeId)
         const isBoss = actorRole === 'user' || actorRole === 'boss'
 
+        const rawArchivedBy = args.archivedBy !== undefined && args.archivedBy !== null
+          ? String(args.archivedBy).trim()
+          : ''
+        const rawTakeoverReason = args.takeoverReason !== undefined && args.takeoverReason !== null
+          ? String(args.takeoverReason).trim()
+          : ''
+        const requestedFallbackArchive = Boolean(rawArchivedBy && (rawTakeoverReason || args.fallbackArchive === true))
+        const isSessionMismatch = Boolean(insp.inspectorSessionId && actor && actor !== insp.inspectorSessionId)
+
+        let usedFallbackArchive = false
+        let archivedBy = null
+        let takeoverReason = null
+        let archivedAt = null
+
         if (!isBoss) {
           if (node?.holder && actor === node.holder && actor !== insp.inspectorSessionId) {
             throw new IntentTreeError(
@@ -1969,22 +2060,38 @@ export class IntentTreeService {
               { inspectionId, nodeId: insp.nodeId, actor },
             )
           }
-          if (insp.inspectorSessionId && actor && actor !== insp.inspectorSessionId) {
-            throw new IntentTreeError(
-              'FORBIDDEN_INSPECT_COMPLETE',
-              `督察单 ${inspectionId} 仅允许独立督察会话 ${insp.inspectorSessionId} 回写，拒绝 ${actor}`,
-              { inspectionId, expectedSessionId: insp.inspectorSessionId, actor },
-            )
+          if (isSessionMismatch) {
+            if (requestedFallbackArchive && insp.status === 'pending') {
+              usedFallbackArchive = true
+            } else {
+              throw new IntentTreeError(
+                'FORBIDDEN_INSPECT_COMPLETE',
+                `督察单 ${inspectionId} 仅允许独立督察会话 ${insp.inspectorSessionId} 回写，拒绝 ${actor}`,
+                { inspectionId, expectedSessionId: insp.inspectorSessionId, actor },
+              )
+            }
           }
+        } else if (requestedFallbackArchive && insp.status === 'pending') {
+          usedFallbackArchive = true
         }
 
         const reportPathCandidate = args.reportPath ?? args.path ?? insp.reportPath
         let finalReportPath = insp.reportPath
-        if (nextStatus === 'completed') {
+        if (nextStatus === 'completed' || usedFallbackArchive) {
+          // Strict disk check: fallback archival MUST also verify an existing non-empty report file on disk
           const checked = verifyInspectionReportFile(meta, reportPathCandidate)
           finalReportPath = checked.relPath
         } else if (reportPathCandidate) {
           finalReportPath = String(reportPathCandidate).trim()
+        }
+
+        if (usedFallbackArchive) {
+          archivedBy = normalizeText(rawArchivedBy, { maxLen: 80, field: 'archivedBy', required: true })
+          takeoverReason = normalizeText(
+            rawTakeoverReason || '原督察会话已不可继续，已核验落盘报告归档',
+            { maxLen: 240, field: 'takeoverReason' },
+          )
+          archivedAt = new Date().toISOString()
         }
 
         const summary = normalizeText(
@@ -2003,7 +2110,15 @@ export class IntentTreeService {
               summary,
               verdict,
               completedAt: new Date().toISOString(),
-              completedBy: actor,
+              completedBy: usedFallbackArchive ? archivedBy : actor,
+              ...(usedFallbackArchive
+                ? {
+                    archivedBy,
+                    takeoverReason,
+                    archivedAt,
+                    fallbackArchived: true,
+                  }
+                : {}),
               ...(nextStatus === 'failed' && args.errorMessage
                 ? { errorMessage: normalizeText(args.errorMessage, { maxLen: 240 }) }
                 : {}),
@@ -2017,6 +2132,14 @@ export class IntentTreeService {
             summary,
             verdict,
             inspectorSessionId: insp.inspectorSessionId,
+            ...(usedFallbackArchive
+              ? {
+                  archivedBy,
+                  takeoverReason,
+                  archivedAt,
+                  fallbackArchived: true,
+                }
+              : {}),
           },
         }
       })
