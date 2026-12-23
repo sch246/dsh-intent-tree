@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-guild
+      name: '@local/dsh-guild'
+      config: {}

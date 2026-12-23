@@ -1,0 +1,3590 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import vm from 'node:vm'
+
+import { apply as applyIntentTreePlugin } from '../index.js'
+import { IntentTreeService } from '../src/service.js'
+import { loadWorkspaceSnapshot, projectSnapshot, evaluateRuleRoots } from '../src/ledger.js'
+import { BUILTIN_RULE_ROOTS } from '../src/schema.js'
+import { registerIntentTreeTool } from '../src/host/tools.js'
+import { registerIntentTreeHttpRoutes, UI_TOKEN_HEADER } from '../src/host/http.js'
+import { registerIntentTreePrompt, INTENT_TREE_PROMPT_SECTION_NAME } from '../src/host/prompt.js'
+
+function mkWorkspace(prefix = 'it-ws-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+}
+
+function createFakeSessionController({ failPromptFor = new Set(), createdPrefix = 'session-insp-' } = {}) {
+  let seq = 0
+  const createdSessions = []
+  const renamedSessions = []
+  const promptedMessages = []
+
+  const controller = {
+    async create(req) {
+      seq += 1
+      const sessionId = `${createdPrefix}${seq}`
+      createdSessions.push({ sessionId, req })
+      return { sessionId }
+    },
+    async rename(req) {
+      renamedSessions.push(req)
+      return { title: req.title, seq: 1 }
+    },
+    async prompt(req, signal) {
+      // Mirror real DSH SessionController.prompt(request, signal) which calls signal.throwIfAborted()
+      assert.ok(signal && typeof signal.throwIfAborted === 'function', 'sessionController.prompt must receive an AbortSignal')
+      signal.throwIfAborted()
+      if (failPromptFor.has(req.sessionId)) {
+        throw new Error(`session "${req.sessionId}" not found or inactive`)
+      }
+      promptedMessages.push(req)
+      return { accepted: true }
+    },
+  }
+
+  return { controller, createdSessions, renamedSessions, promptedMessages }
+}
+
+test('1. Idempotent .intent-tree/ initialization & snapshot auto-rebuild from event log', async () => {
+  const ws = mkWorkspace()
+  try {
+    fs.writeFileSync(path.join(ws, 'app.js'), 'console.log("business source")\n', 'utf8')
+
+    const service = new IntentTreeService({ defaultWorkspace: ws })
+    const s1 = await service.execute({ action: 'snapshot', workspace: ws, actorRole: 'user' })
+    assert.equal(s1.ok, true)
+    assert.equal(s1.snapshot.initialized, true)
+    assert.equal(s1.snapshot.revision, 0)
+    assert.equal(fs.existsSync(path.join(ws, '.intent-tree', 'ledger.events.jsonl')), true)
+    assert.equal(fs.existsSync(path.join(ws, '.intent-tree', 'snapshot.json')), true)
+    assert.equal(fs.existsSync(path.join(ws, '.intent-tree', 'app.js')), false)
+
+    const s2 = await service.execute({ action: 'snapshot', workspace: ws, actorRole: 'user' })
+    assert.equal(s2.snapshot.initialized, false)
+    assert.equal(s2.snapshot.workspaceId, s1.snapshot.workspaceId)
+
+    const created = await service.execute({
+      action: 'create',
+      workspace: ws,
+      title: '根节点',
+      summary: '验证事件重放重建快照',
+      actorRole: 'user',
+    })
+    assert.equal(created.snapshot.revision, 1)
+
+    fs.unlinkSync(path.join(ws, '.intent-tree', 'snapshot.json'))
+    const rebuilt = loadWorkspaceSnapshot(ws)
+    assert.equal(rebuilt.revision, 1)
+    assert.equal(rebuilt.nodes.length, 1)
+    assert.equal(rebuilt.nodes[0].title, '根节点')
+    assert.equal(fs.existsSync(path.join(ws, '.intent-tree', 'snapshot.json')), true)
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('2. Catnest compatibility: reuses existing open/, reads logs/inbox-*.md and read-only canon/', async () => {
+  const ws = mkWorkspace('it-catnest-')
+  try {
+    fs.mkdirSync(path.join(ws, '.catnest', 'open'), { recursive: true })
+    fs.mkdirSync(path.join(ws, '.catnest', 'logs'), { recursive: true })
+    fs.mkdirSync(path.join(ws, '.catnest', 'canon'), { recursive: true })
+    fs.writeFileSync(path.join(ws, '.catnest', 'boot.md'), '# boot\n', 'utf8')
+    fs.writeFileSync(path.join(ws, '.catnest', 'open', 'idea-1.md'), '# 远期灵感\n保持开放态\n', 'utf8')
+    fs.writeFileSync(path.join(ws, '.catnest', 'logs', 'inbox-20261221.md'), '- 收件箱观察记录\n', 'utf8')
+    fs.writeFileSync(path.join(ws, '.catnest', 'canon', 'rules.md'), '# Canon Rule\n不可被 worker 篡改\n', 'utf8')
+
+    const service = new IntentTreeService({ defaultWorkspace: ws })
+    const snapRes = await service.execute({ action: 'snapshot', workspace: ws, actorRole: 'user' })
+    assert.equal(snapRes.snapshot.catnestCompat.detected, true)
+    assert.equal(snapRes.snapshot.catnestCompat.usesCatnestOpen, true)
+    assert.equal(snapRes.snapshot.open.length, 1)
+    assert.equal(snapRes.snapshot.open[0].title, '远期灵感')
+    assert.equal(snapRes.snapshot.inbox.length, 1)
+
+    const openAdd = await service.execute({
+      action: 'open',
+      workspace: ws,
+      title: '新火花',
+      text: '追加进既有 catnest open',
+      actorRole: 'user',
+    })
+    assert.equal(openAdd.result.path.startsWith('.catnest/open/'), true)
+    assert.equal(fs.existsSync(path.join(ws, '.intent-tree', 'open')), false)
+
+    const canon = await service.execute({ action: 'canon', workspace: ws, actorRole: 'agent' })
+    assert.equal(canon.canon.readOnly, true)
+    assert.equal(canon.canon.items.length, 1)
+    await assert.rejects(
+      () => service.execute({ action: 'canon', workspace: ws, content: 'hack', actorRole: 'agent' }),
+      (err) => err.code === 'FORBIDDEN_CANON_WRITE',
+    )
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('3. Dependency validation rejects self, duplicate, dangling, and multi-hop cycles', async () => {
+  const ws = mkWorkspace('it-deps-')
+  try {
+    const service = new IntentTreeService({ defaultWorkspace: ws })
+    const a = await service.execute({ action: 'create', workspace: ws, id: 'N-A', title: '节点A', actorRole: 'user' })
+    const b = await service.execute({ action: 'create', workspace: ws, id: 'N-B', title: '节点B', dependsOn: ['N-A'], actorRole: 'user' })
+    const c = await service.execute({ action: 'create', workspace: ws, id: 'N-C', title: '节点C', dependsOn: ['N-B'], actorRole: 'user' })
+    assert.equal(a.ok && b.ok && c.ok, true)
+
+    await assert.rejects(
+      () => service.execute({ action: 'update', workspace: ws, id: 'N-A', dependsOn: ['N-A'], actorRole: 'user' }),
+      (err) => err.code === 'DEPENDENCY_SELF',
+    )
+    await assert.rejects(
+      () => service.execute({ action: 'create', workspace: ws, title: '重复依赖', dependsOn: ['N-A', 'N-A'], actorRole: 'user' }),
+      (err) => err.code === 'DEPENDENCY_DUPLICATE',
+    )
+    await assert.rejects(
+      () => service.execute({ action: 'create', workspace: ws, title: '悬空依赖', dependsOn: ['N-NOPE'], actorRole: 'user' }),
+      (err) => err.code === 'DEPENDENCY_MISSING',
+    )
+    await assert.rejects(
+      () => service.execute({ action: 'update', workspace: ws, id: 'N-A', dependsOn: ['N-C'], actorRole: 'user' }),
+      (err) => err.code === 'DEPENDENCY_CYCLE',
+    )
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('4. Boss decide preserves immutable userQuote, unlocks downstream, and notifies holder sessions honestly', async () => {
+  const ws = mkWorkspace('it-decide-')
+  try {
+    const fakeSc = createFakeSessionController({ failPromptFor: new Set(['sess-dead-99']) })
+    const fakeCtx = { get: (name) => (name === 'sessionController' ? fakeSc.controller : undefined) }
+    const service = new IntentTreeService({ ctx: fakeCtx, defaultWorkspace: ws })
+
+    await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-28',
+      title: '28槽上限?',
+      userQuote: '先看自然衰减效果，不要写死上限。',
+      decisionOnly: true,
+      status: 'needs_decision',
+      holder: 'sess-holder-1',
+      restricted: true,
+      actorRole: 'agent',
+    })
+    const verifyRes = await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-ver',
+      title: '实机整体验证',
+      dependsOn: ['N-28'],
+      holder: 'sess-downstream-2',
+      status: 'debt',
+      actorRole: 'agent',
+    })
+    assert.equal(verifyRes.snapshot.nodes.find(n => n.id === 'N-ver').status, 'blocked')
+
+    // AI cannot spoof boss decide
+    await assert.rejects(
+      () => service.execute({
+        action: 'decide',
+        workspace: ws,
+        id: 'N-28',
+        decideAction: 'approve_unrestricted',
+        actor: 'agent-1',
+        actorRole: 'agent',
+      }),
+      (err) => err.code === 'FORBIDDEN_DECIDE',
+    )
+
+    // Boss decides -> notifies BOTH target holder & newly unlocked downstream holder!
+    const decided = await service.execute({
+      action: 'decide',
+      workspace: ws,
+      id: 'N-28',
+      decideAction: 'approve_unrestricted',
+      actor: 'boss',
+      actorRole: 'user',
+    })
+    assert.equal(decided.notifyStatus, 'notified')
+    assert.equal(decided.notifiedSessionId, 'sess-holder-1')
+    assert.equal(decided.notifications.length, 2)
+    assert.equal(fakeSc.promptedMessages.length, 2)
+    assert.deepEqual(
+      fakeSc.promptedMessages.map(m => m.sessionId).sort(),
+      ['sess-downstream-2', 'sess-holder-1'],
+    )
+    assert.match(fakeSc.promptedMessages[0].content[0].text, /老板裁决通知/)
+    assert.match(fakeSc.promptedMessages[0].content[0].text, /N-ver/)
+
+    const n28 = decided.snapshot.nodes.find(n => n.id === 'N-28')
+    const nVerAfter = decided.snapshot.nodes.find(n => n.id === 'N-ver')
+    assert.equal(n28.status, 'accepted')
+    assert.equal(n28.userQuote, '先看自然衰减效果，不要写死上限。')
+    assert.equal(n28.latestDecision.notifyStatus, 'notified')
+    assert.equal(nVerAfter.status, 'debt')
+    assert.deepEqual(nVerAfter.unmetDependencies, [])
+
+    // Inactive holder session -> honestly records session_inactive without crashing
+    await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-dead',
+      title: '离线持票节点',
+      holder: 'sess-dead-99',
+      status: 'needs_decision',
+      actorRole: 'agent',
+    })
+    const deadDec = await service.execute({
+      action: 'decide',
+      workspace: ws,
+      id: 'N-dead',
+      decideAction: 'keep_limit',
+      actor: 'boss',
+      actorRole: 'user',
+    })
+    assert.equal(deadDec.notifyStatus, 'session_inactive')
+    assert.equal(deadDec.notifiedSessionId, 'sess-dead-99')
+    const nDead = deadDec.snapshot.nodes.find(n => n.id === 'N-dead')
+    assert.equal(nDead.status, 'running')
+    assert.equal(nDead.decisionApproved, true)
+
+    // No holder -> honestly records no_holder
+    await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-noholder',
+      title: '无持票节点',
+      status: 'needs_decision',
+      actorRole: 'agent',
+    })
+    const noHolderDec = await service.execute({
+      action: 'decide',
+      workspace: ws,
+      id: 'N-noholder',
+      decideAction: 'keep_limit',
+      actor: 'boss',
+      actorRole: 'user',
+    })
+    assert.equal(noHolderDec.notifyStatus, 'no_holder')
+    assert.equal(noHolderDec.notifiedSessionId, null)
+    assert.equal(noHolderDec.snapshot.nodes.find(n => n.id === 'N-noholder').status, 'running')
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('5. Finish enforces holder/deps/children/decision invariants AND verifiable external evidence (files or completed inspectionId)', async () => {
+  const ws = mkWorkspace('it-invariants-')
+  try {
+    const fakeSc = createFakeSessionController()
+    const fakeCtx = { get: (name) => (name === 'sessionController' ? fakeSc.controller : undefined) }
+    const service = new IntentTreeService({ ctx: fakeCtx, defaultWorkspace: ws })
+
+    await service.execute({ action: 'create', workspace: ws, id: 'N-P', title: '父节点', holder: 'worker-A', status: 'running', actorRole: 'agent' })
+    await service.execute({ action: 'create', workspace: ws, id: 'N-C', title: '子节点', parentId: 'N-P', holder: 'worker-B', status: 'running', actorRole: 'agent' })
+    await service.execute({ action: 'create', workspace: ws, id: 'N-D', title: '下游节点', dependsOn: ['N-C'], holder: 'worker-C', status: 'running', actorRole: 'agent' })
+
+    // Create real evidence files and an empty decoy file
+    fs.mkdirSync(path.join(ws, 'proofs'), { recursive: true })
+    fs.writeFileSync(path.join(ws, 'proofs', 'test-output.txt'), '45/45 passed\n', 'utf8')
+    fs.writeFileSync(path.join(ws, 'proofs', 'empty.txt'), '   \n', 'utf8')
+    fs.writeFileSync(path.join(ws, 'proofs', 'screen.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]))
+
+    // Invariant 1: wrong holder cannot finish
+    await assert.rejects(
+      () => service.execute({ action: 'finish', workspace: ws, id: 'N-C', reply: 'done', evidence: 'proofs/test-output.txt', actor: 'worker-X', actorRole: 'agent' }),
+      (err) => err.code === 'NOT_HOLDER',
+    )
+
+    // Invariant 2a: unfinished children block parent finish
+    await assert.rejects(
+      () => service.execute({ action: 'finish', workspace: ws, id: 'N-P', reply: 'done', evidence: 'proofs/test-output.txt', actor: 'worker-A', actorRole: 'agent' }),
+      (err) => err.code === 'UNFINISHED_CHILDREN',
+    )
+
+    // Invariant 2b: unmet hard dependency blocks downstream finish
+    await assert.rejects(
+      () => service.execute({ action: 'finish', workspace: ws, id: 'N-D', reply: 'done', evidence: 'proofs/test-output.txt', actor: 'worker-C', actorRole: 'agent' }),
+      (err) => err.code === 'DEPENDENCY_UNMET',
+    )
+
+    // Invariant 3a: [UNCLOSED] in reply blocks finish
+    await assert.rejects(
+      () => service.execute({ action: 'finish', workspace: ws, id: 'N-C', reply: '[UNCLOSED] 还有未闭合问题', evidence: 'proofs/test-output.txt', actor: 'worker-B', actorRole: 'agent' }),
+      (err) => err.code === 'UNRESOLVED_DECISION',
+    )
+
+    // Invariant 3b: undeclared/unauthorized restrictions block agent finish
+    await assert.rejects(
+      () => service.execute({
+        action: 'finish',
+        workspace: ws,
+        id: 'N-C',
+        reply: '加了个保护上限',
+        evidence: 'proofs/test-output.txt',
+        hasUnauthorizedRestrictions: true,
+        actor: 'worker-B',
+        actorRole: 'agent',
+      }),
+      (err) => err.code === 'UNDECLARED_RESTRICTIONS',
+    )
+
+    // Invariant 4: External evidence checks — reject empty, purely verbal, nonexistent, empty file, or path traversal
+    await assert.rejects(
+      () => service.execute({ action: 'finish', workspace: ws, id: 'N-C', reply: '口头宣称完成', actor: 'worker-B', actorRole: 'agent' }),
+      (err) => err.code === 'EVIDENCE_REQUIRED',
+    )
+    await assert.rejects(
+      () => service.execute({ action: 'finish', workspace: ws, id: 'N-C', reply: 'done', evidence: 'test:1', actor: 'worker-B', actorRole: 'agent' }),
+      (err) => err.code === 'EVIDENCE_REQUIRED',
+    )
+    await assert.rejects(
+      () => service.execute({ action: 'finish', workspace: ws, id: 'N-C', reply: 'done', evidence: 'proofs/empty.txt', actor: 'worker-B', actorRole: 'agent' }),
+      (err) => err.code === 'EVIDENCE_REQUIRED',
+    )
+    await assert.rejects(
+      () => service.execute({ action: 'finish', workspace: ws, id: 'N-C', reply: 'done', evidence: '../etc/passwd', actor: 'worker-B', actorRole: 'agent' }),
+      (err) => err.code === 'EVIDENCE_REQUIRED',
+    )
+
+    // Real non-empty screenshot / test output file passes and unlocks downstream!
+    const finC = await service.execute({
+      action: 'finish',
+      workspace: ws,
+      id: 'N-C',
+      reply: '已完成并留存截图与测试输出',
+      evidence: 'proofs/screen.png, proofs/test-output.txt:1',
+      actor: 'worker-B',
+      actorRole: 'agent',
+    })
+    assert.equal(finC.snapshot.nodes.find(n => n.id === 'N-C').status, 'accepted')
+    assert.equal(finC.snapshot.nodes.find(n => n.id === 'N-D').status, 'running')
+    assert.equal(finC.result.verifiedEvidence.length >= 2, true)
+
+    // Parent finish via completed independent inspectionId (pending inspection must NOT count!)
+    const inspPending = await service.execute({ action: 'inspect', workspace: ws, id: 'N-P', actor: 'boss', actorRole: 'user' })
+    const inspId = inspPending.result.inspectionId
+    const inspSid = inspPending.result.inspectorSessionId
+    const inspReportPath = inspPending.result.reportPath
+
+    // Pending inspection cannot be used as finish evidence
+    await assert.rejects(
+      () => service.execute({ action: 'finish', workspace: ws, id: 'N-P', reply: '父项收口', inspectionId: inspId, actor: 'worker-A', actorRole: 'agent' }),
+      (err) => err.code === 'EVIDENCE_REQUIRED',
+    )
+
+    // Inspector writes real report on disk and completes inspection
+    fs.writeFileSync(path.join(ws, inspReportPath), '# 独立督察报告\n\nPASS: 子项已验收，无未授权限制。\n', 'utf8')
+    await service.execute({
+      action: 'complete_inspect',
+      workspace: ws,
+      inspectionId: inspId,
+      reportPath: inspReportPath,
+      summary: 'PASS：全部核查通过',
+      actor: inspSid,
+      actorRole: 'agent',
+    })
+
+    // Now finish(accepted) with completed inspectionId succeeds!
+    const finP = await service.execute({
+      action: 'finish',
+      workspace: ws,
+      id: 'N-P',
+      reply: '父项凭独立督察单验收',
+      inspectionId: inspId,
+      actor: 'worker-A',
+      actorRole: 'agent',
+    })
+    assert.equal(finP.snapshot.nodes.find(n => n.id === 'N-P').status, 'accepted')
+    assert.equal(finP.result.verifiedEvidence[0].kind, 'inspection')
+    assert.equal(finP.result.verifiedEvidence[0].inspectionId, inspId)
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('6. Optimistic concurrency (STALE_REVISION / STALE_EPOCH) & idempotencyKey deduplication', async () => {
+  const ws = mkWorkspace('it-occ-')
+  try {
+    const service = new IntentTreeService({ defaultWorkspace: ws })
+    const c1 = await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-1',
+      title: '幂等节点',
+      idempotencyKey: 'idem-create-1',
+      expectedRevision: 0,
+      actorRole: 'user',
+    })
+    assert.equal(c1.idempotent, false)
+    assert.equal(c1.revision, 1)
+
+    const c1Dup = await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-1',
+      title: '幂等节点',
+      idempotencyKey: 'idem-create-1',
+      expectedRevision: 0,
+      actorRole: 'user',
+    })
+    assert.equal(c1Dup.idempotent, true)
+    assert.equal(c1Dup.revision, 1)
+
+    await assert.rejects(
+      () => service.execute({ action: 'assign', workspace: ws, id: 'N-1', holder: 'w1', expectedRevision: 0, actorRole: 'user' }),
+      (err) => err.code === 'STALE_REVISION' && err.details?.currentRevision === 1,
+    )
+
+    await assert.rejects(
+      () => service.execute({ action: 'assign', workspace: ws, id: 'N-1', holder: 'w1', expectedRevision: 1, expectedEpoch: 99, actorRole: 'user' }),
+      (err) => err.code === 'STALE_EPOCH',
+    )
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('7. Real inspector dispatch loop: pending first, never fabricates on unavailable dispatcher, requires disk file for complete_inspect', async () => {
+  const ws = mkWorkspace('it-inspect-real-')
+  try {
+    // Part A: No sessionController available -> must fail with INSPECTOR_DISPATCH_UNAVAILABLE & NEVER write fake report or completed!
+    const noHostService = new IntentTreeService({ defaultWorkspace: ws })
+    await noHostService.execute({ action: 'create', workspace: ws, id: 'N-R', title: '主任务', holder: 'lead-1', userQuote: '严禁糊弄假报告', status: 'running', actorRole: 'agent' })
+
+    // Lead / holder cannot self-inspect
+    await assert.rejects(
+      () => noHostService.execute({ action: 'inspect', workspace: ws, id: 'N-R', inspector: 'lead-1', actor: 'lead-1', actorRole: 'agent' }),
+      (err) => err.code === 'FORBIDDEN_SELF_INSPECT',
+    )
+
+    let caughtErr = null
+    try {
+      await noHostService.execute({ action: 'inspect', workspace: ws, id: 'N-R', actor: 'lead-1', actorRole: 'agent' })
+    } catch (err) {
+      caughtErr = err
+    }
+    assert.ok(caughtErr, 'inspect must fail loudly when sessionController is unavailable')
+    assert.equal(caughtErr.code, 'INSPECTOR_DISPATCH_UNAVAILABLE')
+    assert.equal(caughtErr.details.status, 'failed')
+    // Verify NO fake report file was created on disk!
+    assert.equal(fs.existsSync(path.join(ws, caughtErr.details.reportPath)), false)
+    const snapAfterFail = loadWorkspaceSnapshot(ws)
+    assert.equal(snapAfterFail.inspections.length, 1)
+    assert.equal(snapAfterFail.inspections[0].status, 'failed')
+    assert.equal(snapAfterFail.inspections[0].errorCode, 'INSPECTOR_DISPATCH_UNAVAILABLE')
+
+    // Part B: Real DSH Host sessionController available -> pending + real inspectorSessionId + complete_inspect file guard
+    const fakeSc = createFakeSessionController()
+    const fakeCtx = { get: (name) => (name === 'sessionController' ? fakeSc.controller : undefined) }
+    const hostService = new IntentTreeService({ ctx: fakeCtx, defaultWorkspace: ws })
+
+    const insp = await hostService.execute({ action: 'inspect', workspace: ws, id: 'N-R', actor: 'lead-1', actorRole: 'agent' })
+    assert.equal(insp.ok, true)
+    assert.equal(insp.result.status, 'pending')
+    assert.equal(insp.result.inspectorSessionId, 'session-insp-1')
+    assert.equal(insp.result.reportPath.startsWith('.intent-tree/reports/'), true)
+    // Report file MUST NOT be pre-written by main process!
+    assert.equal(fs.existsSync(path.join(ws, insp.result.reportPath)), false)
+
+    // Verify independent DSH session was created & prompted with read-only adversarial instructions + complete_inspect callback
+    assert.equal(fakeSc.createdSessions.length, 1)
+    assert.equal(fakeSc.createdSessions[0].req.cwd, fs.realpathSync(ws))
+    assert.equal(fakeSc.promptedMessages.length, 1)
+    const promptBody = fakeSc.promptedMessages[0].content[0].text
+    assert.match(promptBody, /严禁糊弄假报告/)
+    assert.match(promptBody, /complete_inspect/)
+    assert.match(promptBody, new RegExp(insp.result.inspectionId))
+
+    // Held worker cannot spoof complete_inspect
+    await assert.rejects(
+      () => hostService.execute({
+        action: 'complete_inspect',
+        workspace: ws,
+        inspectionId: insp.result.inspectionId,
+        summary: '我自己标完成',
+        actor: 'lead-1',
+        actorRole: 'agent',
+      }),
+      (err) => err.code === 'FORBIDDEN_SELF_INSPECT',
+    )
+
+    // Another unrelated agent session cannot hijack complete_inspect
+    await assert.rejects(
+      () => hostService.execute({
+        action: 'complete_inspect',
+        workspace: ws,
+        inspectionId: insp.result.inspectionId,
+        summary: '路人冒充结案',
+        actor: 'session-other-99',
+        actorRole: 'agent',
+      }),
+      (err) => err.code === 'FORBIDDEN_INSPECT_COMPLETE',
+    )
+
+    // Even the real inspector session CANNOT mark completed before reportPath exists & is non-empty on disk!
+    await assert.rejects(
+      () => hostService.execute({
+        action: 'complete_inspect',
+        workspace: ws,
+        inspectionId: insp.result.inspectionId,
+        summary: '没写报告就想结案',
+        actor: 'session-insp-1',
+        actorRole: 'agent',
+      }),
+      (err) => err.code === 'INSPECTION_REPORT_MISSING',
+    )
+
+    // Empty whitespace report file is ALSO rejected
+    fs.writeFileSync(path.join(ws, insp.result.reportPath), '   \n\t\n', 'utf8')
+    await assert.rejects(
+      () => hostService.execute({
+        action: 'complete_inspect',
+        workspace: ws,
+        inspectionId: insp.result.inspectionId,
+        summary: '空报告',
+        actor: 'session-insp-1',
+        actorRole: 'agent',
+      }),
+      (err) => err.code === 'INSPECTION_REPORT_MISSING',
+    )
+
+    // Real non-empty report written by inspector -> complete_inspect advances to completed!
+    fs.writeFileSync(path.join(ws, insp.result.reportPath), '# 独立黑盒核查报告\n\n核查通过，证据链完整。\n', 'utf8')
+    const completed = await hostService.execute({
+      action: 'complete_inspect',
+      workspace: ws,
+      inspectionId: insp.result.inspectionId,
+      reportPath: insp.result.reportPath,
+      verdict: 'PASS',
+      summary: '黑盒实测通过，无假闭环。',
+      actor: 'session-insp-1',
+      actorRole: 'agent',
+    })
+    assert.equal(completed.result.status, 'completed')
+    const updatedInsp = completed.snapshot.inspections.find(i => i.id === insp.result.inspectionId)
+    assert.equal(updatedInsp.status, 'completed')
+    assert.equal(updatedInsp.inspectorSessionId, 'session-insp-1')
+    assert.equal(updatedInsp.completedBy, 'session-insp-1')
+    assert.equal(updatedInsp.verdict, 'PASS')
+
+    // Handoff, split, promote_open remain atomic
+    await assert.rejects(
+      () => hostService.execute({ action: 'handoff', workspace: ws, id: 'N-R', handoffPath: 'line1\nline2', actorRole: 'agent' }),
+      (err) => err.code === 'INVALID_INPUT',
+    )
+    const ho = await hostService.execute({ action: 'handoff', workspace: ws, id: 'N-R', handoffPath: 'docs/handoff.md', summary: '交接完毕', actorRole: 'agent' })
+    assert.equal(ho.snapshot.nodes.find(n => n.id === 'N-R').handoffPath, 'docs/handoff.md')
+
+    const sp = await hostService.execute({ action: 'split', workspace: ws, id: 'N-R', tasks: [{ title: '子项一' }, { title: '子项二' }], actorRole: 'user' })
+    assert.equal(sp.result.createdIds.length, 2)
+
+    const op = await hostService.execute({ action: 'open', workspace: ws, title: '冰火淬火', text: '保持开放态', anchorNodeId: 'N-R', actorRole: 'user' })
+    const prom = await hostService.execute({ action: 'promote_open', workspace: ws, openId: op.result.openId, actorRole: 'user' })
+    assert.equal(prom.snapshot.nodes.find(n => n.id === prom.result.nodeId).status, 'debt')
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('8. Atomic mixed-message triage routes open[], nodes[] (with dependsOn), and debt[] preserving immutable userQuote', async () => {
+  const ws = mkWorkspace('it-triage-')
+  try {
+    const service = new IntentTreeService({ defaultWorkspace: ws })
+    const rawQuote = '先把冰花伤害和实机验完，撑杆僵尸以后再做，另外冰火淬火这个灵感先飘着别急着定死！'
+
+    const res = await service.execute({
+      action: 'triage',
+      workspace: ws,
+      rawMessage: rawQuote,
+      nodes: [
+        { id: 'N-ice', title: '冰花伤害', status: 'running', summary: '结算1点基础伤' },
+        { id: 'N-e2e', title: '实机验证', parentId: 'N-ice', dependsOn: ['N-ice'], status: 'running' },
+      ],
+      debt: [
+        { id: 'N-pole', title: '撑杆僵尸', summary: '延后抽原生骨骼' },
+      ],
+      open: [
+        { title: '冰火淬火', text: '先保持 90% 开放探索，不强压成施工单', anchorNodeId: 'N-ice' },
+      ],
+      actor: 'lead-session',
+      actorRole: 'agent',
+    })
+
+    assert.equal(res.ok, true)
+    assert.equal(res.result.createdNodeIds.length, 2)
+    assert.equal(res.result.createdDebtIds.length, 1)
+    assert.equal(res.result.createdOpenIds.length, 1)
+    assert.equal(res.result.totalCreated, 4)
+
+    const snap = res.snapshot
+    const nIce = snap.nodes.find(n => n.id === 'N-ice')
+    const nE2e = snap.nodes.find(n => n.id === 'N-e2e')
+    const nPole = snap.nodes.find(n => n.id === 'N-pole')
+    const oFire = snap.open.find(o => o.title === '冰火淬火')
+
+    assert.equal(nIce.userQuote, rawQuote)
+    assert.equal(nE2e.status, 'blocked') // locked automatically by unmet dependsOn ['N-ice']
+    assert.deepEqual(nE2e.unmetDependencies, ['N-ice'])
+    assert.equal(nPole.status, 'debt')
+    assert.equal(nPole.userQuote, rawQuote)
+    assert.ok(oFire)
+    assert.equal(oFire.userQuote, rawQuote)
+    assert.equal(oFire.anchorNodeId, 'N-ice')
+    assert.equal(fs.existsSync(path.join(ws, oFire.path)), true)
+
+    // Empty triage rejected
+    await assert.rejects(
+      () => service.execute({ action: 'triage', workspace: ws, open: [], nodes: [], debt: [], actorRole: 'agent' }),
+      (err) => err.code === 'INVALID_INPUT',
+    )
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('9. Host integration: trusted Web UI Boss auth, AI tool hard agent role, systemPrompt injection, and full plugin apply()', async () => {
+  const ws = mkWorkspace('it-host-auth-')
+  try {
+    const fakeSc = createFakeSessionController()
+    let registeredTool = null
+    const promptSections = []
+    const routes = new Map()
+
+    const fakeCtx = {
+      sessionController: fakeSc.controller,
+      get: (name) => (name === 'sessionController' ? fakeSc.controller : undefined),
+      tools: {
+        register(def) {
+          registeredTool = def
+          return () => { registeredTool = null }
+        },
+      },
+      systemPrompt: {
+        getSectionOrder: (name) => (name === 'TOOL_GOAL' ? 2400 : 2500),
+        section(sec) {
+          promptSections.push(sec)
+          return () => {}
+        },
+      },
+      connection: {
+        fetch: {
+          register(route) {
+            routes.set(route.path, route)
+            return () => routes.delete(route.path)
+          },
+        },
+      },
+      effect(fn) {
+        return fn()
+      },
+    }
+
+    await applyIntentTreePlugin(fakeCtx, { defaultWorkspace: ws })
+
+    // 1. Default systemPrompt section registered cleanly
+    assert.equal(promptSections.length, 1)
+    assert.equal(promptSections[0].name, INTENT_TREE_PROMPT_SECTION_NAME)
+    assert.equal(promptSections[0].order, 2420)
+    assert.match(promptSections[0].text, /action="triage"/)
+    assert.match(promptSections[0].text, /open\[\]/)
+    assert.match(promptSections[0].text, /decisionQuestion/)
+    assert.match(promptSections[0].text, /decisionOptions/)
+    assert.match(promptSections[0].text, /parent node and its child nodes/)
+
+    // 2. AI tool always forces actorRole='agent' even if caller tries to pass actorRole='user'
+    assert.equal(registeredTool.name, 'intent_tree')
+    const execCtx = { agent: { session: { id: 'sess-ai-1', header: { cwd: ws } } } }
+    const createdByAi = await registeredTool.execute(
+      { action: 'create', id: 'N-AI', title: 'AI建单', holder: 'sess-ai-1', status: 'needs_decision' },
+      execCtx,
+    )
+    assert.equal(createdByAi.ok, true)
+
+    await assert.rejects(
+      () => registeredTool.execute({ action: 'decide', id: 'N-AI', decideAction: 'approve_unrestricted', actorRole: 'user' }, execCtx),
+      (err) => err.code === 'FORBIDDEN_DECIDE',
+    )
+
+    // 3. HTTP routes: bare/forged/agent-marked POST decide MUST be rejected with 403!
+    const actionRoute = routes.get('/api/dsh-intent-tree.action')
+    const snapshotRoute = routes.get('/api/dsh-intent-tree.snapshot')
+
+    // 3a. Bare POST decide (no origin, no UI token) -> 403
+    const bareDecideResp = await actionRoute.fetch(
+      new Request('http://127.0.0.1:3089/api/dsh-intent-tree.action', {
+        method: 'POST',
+        headers: { host: '127.0.0.1:3089', 'content-type': 'application/json' },
+        body: JSON.stringify({ workspace: ws, action: 'decide', id: 'N-AI', decideAction: 'approve_unrestricted', actorRole: 'user' }),
+      }),
+    )
+    assert.equal(bareDecideResp.status, 403)
+
+    // 3b. Cross-site Origin -> 403
+    const crossSiteResp = await actionRoute.fetch(
+      new Request('http://127.0.0.1:3089/api/dsh-intent-tree.action', {
+        method: 'POST',
+        headers: {
+          host: '127.0.0.1:3089',
+          origin: 'http://evil.example',
+          'sec-fetch-site': 'cross-site',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ workspace: ws, action: 'decide', id: 'N-AI', decideAction: 'approve_unrestricted' }),
+      }),
+    )
+    assert.equal(crossSiteResp.status, 403)
+
+    // 3c. Trusted Web UI GET snapshot issues the per-instance UI boss token header
+    const untrustedSnap = await snapshotRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.snapshot?workspace=${encodeURIComponent(ws)}`, {
+        headers: { host: '127.0.0.1:3089' },
+      }),
+    )
+    assert.equal(untrustedSnap.headers.get(UI_TOKEN_HEADER), null)
+
+    const trustedSnap = await snapshotRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.snapshot?workspace=${encodeURIComponent(ws)}`, {
+        headers: {
+          host: '127.0.0.1:3089',
+          referer: 'http://127.0.0.1:3089/',
+          'sec-fetch-site': 'same-origin',
+        },
+      }),
+    )
+    assert.equal(trustedSnap.status, 200)
+    const uiToken = trustedSnap.headers.get(UI_TOKEN_HEADER)
+    assert.ok(uiToken && uiToken.length >= 32, 'Trusted Web UI read must issue cryptographic UI token')
+    const snapJson = await trustedSnap.json()
+
+    // 3d. Even with valid token, carrying an agent header or body.actorRole='agent' MUST be rejected with 403!
+    const agentHeaderResp = await actionRoute.fetch(
+      new Request('http://127.0.0.1:3089/api/dsh-intent-tree.action', {
+        method: 'POST',
+        headers: {
+          host: '127.0.0.1:3089',
+          origin: 'http://127.0.0.1:3089',
+          'sec-fetch-site': 'same-origin',
+          [UI_TOKEN_HEADER]: uiToken,
+          'x-dsh-agent': 'sess-ai-1',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ workspace: ws, action: 'decide', id: 'N-AI', decideAction: 'approve_unrestricted' }),
+      }),
+    )
+    assert.equal(agentHeaderResp.status, 403)
+
+    // 3e. Legitimate Web UI Boss decide (same-origin + valid UI token + no agent markers) -> 200 + notifies holder session!
+    const bossDecideResp = await actionRoute.fetch(
+      new Request('http://127.0.0.1:3089/api/dsh-intent-tree.action', {
+        method: 'POST',
+        headers: {
+          host: '127.0.0.1:3089',
+          origin: 'http://127.0.0.1:3089',
+          'sec-fetch-site': 'same-origin',
+          [UI_TOKEN_HEADER]: uiToken,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          workspace: ws,
+          action: 'decide',
+          id: 'N-AI',
+          decideAction: 'approve_unrestricted',
+          expectedRevision: snapJson.snapshot.revision,
+        }),
+      }),
+    )
+    assert.equal(bossDecideResp.status, 200)
+    const decideJson = await bossDecideResp.json()
+    assert.equal(decideJson.snapshot.nodes[0].status, 'running')
+    assert.equal(decideJson.snapshot.nodes[0].decisionApproved, true)
+    assert.equal(decideJson.notifyStatus, 'notified')
+    assert.equal(decideJson.notifiedSessionId, 'sess-ai-1')
+
+    // 3f. Stale revision via HTTP -> 409
+    const staleResp = await actionRoute.fetch(
+      new Request('http://127.0.0.1:3089/api/dsh-intent-tree.action', {
+        method: 'POST',
+        headers: {
+          host: '127.0.0.1:3089',
+          origin: 'http://127.0.0.1:3089',
+          'sec-fetch-site': 'same-origin',
+          [UI_TOKEN_HEADER]: uiToken,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          workspace: ws,
+          action: 'decide',
+          id: 'N-AI',
+          decideAction: 'keep_limit',
+          expectedRevision: 0,
+        }),
+      }),
+    )
+    assert.equal(staleResp.status, 409)
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+function assertStandardJsonSchemaTree(node, nodePath = 'schema') {
+  assert.equal(typeof node, 'object', `${nodePath} must be an object`)
+  assert.notEqual(node, null, `${nodePath} must not be null`)
+  assert.equal(typeof node.type, 'string', `${nodePath}.type must be a string`)
+
+  if (Object.hasOwn(node, 'required')) {
+    assert.equal(node.type, 'object', `${nodePath}.required is only valid on type="object" (got "${node.type}")`)
+    assert.equal(Array.isArray(node.required), true, `${nodePath}.required must be a string[]`)
+    const props = node.properties && typeof node.properties === 'object' ? node.properties : {}
+    for (const key of node.required) {
+      assert.equal(typeof key, 'string', `${nodePath}.required entries must be strings`)
+      assert.equal(Object.hasOwn(props, key), true, `${nodePath}.required references missing property "${key}"`)
+    }
+  }
+
+  if (node.type === 'object' && Object.hasOwn(node, 'properties')) {
+    assert.equal(typeof node.properties, 'object', `${nodePath}.properties must be an object`)
+    assert.notEqual(node.properties, null)
+    for (const [key, child] of Object.entries(node.properties)) {
+      assertStandardJsonSchemaTree(child, `${nodePath}.properties.${key}`)
+    }
+  }
+
+  if (node.type === 'array' && Object.hasOwn(node, 'items')) {
+    assertStandardJsonSchemaTree(node.items, `${nodePath}.items`)
+  }
+}
+
+test('10. Native DSH tool registration exports valid standard JSON Schema for parameters and output.schema', async () => {
+  const ws = mkWorkspace('it-tool-schema-')
+  try {
+    const service = new IntentTreeService({ defaultWorkspace: ws })
+    let registeredTool = null
+    const dispose = registerIntentTreeTool(
+      {
+        tools: {
+          register(def) {
+            registeredTool = def
+            return () => { registeredTool = null }
+          },
+        },
+      },
+      { service },
+    )
+
+    assert.ok(registeredTool, 'registerIntentTreeTool must register a tool definition')
+    assert.equal(registeredTool.name, 'intent_tree')
+
+    // 1. Strict standard JSON Schema structural assertions (no property-level `required: true`)
+    assert.equal(registeredTool.parameters.type, 'object')
+    assert.deepEqual(registeredTool.parameters.required, ['action'])
+    assert.equal(typeof registeredTool.parameters.properties, 'object')
+    assert.equal(Object.hasOwn(registeredTool.parameters.properties.action, 'required'), false)
+    assertStandardJsonSchemaTree(registeredTool.parameters, 'parameters')
+
+    assert.equal(registeredTool.output.schema.type, 'object')
+    assert.equal(registeredTool.output.schema.additionalProperties, true)
+    assert.deepEqual(registeredTool.output.schema.required, ['ok', 'action'])
+    assert.equal(Object.hasOwn(registeredTool.output.schema.properties.ok, 'required'), false)
+    assert.equal(Object.hasOwn(registeredTool.output.schema.properties.action, 'required'), false)
+    assertStandardJsonSchemaTree(registeredTool.output.schema, 'output.schema')
+
+    // 2. When local DSH engine core tools package is present, validate directly against real DSH validators
+    const dshToolsEntry = '/root/dsh/engines/neon-tools-1217/packages/core/tools/lib/index.js'
+    if (fs.existsSync(dshToolsEntry)) {
+      const dshTools = await import(dshToolsEntry)
+      assert.doesNotThrow(() => dshTools.assertSupportedJsonSchema(registeredTool.parameters))
+      assert.doesNotThrow(() => dshTools.assertObjectJsonSchema(registeredTool.parameters))
+      assert.doesNotThrow(() => dshTools.assertSupportedJsonSchema(registeredTool.output.schema))
+      assert.doesNotThrow(() => dshTools.assertObjectJsonSchema(registeredTool.output.schema))
+
+      const projected = dshTools.projectToolSchema(registeredTool, true)
+      assert.equal(projected.name, 'intent_tree')
+      assert.equal(projected.parameters.type, 'object')
+      assert.deepEqual(projected.parameters.required, ['action'])
+
+      assert.deepEqual(dshTools.validateJsonSchemaValue(registeredTool.parameters, { action: 'snapshot' }, ''), [])
+      assert.deepEqual(
+        dshTools.validateJsonSchemaValue(
+          registeredTool.parameters,
+          {
+            action: 'create',
+            title: '灼烧死法',
+            status: 'needs_decision',
+            decisionQuestion: '灼烧死亡优先材质灰化渐变还是直接切换焦炭精灵？',
+            decisionOptions: [
+              { id: 'mat-ash', label: '材质驱动灰化渐变', summary: '统一全僵尸通用着色，无需逐个重画焦炭帧', recommended: true, effect: 'approve' },
+              { id: 'sprite-char', label: '保留焦炭专属精灵', summary: '贴近一代经典观感，但需要补画新僵尸焦炭帧', effect: 'approve' },
+            ],
+          },
+          '',
+        ),
+        [],
+      )
+      assert.ok(dshTools.validateJsonSchemaValue(registeredTool.parameters, {}, '').length > 0)
+
+      const snap = await registeredTool.execute(
+        { action: 'snapshot', workspace: ws },
+        { agent: { session: { id: 'sess-schema-check', header: { cwd: ws } } } },
+      )
+      assert.deepEqual(dshTools.validateJsonSchemaValue(registeredTool.output.schema, snap, 'output'), [])
+    }
+
+    dispose()
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+async function readSseChunkUntil(reader, predicate, timeoutMs = 2000) {
+  const decoder = new TextDecoder()
+  let buffer = ''
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const remaining = Math.max(10, deadline - Date.now())
+    const result = await Promise.race([
+      reader.read(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error(`SSE read timeout; buffer=${JSON.stringify(buffer)}`)), remaining)),
+    ])
+    if (result.done) break
+    buffer += decoder.decode(result.value, { stream: true })
+    if (predicate(buffer)) return buffer
+  }
+  return buffer
+}
+
+function parseSseEvents(raw) {
+  const blocks = raw.split(/\n\n+/).map(b => b.trim()).filter(Boolean)
+  const events = []
+  for (const block of blocks) {
+    let eventName = 'message'
+    const dataLines = []
+    for (const line of block.split('\n')) {
+      if (line.startsWith(':')) continue
+      if (line.startsWith('event:')) eventName = line.slice(6).trim()
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+    }
+    if (dataLines.length > 0) {
+      events.push({ event: eventName, data: JSON.parse(dataLines.join('\n')) })
+    }
+  }
+  return events
+}
+
+test('11. Multi-workspace isolation & exact sessionId/workspace routing (never falls back to workspaces[0])', async () => {
+  const wsFirst = mkWorkspace('it-ws-first-context-os-')
+  const wsTarget = mkWorkspace('it-ws-target-pvz-')
+  const wsThird = mkWorkspace('it-ws-third-')
+  try {
+    const realFirst = fs.realpathSync(wsFirst)
+    const realTarget = fs.realpathSync(wsTarget)
+    const realThird = fs.realpathSync(wsThird)
+
+    const fakeCtx = {
+      workspaceRegistry: {
+        list: () => [
+          { id: 'ws-1', title: 'dsh-context-os', path: realFirst, sessionIds: ['sess-other-0'] },
+          { id: 'ws-2', title: 'pvz', path: realTarget, sessionIds: ['sess-pvz-reg'] },
+          { id: 'ws-3', title: 'third', path: realThird, sessionIds: [] },
+        ],
+        get: (id) => {
+          if (id === 'ws-1') return { id: 'ws-1', title: 'dsh-context-os', path: realFirst, sessionIds: ['sess-other-0'] }
+          if (id === 'ws-2') return { id: 'ws-2', title: 'pvz', path: realTarget, sessionIds: ['sess-pvz-reg'] }
+          if (id === 'ws-3') return { id: 'ws-3', title: 'third', path: realThird, sessionIds: [] }
+          return undefined
+        },
+      },
+      agents: {
+        list: () => [
+          { id: 'sess-pvz-live', session: { id: 'sess-pvz-live', header: { id: 'sess-pvz-live', cwd: realTarget } } },
+        ],
+      },
+      sessions: {
+        list: () => [
+          { id: 'sess-third-persisted', header: { id: 'sess-third-persisted', cwd: realThird } },
+        ],
+      },
+      get(name) {
+        return this[name]
+      },
+    }
+
+    const service = new IntentTreeService({ ctx: fakeCtx, defaultWorkspace: realFirst })
+
+    const routes = new Map()
+    const disposeRoutes = registerIntentTreeHttpRoutes(
+      {
+        fetch: {
+          register(def) {
+            routes.set(def.path, def)
+            return () => routes.delete(def.path)
+          },
+        },
+      },
+      { service },
+    )
+
+    let registeredTool = null
+    const disposeTool = registerIntentTreeTool(
+      {
+        tools: {
+          register(def) {
+            registeredTool = def
+            return () => { registeredTool = null }
+          },
+        },
+      },
+      { service },
+    )
+
+    // AI tool writes into wsTarget (NOT workspaces[0])
+    const triageRes = await registeredTool.execute(
+      {
+        action: 'triage',
+        rawMessage: '修好 pvz 右侧栏跟随',
+        nodes: [{ id: 'N-PVZ1', title: '花铃主线', status: 'running' }],
+      },
+      { agent: { session: { id: 'sess-pvz-live', header: { cwd: realTarget } } } },
+    )
+    assert.equal(triageRes.ok, true)
+    assert.equal(triageRes.snapshot.workspacePath, realTarget)
+
+    const snapshotRoute = routes.get('/api/dsh-intent-tree.snapshot')
+    const workspacesRoute = routes.get('/api/dsh-intent-tree.workspaces')
+
+    // 1. workspaces endpoint preserves workspaceRegistry title and lists all workspaces
+    const wsResp = await workspacesRoute.fetch(
+      new Request('http://127.0.0.1:3089/api/dsh-intent-tree.workspaces', {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )
+    const wsJson = await wsResp.json()
+    assert.equal(wsJson.workspaces[0].name, 'dsh-context-os')
+    assert.equal(wsJson.workspaces[1].name, 'pvz')
+
+    // 2. Explicit ?workspace=<wsTarget> hits wsTarget and sees N-PVZ1
+    const explicitResp = await snapshotRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.snapshot?workspace=${encodeURIComponent(realTarget)}`, {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )
+    const explicitJson = await explicitResp.json()
+    assert.equal(explicitJson.snapshot.workspacePath, realTarget)
+    assert.equal(explicitJson.snapshot.nodes.length, 1)
+    assert.equal(explicitJson.snapshot.nodes[0].id, 'N-PVZ1')
+
+    // 3. ?sessionId=sess-pvz-live resolves via live agents to wsTarget (NEVER workspaces[0]!)
+    const byLiveAgentResp = await snapshotRoute.fetch(
+      new Request('http://127.0.0.1:3089/api/dsh-intent-tree.snapshot?sessionId=sess-pvz-live', {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )
+    const byLiveAgentJson = await byLiveAgentResp.json()
+    assert.equal(byLiveAgentJson.snapshot.workspacePath, realTarget)
+    assert.equal(byLiveAgentJson.snapshot.nodes[0].id, 'N-PVZ1')
+
+    // 4. ?sessionId=sess-pvz-reg resolves via workspaceRegistry.sessionIds to wsTarget (NEVER workspaces[0]!)
+    const byRegResp = await snapshotRoute.fetch(
+      new Request('http://127.0.0.1:3089/api/dsh-intent-tree.snapshot?sessionId=sess-pvz-reg', {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )
+    const byRegJson = await byRegResp.json()
+    assert.equal(byRegJson.snapshot.workspacePath, realTarget)
+    assert.equal(byRegJson.snapshot.nodes[0].id, 'N-PVZ1')
+
+    // 5. ?sessionId=sess-third-persisted resolves via persisted sessions to wsThird
+    const bySessionsResp = await snapshotRoute.fetch(
+      new Request('http://127.0.0.1:3089/api/dsh-intent-tree.snapshot?sessionId=sess-third-persisted', {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )
+    const bySessionsJson = await bySessionsResp.json()
+    assert.equal(bySessionsJson.snapshot.workspacePath, realThird)
+    assert.equal(bySessionsJson.snapshot.nodes.length, 0)
+
+    // 6. workspaces[0] (dsh-context-os) remains completely isolated with 0 nodes
+    const firstResp = await snapshotRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.snapshot?workspace=${encodeURIComponent(realFirst)}`, {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )
+    const firstJson = await firstResp.json()
+    assert.equal(firstJson.snapshot.workspacePath, realFirst)
+    assert.equal(firstJson.snapshot.nodes.length, 0)
+
+    disposeTool()
+    disposeRoutes()
+  } finally {
+    fs.rmSync(wsFirst, { recursive: true, force: true })
+    fs.rmSync(wsTarget, { recursive: true, force: true })
+    fs.rmSync(wsThird, { recursive: true, force: true })
+  }
+})
+
+test('12. Real-time SSE /api/dsh-intent-tree.events pushes latest revision immediately on AI tool mutation and cleans up on abort', async () => {
+  const wsOther = mkWorkspace('it-sse-other-')
+  const wsTarget = mkWorkspace('it-sse-target-')
+  try {
+    const realOther = fs.realpathSync(wsOther)
+    const realTarget = fs.realpathSync(wsTarget)
+
+    const fakeCtx = {
+      workspaceRegistry: {
+        list: () => [
+          { id: 'ws-other', title: 'dsh-context-os', path: realOther, sessionIds: ['sess-other'] },
+          { id: 'ws-target', title: 'pvz', path: realTarget, sessionIds: ['sess-target'] },
+        ],
+      },
+      get(name) {
+        return this[name]
+      },
+    }
+
+    const service = new IntentTreeService({ ctx: fakeCtx, defaultWorkspace: realOther })
+    const routes = new Map()
+    const disposeRoutes = registerIntentTreeHttpRoutes(
+      {
+        fetch: {
+          register(def) {
+            routes.set(def.path, def)
+            return () => routes.delete(def.path)
+          },
+        },
+      },
+      { service },
+    )
+
+    let registeredTool = null
+    const disposeTool = registerIntentTreeTool(
+      {
+        tools: {
+          register(def) {
+            registeredTool = def
+            return () => { registeredTool = null }
+          },
+        },
+      },
+      { service },
+    )
+
+    const eventsRoute = routes.get('/api/dsh-intent-tree.events')
+    assert.ok(eventsRoute, '/api/dsh-intent-tree.events route must be registered')
+
+    const abort = new AbortController()
+    const sseResp = await eventsRoute.fetch(
+      new Request('http://127.0.0.1:3089/api/dsh-intent-tree.events?sessionId=sess-target', {
+        method: 'GET',
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+        signal: abort.signal,
+      }),
+    )
+    assert.equal(sseResp.status, 200)
+    assert.match(sseResp.headers.get('content-type') || '', /^text\/event-stream/i)
+    assert.ok(sseResp.headers.get(UI_TOKEN_HEADER), 'Trusted SSE handshake may also refresh UI token')
+
+    const reader = sseResp.body.getReader()
+
+    // 1. Initial `ready` frame binds strictly to wsTarget (not workspaces[0]) at revision 0
+    const readyRaw = await readSseChunkUntil(reader, (buf) => buf.includes('event: ready') && buf.includes('\n\n'))
+    const readyEvents = parseSseEvents(readyRaw)
+    assert.equal(readyEvents.length, 1)
+    assert.equal(readyEvents[0].event, 'ready')
+    assert.equal(readyEvents[0].data.workspacePath, realTarget)
+    assert.equal(readyEvents[0].data.revision, 0)
+
+    // 2. AI writes to the OTHER workspace — wsTarget stream must NOT receive cross-workspace noise
+    await registeredTool.execute(
+      { action: 'create', title: '别的工作区任务' },
+      { agent: { session: { id: 'sess-other', header: { cwd: realOther } } } },
+    )
+
+    // 3. AI writes to wsTarget — wsTarget SSE stream MUST push `event: revision` immediately with latest revision!
+    const createRes = await registeredTool.execute(
+      {
+        action: 'triage',
+        rawMessage: '实时同步验收',
+        nodes: [{ id: 'N-LIVE1', title: '实时同步节点', status: 'running' }],
+        open: [{ title: '开放想法', text: '保持开放态' }],
+      },
+      { agent: { session: { id: 'sess-target', header: { cwd: realTarget } } } },
+    )
+    assert.equal(createRes.ok, true)
+    assert.equal(createRes.revision, 2)
+
+    const revRaw = await readSseChunkUntil(reader, (buf) => buf.includes('event: revision') && buf.includes('\n\n'))
+    const revEvents = parseSseEvents(revRaw)
+    assert.equal(revEvents.length, 1)
+    assert.equal(revEvents[0].event, 'revision')
+    assert.equal(revEvents[0].data.workspacePath, realTarget)
+    assert.equal(revEvents[0].data.revision, 2)
+    assert.equal(revEvents[0].data.action, 'triage')
+
+    // 4. Subsequent AI update immediately pushes revision 3
+    const updRes = await registeredTool.execute(
+      { action: 'update', id: 'N-LIVE1', status: 'needs_decision', needsDecision: '确认方案' },
+      { agent: { session: { id: 'sess-target', header: { cwd: realTarget } } } },
+    )
+    assert.equal(updRes.revision, 3)
+
+    const rev2Raw = await readSseChunkUntil(reader, (buf) => buf.includes('event: revision') && buf.includes('\n\n'))
+    const rev2Events = parseSseEvents(rev2Raw)
+    assert.equal(rev2Events[0].event, 'revision')
+    assert.equal(rev2Events[0].data.revision, 3)
+    assert.equal(rev2Events[0].data.action, 'update')
+
+    // 5. Client disconnect aborts stream cleanly and releases service listeners (0 memory leak)
+    assert.equal(service._listeners.size, 1)
+    abort.abort()
+    const tail = await reader.read()
+    assert.equal(tail.done, true)
+    assert.equal(service._listeners.size, 0)
+
+    disposeTool()
+    disposeRoutes()
+  } finally {
+    fs.rmSync(wsOther, { recursive: true, force: true })
+    fs.rmSync(wsTarget, { recursive: true, force: true })
+  }
+})
+
+test('13. Client plugin right-sidebar & main slot adapters forward DSH sessionId, useSessions, useWorkspaces, and tabInfo props', () => {
+  const clientCode = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  let loadedModule = null
+  const sandbox = {
+    window: {
+      __ModuleLoader__: {
+        load(def) {
+          loadedModule = def
+        },
+      },
+    },
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    URLSearchParams,
+  }
+  vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' })
+  assert.ok(loadedModule && typeof loadedModule.factory === 'function', 'client.js must register with __ModuleLoader__')
+
+  const fakeReact = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    Fragment: Symbol('Fragment'),
+    useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: () => {},
+    useMemo: (fn) => fn(),
+    useRef: (init) => ({ current: init }),
+    useCallback: (fn) => fn,
+  }
+
+  const plugin = loadedModule.factory((id) => {
+    if (id === 'react') return fakeReact
+    throw new Error(`unexpected require(${id})`)
+  })
+  assert.ok(typeof plugin.apply === 'function')
+
+  const registeredSlots = new Map()
+  const registeredTabs = []
+  const fakeCtx = {
+    sidebarRightTabs: {
+      register(def) {
+        registeredTabs.push(def)
+        return () => {}
+      },
+    },
+    sidebarRight: {
+      openTab() {},
+    },
+    slots: {
+      inject(_name, fn) {
+        return fn()
+      },
+      register(meta, component) {
+        registeredSlots.set(`${meta.name}:${meta.key || meta.id}`, component)
+        return () => {}
+      },
+    },
+    layout: { selectPanel() {} },
+    effect(fn) {
+      return fn()
+    },
+    inject(_deps, cb) {
+      cb(fakeCtx)
+      return { dispose() {} }
+    },
+  }
+
+  const dispose = plugin.apply(fakeCtx)
+  assert.equal(registeredTabs.length, 1)
+  assert.equal(registeredTabs[0].kind, 'workspace-intent-tree')
+
+  const rightBody = registeredSlots.get('sidebar.right.pane.tab:@local/dsh-workspace-intent-tree')
+  const mainBody = registeredSlots.get('main:dsh-workspace-intent-tree')
+  assert.equal(typeof rightBody, 'function')
+  assert.equal(typeof mainBody, 'function')
+
+  const mockUseSessions = (sel) => sel({ byId: { 'sess-pvz': { id: 'sess-pvz', cwd: '/root/pvz', retainedBy: { mainView: 1 } } } })
+  const mockUseWorkspaces = (sel) => sel({ items: [{ workspaceId: 'ws-2', title: 'pvz', path: '/root/pvz', sessionIds: ['sess-pvz'] }] })
+  const mockTabActions = { bindCommands: () => () => {} }
+  const mockUseTabInfo = () => ({
+    sidebar: { expanded: true, fullscreen: false },
+    panel: { id: 'pane-1', isFloating: false },
+    tab: { id: 'tab-1', sourceSessionId: 'sess-pvz', visible: true, actions: mockTabActions },
+  })
+
+  const rightEl = rightBody({
+    sessionId: 'sess-pvz',
+    useTabInfo: mockUseTabInfo,
+    useSessions: mockUseSessions,
+    useWorkspaces: mockUseWorkspaces,
+  })
+  assert.equal(rightEl.props.sessionId, 'sess-pvz')
+  assert.equal(rightEl.props.sourceSessionId, 'sess-pvz')
+  assert.equal(rightEl.props.useSessions, mockUseSessions)
+  assert.equal(rightEl.props.useWorkspaces, mockUseWorkspaces)
+  assert.equal(rightEl.props.tabVisible, true)
+  assert.equal(rightEl.props.tabActions, mockTabActions)
+  assert.equal(rightEl.props.preferWide, false)
+
+  const mainEl = mainBody({
+    useSessions: mockUseSessions,
+    useWorkspaces: mockUseWorkspaces,
+  })
+  assert.equal(mainEl.props.useSessions, mockUseSessions)
+  assert.equal(mainEl.props.useWorkspaces, mockUseWorkspaces)
+  assert.equal(mainEl.props.preferWide, true)
+
+  dispose()
+})
+
+test('14. First-class decisionQuestion & decisionOptions: triage/create/update passthrough, optionId/choice ruling, human-readable notifications, and legacy ledger replay', async () => {
+  const ws = mkWorkspace('it-decision-v2-')
+  try {
+    const fakeSc = createFakeSessionController()
+    const fakeCtx = { get: (name) => (name === 'sessionController' ? fakeSc.controller : undefined) }
+    const service = new IntentTreeService({ ctx: fakeCtx, defaultWorkspace: ws })
+
+    // 1. triage passes through decisionQuestion & decisionOptions cleanly
+    const tri = await service.execute({
+      action: 'triage',
+      workspace: ws,
+      rawMessage: '灼烧材质灰化重做先确认方案，确认完再接实机录屏。',
+      nodes: [
+        {
+          id: 'N-ash',
+          title: '灼烧材质灰化重做',
+          summary: '评估材质驱动渐变与焦炭帧两种死亡表现方案。',
+          status: 'needs_decision',
+          holder: 'sess-ash-1',
+          decisionQuestion: '灼烧死亡优先走统一材质灰化，还是保留逐体焦炭精灵？',
+          decisionOptions: [
+            { id: 'mat-grad', label: '统一材质驱动灰化', summary: '所有僵尸自动支持灰化消散，零额外美术帧成本', recommended: true, effect: 'approve' },
+            { id: 'redo-design', label: '退回补对照样本', summary: '先出 2 秒实拍对照图再定，不放行下游', effect: 'reject' },
+            { id: 'hold-later', label: '暂缓到下阶段', summary: '先锁着不推进下游，等核心战斗稳了再看', effect: 'defer' },
+            { id: 'park-open', label: '先当灵感飘着', summary: '不设硬任务，转入开放灵感池并释放下游', effect: 'open' },
+          ],
+        },
+        {
+          id: 'N-ash-down',
+          title: '灼烧实机录屏',
+          parentId: 'N-ash',
+          dependsOn: ['N-ash'],
+          holder: 'sess-down-1',
+          status: 'debt',
+        },
+      ],
+      actor: 'lead-1',
+      actorRole: 'agent',
+    })
+
+    const ashNode = tri.snapshot.nodes.find(n => n.id === 'N-ash')
+    assert.equal(ashNode.decisionQuestion, '灼烧死亡优先走统一材质灰化，还是保留逐体焦炭精灵？')
+    assert.equal(ashNode.decisionOptions.length, 4)
+    assert.equal(ashNode.decisionOptions[0].recommended, true)
+    assert.equal(tri.snapshot.nodes.find(n => n.id === 'N-ash-down').status, 'blocked')
+
+    // Invalid optionId rejected cleanly
+    await assert.rejects(
+      () => service.execute({ action: 'decide', workspace: ws, id: 'N-ash', optionId: 'no-such-opt', actor: 'boss', actorRole: 'user' }),
+      (err) => err.code === 'INVALID_INPUT',
+    )
+
+    // 2. Selecting an effect="reject" option sends back for revision and does NOT unlock downstream
+    const rejRes = await service.execute({
+      action: 'decide',
+      workspace: ws,
+      id: 'N-ash',
+      optionId: 'redo-design',
+      actor: 'boss',
+      actorRole: 'user',
+    })
+    assert.equal(rejRes.snapshot.nodes.find(n => n.id === 'N-ash').status, 'running')
+    assert.equal(rejRes.snapshot.nodes.find(n => n.id === 'N-ash-down').status, 'blocked')
+    assert.equal(rejRes.result.optionId, 'redo-design')
+    assert.equal(rejRes.result.effect, 'reject')
+    const rejPrompt = fakeSc.promptedMessages.at(-1).content[0].text
+    assert.match(rejPrompt, /退回补对照样本/)
+    assert.match(rejPrompt, /退回重拟/)
+    assert.doesNotMatch(rejPrompt, /放开不限制|保留限制/)
+
+    // 3. update re-opens needs_decision with updated decisionQuestion/options, then selecting effect="approve" unlocks downstream
+    await service.execute({
+      action: 'update',
+      workspace: ws,
+      id: 'N-ash',
+      status: 'needs_decision',
+      decisionQuestion: '对照图已出，是否采用统一材质驱动灰化？',
+      decisionOptions: [
+        { id: 'mat-grad', label: '采用统一材质灰化', summary: '效果自然且通用，立即放行下游实机录屏', recommended: true, effect: 'approve' },
+      ],
+      actor: 'lead-1',
+      actorRole: 'agent',
+    })
+    const appRes = await service.execute({
+      action: 'decide',
+      workspace: ws,
+      id: 'N-ash',
+      optionId: 'mat-grad',
+      actor: 'boss',
+      actorRole: 'user',
+    })
+    const ashAfterApp = appRes.snapshot.nodes.find(n => n.id === 'N-ash')
+    assert.equal(ashAfterApp.status, 'running')
+    assert.equal(ashAfterApp.decisionApproved, true)
+    assert.equal(ashAfterApp.lastDecision.optionLabel, '采用统一材质灰化')
+    assert.equal(appRes.snapshot.nodes.find(n => n.id === 'N-ash-down').status, 'debt')
+    const appPrompt = fakeSc.promptedMessages.at(-1).content[0].text
+    assert.match(appPrompt, /采用统一材质灰化/)
+    assert.match(appPrompt, /效果自然且通用/)
+    assert.match(appPrompt, /N-ash-down/)
+
+    // 4. effect="defer" keeps node & downstream blocked; effect="open" moves to open pool & unlocks downstream
+    await service.execute({
+      action: 'create_node',
+      workspace: ws,
+      id: 'N-def',
+      title: '材质细节待定',
+      status: 'needs_decision',
+      decisionQuestion: '是否现在细调灰烬粒子？',
+      decisionOptions: [
+        { id: 'defer-1', label: '先暂缓', summary: '保持阻塞，稍后再议', effect: 'defer' },
+        { id: 'open-1', label: '丢进开放池', summary: '转入灵感池并放行下游', effect: 'open' },
+      ],
+      actor: 'lead-1',
+      actorRole: 'agent',
+    })
+    await service.execute({
+      action: 'add_node',
+      workspace: ws,
+      id: 'N-def-down',
+      title: '下游任务',
+      dependsOn: ['N-def'],
+      status: 'debt',
+      actor: 'lead-1',
+      actorRole: 'agent',
+    })
+    const defRes = await service.execute({
+      action: 'decide',
+      workspace: ws,
+      id: 'N-def',
+      optionId: 'defer-1',
+      actor: 'boss',
+      actorRole: 'user',
+    })
+    assert.equal(defRes.snapshot.nodes.find(n => n.id === 'N-def').status, 'blocked')
+    assert.equal(defRes.snapshot.nodes.find(n => n.id === 'N-def-down').status, 'blocked')
+
+    const openRes = await service.execute({
+      action: 'decide',
+      workspace: ws,
+      id: 'N-def',
+      optionId: 'open-1',
+      actor: 'boss',
+      actorRole: 'user',
+    })
+    assert.equal(openRes.snapshot.nodes.some(n => n.id === 'N-def'), false)
+    assert.equal(openRes.snapshot.nodes.find(n => n.id === 'N-def-down').status, 'debt')
+    assert.equal(openRes.snapshot.open.some(o => o.title === '材质细节待定'), true)
+
+    // 5. Fallback generic choices (`approve` / `revise` / `to_open`) on legacy-style pure decision gate with empty decisionQuestion/decisionOptions
+    const legCreate = await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-legacy-style',
+      title: '无选项旧风节点',
+      summary: '旧节点只有简短 summary，未填分歧问题与选项',
+      holder: 'sess-leg-1',
+      decisionOnly: true,
+      status: 'needs_decision',
+      actor: 'lead-1',
+      actorRole: 'agent',
+    })
+    const legNode = legCreate.snapshot.nodes.find(n => n.id === 'N-legacy-style')
+    assert.equal(legNode.decisionQuestion, '')
+    assert.deepEqual(legNode.decisionOptions, [])
+
+    await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-leg-down',
+      title: '旧节点下游',
+      dependsOn: ['N-legacy-style'],
+      status: 'debt',
+      actor: 'lead-1',
+      actorRole: 'agent',
+    })
+
+    const revGeneric = await service.execute({
+      action: 'decide',
+      workspace: ws,
+      id: 'N-legacy-style',
+      choice: 'revise',
+      actor: 'boss',
+      actorRole: 'user',
+    })
+    assert.equal(revGeneric.snapshot.nodes.find(n => n.id === 'N-legacy-style').status, 'running')
+    assert.equal(revGeneric.snapshot.nodes.find(n => n.id === 'N-leg-down').status, 'blocked')
+
+    await service.execute({
+      action: 'set_status',
+      workspace: ws,
+      id: 'N-legacy-style',
+      status: 'needs_decision',
+      actor: 'lead-1',
+      actorRole: 'agent',
+    })
+    const appGeneric = await service.execute({
+      action: 'decide',
+      workspace: ws,
+      id: 'N-legacy-style',
+      choice: 'approve',
+      actor: 'boss',
+      actorRole: 'user',
+    })
+    assert.equal(appGeneric.snapshot.nodes.find(n => n.id === 'N-legacy-style').status, 'accepted')
+    assert.equal(appGeneric.snapshot.nodes.find(n => n.id === 'N-leg-down').status, 'debt')
+
+    // 6. Legacy event replay & legacy choice names (`allow_unrestricted` / `keep_restriction`) remain 100% compatible
+    const wsLegacy = mkWorkspace('it-legacy-replay-')
+    try {
+      fs.mkdirSync(path.join(wsLegacy, '.intent-tree'), { recursive: true })
+      const legacyEvents = [
+        {
+          eventId: 'E-old-1',
+          revision: 1,
+          timestamp: '2026-12-20T00:00:00.000Z',
+          actor: 'agent',
+          type: 'node.created',
+          payload: { id: 'N-old-1', title: '历史旧节点1', summary: '旧账本无新字段', status: 'needs_decision', restricted: true },
+        },
+        {
+          eventId: 'E-old-2',
+          revision: 2,
+          timestamp: '2026-12-20T00:01:00.000Z',
+          actor: 'boss',
+          type: 'decision.recorded',
+          payload: { decisionId: 'DEC-old-1', nodeId: 'N-old-1', action: 'allow_unrestricted', ruling: '历史裁决放行', actor: 'boss' },
+        },
+        {
+          eventId: 'E-old-3',
+          revision: 3,
+          timestamp: '2026-12-20T00:02:00.000Z',
+          actor: 'agent',
+          type: 'node.created',
+          payload: { id: 'N-old-2', title: '历史旧节点2', summary: '待拍板旧节点', status: 'needs_decision' },
+        },
+      ]
+      fs.writeFileSync(
+        path.join(wsLegacy, '.intent-tree', 'ledger.events.jsonl'),
+        `${legacyEvents.map(e => JSON.stringify(e)).join('\n')}\n`,
+        'utf8',
+      )
+      const replayed = loadWorkspaceSnapshot(wsLegacy)
+      const old1 = replayed.nodes.find(n => n.id === 'N-old-1')
+      const old2 = replayed.nodes.find(n => n.id === 'N-old-2')
+      assert.equal(old1.status, 'running')
+      assert.equal(old1.decisionApproved, true)
+      assert.equal(old1.decisionQuestion, '')
+      assert.deepEqual(old1.decisionOptions, [])
+      assert.equal(old2.decisionQuestion, '')
+      assert.deepEqual(old2.decisionOptions, [])
+
+      const legacySvc = new IntentTreeService({ defaultWorkspace: wsLegacy })
+      const keepRes = await legacySvc.execute({
+        action: 'decide',
+        workspace: wsLegacy,
+        id: 'N-old-2',
+        choice: 'keep_restriction',
+        actor: 'boss',
+        actorRole: 'user',
+      })
+      const old2After = keepRes.snapshot.nodes.find(n => n.id === 'N-old-2')
+      assert.equal(old2After.status, 'running')
+      assert.equal(old2After.decisionApproved, true)
+    } finally {
+      fs.rmSync(wsLegacy, { recursive: true, force: true })
+    }
+
+    // 7. Demo seed populates realistic decisionQuestion & decisionOptions on N-28cap (marked decisionOnly)
+    const wsDemo = mkWorkspace('it-demo-seed-')
+    try {
+      const demoSvc = new IntentTreeService({ defaultWorkspace: wsDemo })
+      const seeded = await demoSvc.execute({ action: 'seed_demo', workspace: wsDemo, actorRole: 'user' })
+      const cap = seeded.snapshot.nodes.find(n => n.id === 'N-28cap')
+      assert.equal(cap.decisionOnly, true)
+      assert.ok(cap.decisionQuestion.length > 10)
+      assert.equal(cap.decisionOptions.length, 3)
+      assert.equal(cap.decisionOptions.some(o => o.recommended), true)
+    } finally {
+      fs.rmSync(wsDemo, { recursive: true, force: true })
+    }
+
+    // 8. UI source check: zero hardcoded legacy button labels; top focus card + aggregation card + approved-running banner present
+    const clientSrc = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+    assert.equal(clientSrc.includes('放开不限制'), false)
+    assert.equal(clientSrc.includes('保留限制'), false)
+    assert.equal(clientSrc.includes('❓ 需要你拍板'), true)
+    assert.equal(clientSrc.includes('批准按此推进'), true)
+    assert.equal(clientSrc.includes('退回重拟方案'), true)
+    assert.equal(clientSrc.includes('pending-decision-banner'), true)
+    assert.equal(clientSrc.includes('pending-decision-children-card'), true)
+    assert.equal(clientSrc.includes('✓ 老板已拍板（待施工交付）'), true)
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('15. Decision approval semantics: normal work node advances to running (never fake accepted) & keeps downstream blocked until real disk-evidenced finish', async () => {
+  const ws = mkWorkspace('it-approve-running-')
+  try {
+    const fakeSc = createFakeSessionController()
+    const fakeCtx = { get: (name) => (name === 'sessionController' ? fakeSc.controller : undefined) }
+    const service = new IntentTreeService({ ctx: fakeCtx, defaultWorkspace: ws })
+
+    await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-root-work',
+      title: '音频重构主线',
+      status: 'running',
+      actorRole: 'agent',
+    })
+    await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-impl',
+      title: '切帧着色器施工',
+      parentId: 'N-root-work',
+      holder: 'worker-shader',
+      status: 'needs_decision',
+      decisionQuestion: '着色器采用 GPU uniform 渐变还是离线烘焙贴图？',
+      decisionOptions: [
+        { id: 'gpu-uni', label: 'GPU uniform 实时渐变', summary: '免维护贴图，按需调参', recommended: true, effect: 'approve' },
+      ],
+      actorRole: 'agent',
+    })
+    await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-down-e2e',
+      title: '实机录屏验收',
+      parentId: 'N-root-work',
+      dependsOn: ['N-impl'],
+      holder: 'worker-qa',
+      status: 'debt',
+      actorRole: 'agent',
+    })
+
+    // Before decision: downstream is blocked
+    const preSnap = loadWorkspaceSnapshot(ws)
+    assert.equal(preSnap.nodes.find(n => n.id === 'N-down-e2e').status, 'blocked')
+
+    // Boss approves direction -> normal work node MUST become `running` (NEVER `accepted`!), downstream MUST stay `blocked`!
+    const decRes = await service.execute({
+      action: 'decide',
+      workspace: ws,
+      id: 'N-impl',
+      optionId: 'gpu-uni',
+      actor: 'boss',
+      actorRole: 'user',
+    })
+    const implAfterDec = decRes.snapshot.nodes.find(n => n.id === 'N-impl')
+    const downAfterDec = decRes.snapshot.nodes.find(n => n.id === 'N-down-e2e')
+    assert.equal(implAfterDec.status, 'running')
+    assert.equal(implAfterDec.decisionApproved, true)
+    assert.equal(implAfterDec.lastDecision.optionLabel, 'GPU uniform 实时渐变')
+    assert.ok(implAfterDec.lastDecision.timestamp)
+    assert.match(implAfterDec.lastDecision.ruling, /GPU uniform 实时渐变/)
+    assert.equal(downAfterDec.status, 'blocked')
+    assert.deepEqual(downAfterDec.unmetDependencies, ['N-impl'])
+
+    // Downstream still cannot finish while N-impl is only `running`
+    fs.mkdirSync(path.join(ws, 'proofs'), { recursive: true })
+    fs.writeFileSync(path.join(ws, 'proofs', 'shader-proof.txt'), 'shader built & verified\n', 'utf8')
+    await assert.rejects(
+      () => service.execute({
+        action: 'finish',
+        workspace: ws,
+        id: 'N-down-e2e',
+        reply: '提前交卷',
+        evidence: 'proofs/shader-proof.txt',
+        actor: 'worker-qa',
+        actorRole: 'agent',
+      }),
+      (err) => err.code === 'DEPENDENCY_UNMET',
+    )
+
+    // Only after N-impl finishes with real disk evidence does it turn `accepted` and unlock downstream!
+    const finRes = await service.execute({
+      action: 'finish',
+      workspace: ws,
+      id: 'N-impl',
+      reply: 'GPU uniform 渐变已施工并实测通过',
+      evidence: 'proofs/shader-proof.txt',
+      actor: 'worker-shader',
+      actorRole: 'agent',
+    })
+    assert.equal(finRes.snapshot.nodes.find(n => n.id === 'N-impl').status, 'accepted')
+    assert.equal(finRes.snapshot.nodes.find(n => n.id === 'N-down-e2e').status, 'debt')
+    assert.deepEqual(finRes.snapshot.nodes.find(n => n.id === 'N-down-e2e').unmetDependencies, [])
+
+    // Pure decision gate (`kind: 'decision'`) transitions directly to `accepted` and unlocks downstream immediately
+    await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-gate',
+      title: '纯裁决门',
+      parentId: 'N-root-work',
+      kind: 'decision',
+      status: 'needs_decision',
+      decisionQuestion: '是否开启高帧率档位？',
+      actorRole: 'agent',
+    })
+    await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-gate-down',
+      title: '高帧率压测',
+      parentId: 'N-root-work',
+      dependsOn: ['N-gate'],
+      status: 'debt',
+      actorRole: 'agent',
+    })
+    const gateDec = await service.execute({
+      action: 'decide',
+      workspace: ws,
+      id: 'N-gate',
+      choice: 'approve',
+      actor: 'boss',
+      actorRole: 'user',
+    })
+    assert.equal(gateDec.snapshot.nodes.find(n => n.id === 'N-gate').status, 'accepted')
+    assert.equal(gateDec.snapshot.nodes.find(n => n.id === 'N-gate-down').status, 'debt')
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('16. Parent pendingDecisionChildren aggregation, legacy needsDecision fallback, and top-level root direction approval', async () => {
+  const ws = mkWorkspace('it-parent-dedup-')
+  try {
+    const fakeSc = createFakeSessionController()
+    const fakeCtx = { get: (name) => (name === 'sessionController' ? fakeSc.controller : undefined) }
+    const service = new IntentTreeService({ ctx: fakeCtx, defaultWorkspace: ws })
+
+    // Part A: Legacy event log with `needsDecision` (no `decisionQuestion`) & parent with pending decision children
+    fs.mkdirSync(path.join(ws, '.intent-tree'), { recursive: true })
+    const events = [
+      {
+        eventId: 'E-1',
+        revision: 1,
+        timestamp: '2026-12-21T00:00:00.000Z',
+        actor: 'agent',
+        type: 'node.created',
+        payload: {
+          id: 'N-parent',
+          title: '分歧容器根',
+          summary: '历史曾误标 needs_decision 的父节点',
+          status: 'needs_decision',
+          needsDecision: '父节点历史上遗留的问题',
+        },
+      },
+      {
+        eventId: 'E-2',
+        revision: 2,
+        timestamp: '2026-12-21T00:00:01.000Z',
+        actor: 'agent',
+        type: 'node.created',
+        payload: {
+          id: 'N-child-legacy',
+          title: '子分歧A',
+          parentId: 'N-parent',
+          summary: '只有旧 needsDecision 字段的节点',
+          status: 'needs_decision',
+          needsDecision: '旧字段问题：冰花伤害是否吃火焰加成？',
+        },
+      },
+      {
+        eventId: 'E-3',
+        revision: 3,
+        timestamp: '2026-12-21T00:00:02.000Z',
+        actor: 'agent',
+        type: 'node.created',
+        payload: {
+          id: 'N-child-mid',
+          title: '中间容器',
+          parentId: 'N-parent',
+          status: 'running',
+        },
+      },
+      {
+        eventId: 'E-4',
+        revision: 4,
+        timestamp: '2026-12-21T00:00:03.000Z',
+        actor: 'agent',
+        type: 'node.created',
+        payload: {
+          id: 'N-grandchild',
+          title: '孙分歧B',
+          parentId: 'N-child-mid',
+          status: 'needs_decision',
+          decisionQuestion: '新字段问题：大潮曲目切入淡入时长 1.5s 还是 3s？',
+        },
+      },
+    ]
+    fs.writeFileSync(
+      path.join(ws, '.intent-tree', 'ledger.events.jsonl'),
+      `${events.map(e => JSON.stringify(e)).join('\n')}\n`,
+      'utf8',
+    )
+
+    const snap = loadWorkspaceSnapshot(ws)
+    const childLegacy = snap.nodes.find(n => n.id === 'N-child-legacy')
+    assert.equal(childLegacy.decisionQuestion, '旧字段问题：冰花伤害是否吃火焰加成？')
+
+    const parentNode = snap.nodes.find(n => n.id === 'N-parent')
+    assert.equal(parentNode.pendingDecisionChildren.length, 2)
+    assert.deepEqual(
+      parentNode.pendingDecisionChildren.map(c => ({ id: c.id, title: c.title, decisionQuestion: c.decisionQuestion })),
+      [
+        { id: 'N-child-legacy', title: '子分歧A', decisionQuestion: '旧字段问题：冰花伤害是否吃火焰加成？' },
+        { id: 'N-grandchild', title: '孙分歧B', decisionQuestion: '新字段问题：大潮曲目切入淡入时长 1.5s 还是 3s？' },
+      ],
+    )
+
+    // Mid container sees its direct pending grandchild too
+    const midNode = snap.nodes.find(n => n.id === 'N-child-mid')
+    assert.equal(midNode.pendingDecisionChildren.length, 1)
+    assert.equal(midNode.pendingDecisionChildren[0].id, 'N-grandchild')
+
+    // Part B: Top-level root direction approval (only root has needs_decision; children are execution slices)
+    const wsTop = mkWorkspace('it-top-direction-')
+    try {
+      const topSvc = new IntentTreeService({ ctx: fakeCtx, defaultWorkspace: wsTop })
+      await topSvc.execute({
+        action: 'create',
+        workspace: wsTop,
+        id: 'N-top',
+        title: '第二章路线定调',
+        status: 'needs_decision',
+        holder: 'sess-lead',
+        decisionQuestion: '第二章先做夜间雾草还是泳池双线？',
+        decisionOptions: [
+          { id: 'night-fog', label: '先做夜间雾草', summary: '复用陆地步态，节奏更稳', recommended: true, effect: 'approve' },
+        ],
+        actorRole: 'agent',
+      })
+      await topSvc.execute({
+        action: 'create',
+        workspace: wsTop,
+        id: 'N-slice-1',
+        title: '雾气视野实现',
+        parentId: 'N-top',
+        dependsOn: ['N-top'],
+        holder: 'sess-worker-1',
+        status: 'debt',
+        actorRole: 'agent',
+      })
+      await topSvc.execute({
+        action: 'create',
+        workspace: wsTop,
+        id: 'N-slice-2',
+        title: '雾草联调验收',
+        parentId: 'N-top',
+        dependsOn: ['N-slice-1'],
+        holder: 'sess-worker-2',
+        status: 'debt',
+        actorRole: 'agent',
+      })
+
+      const preTop = loadWorkspaceSnapshot(wsTop)
+      assert.equal(preTop.nodes.find(n => n.id === 'N-top').pendingDecisionChildren.length, 0)
+      assert.equal(preTop.nodes.find(n => n.id === 'N-slice-1').status, 'blocked')
+      assert.equal(preTop.nodes.find(n => n.id === 'N-slice-2').status, 'blocked')
+
+      const topApproved = await topSvc.execute({
+        action: 'decide',
+        workspace: wsTop,
+        id: 'N-top',
+        optionId: 'night-fog',
+        actor: 'boss',
+        actorRole: 'user',
+      })
+      const topAfter = topApproved.snapshot.nodes.find(n => n.id === 'N-top')
+      const slice1After = topApproved.snapshot.nodes.find(n => n.id === 'N-slice-1')
+      const slice2After = topApproved.snapshot.nodes.find(n => n.id === 'N-slice-2')
+      assert.equal(topAfter.status, 'running')
+      assert.equal(topAfter.decisionApproved, true)
+      assert.equal(slice1After.status, 'debt')
+      assert.equal(slice2After.status, 'blocked') // still waits for N-slice-1 finish(accepted)
+      assert.deepEqual(topApproved.result.readyChildNodeIds, ['N-slice-1'])
+      const topPrompt = fakeSc.promptedMessages.at(-1).content[0].text
+      assert.match(topPrompt, /已批准顶层方向/)
+      assert.match(topPrompt, /先做夜间雾草/)
+      assert.match(topPrompt, /N-slice-1/)
+    } finally {
+      fs.rmSync(wsTop, { recursive: true, force: true })
+    }
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('17. Infinite Pan & Zoom skill-tree layout: Reingold-Tilford isolated clusters, real root status colors, differentiated icons, Chinese status mappings, and zero-footprint drawer UX', () => {
+  const clientCode = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  let loadedModule = null
+  const sandbox = {
+    window: {
+      __ModuleLoader__: {
+        load(def) {
+          loadedModule = def
+        },
+      },
+    },
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    URLSearchParams,
+  }
+  vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' })
+  assert.ok(loadedModule && typeof loadedModule.factory === 'function')
+
+  const fakeReact = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    Fragment: Symbol('Fragment'),
+    useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: () => {},
+    useMemo: (fn) => fn(),
+    useRef: (init) => ({ current: init }),
+    useCallback: (fn) => fn,
+  }
+
+  const plugin = loadedModule.factory((id) => {
+    if (id === 'react') return fakeReact
+    throw new Error(`unexpected require(${id})`)
+  })
+  const helpers = plugin.__testHelpers
+  assert.ok(helpers, 'client plugin must expose __testHelpers for deterministic layout & UX verification')
+
+  // 1. Complete status capsules including `accepted` (已完工)
+  assert.equal(helpers.CAPSULE_ORDER.includes('accepted'), true)
+  assert.equal(helpers.STATUS_META.accepted.short, '已完工')
+  assert.equal(helpers.MIN_SCALE, 0.32)
+  assert.equal(helpers.MAX_SCALE, 1.65)
+
+  // 2. Realistic multi-tree + debt + open snapshot (mirrors /root/pvz scale)
+  const sampleSnapshot = {
+    nodes: [
+      // Active tree A (accepted only -> priority 2)
+      { id: 'R-acc', title: '二代原始坐标对齐', parentId: null, dependsOn: [], status: 'accepted', icon: 'spark' },
+      { id: 'C-acc-1', title: '获取原始渲染坐标', parentId: 'R-acc', dependsOn: [], status: 'accepted', icon: 'spark' },
+      { id: 'C-acc-2', title: '校准植物僵尸高度', parentId: 'R-acc', dependsOn: ['C-acc-1'], status: 'accepted', icon: 'spark' },
+      // Active tree B (running + blocked -> priority 1)
+      { id: 'R-run', title: '热力学与淬火重构', parentId: null, dependsOn: [], status: 'running', icon: 'spark' },
+      { id: 'C-run-1', title: '热量注入火痕功率', parentId: 'R-run', dependsOn: [], status: 'running', icon: 'spark' },
+      { id: 'C-run-2', title: '冰火淬火瞬结爆伤', parentId: 'R-run', dependsOn: ['C-run-1'], status: 'blocked', icon: 'spark' },
+      // Active tree C (needs_decision -> priority 0, must sort FIRST on the left!)
+      { id: 'R-dec', title: '灼烧材质灰化重做', parentId: null, dependsOn: [], status: 'running', icon: 'spark' },
+      { id: 'C-dec-1', title: '材质驱动灼烧死法', parentId: 'R-dec', dependsOn: [], status: 'needs_decision', icon: 'spark' },
+      { id: 'C-dec-2', title: '重做灰化眼睛离屏', parentId: 'R-dec', dependsOn: ['C-dec-1'], status: 'blocked', icon: 'spark' },
+      // Pure debt multi-node trees
+      { id: 'D-art', title: '一代二代资产补全', parentId: null, dependsOn: [], status: 'debt', icon: 'spark' },
+      { id: 'D-art-1', title: '抽原生撑杆僵尸', parentId: 'D-art', dependsOn: [], status: 'debt', icon: 'spark' },
+      { id: 'D-art-2', title: '扩展黑夜更多单位', parentId: 'D-art', dependsOn: ['C-acc-2'], status: 'debt', icon: 'spark' },
+      { id: 'D-eng', title: '引擎中层解耦演进', parentId: null, dependsOn: [], status: 'debt', icon: 'spark' },
+      { id: 'D-eng-1', title: '标签伤害中间件', parentId: 'D-eng', dependsOn: [], status: 'debt', icon: 'spark' },
+      { id: 'D-eng-2', title: '拦截占槽协商协议', parentId: 'D-eng', dependsOn: [], status: 'debt', icon: 'spark' },
+      // Standalone debt roots
+      { id: 'D-s1', title: '主线关卡剧情重构', parentId: null, dependsOn: [], status: 'debt', icon: 'spark' },
+      { id: 'D-s2', title: '多路径高台暂缓', parentId: null, dependsOn: [], status: 'debt', icon: 'spark' },
+      { id: 'D-s3', title: '碰撞四叉树性能债', parentId: null, dependsOn: [], status: 'debt', icon: 'spark' },
+    ],
+    open: Array.from({ length: 11 }, (_, i) => ({
+      id: `O-${i + 1}`,
+      title: `开放灵感气泡${i + 1}`,
+      text: '保持 90% 开放探索',
+      icon: 'iceFire',
+    })),
+    edges: [
+      { id: 'e1', from: 'R-acc', to: 'C-acc-1', kind: 'owner' },
+      { id: 'e2', from: 'R-acc', to: 'C-acc-2', kind: 'owner' },
+      { id: 'e3', from: 'C-acc-1', to: 'C-acc-2', kind: 'dep', satisfied: true },
+      { id: 'e4', from: 'C-acc-2', to: 'D-art-2', kind: 'dep', satisfied: true },
+    ],
+  }
+
+  const layout = helpers.computeTreeLayout(sampleSnapshot)
+
+  // 2a. Root nodes MUST retain their REAL status color (never swallowed into 'root'!)
+  assert.equal(layout.visualStatus['R-acc'], 'accepted')
+  assert.equal(layout.visualStatus['R-run'], 'running')
+  assert.equal(layout.visualStatus['R-dec'], 'running')
+  assert.equal(layout.visualStatus['D-art'], 'debt')
+  assert.equal(layout.visualStatus['D-s1'], 'debt')
+  assert.equal(layout.isRootMap['R-acc'], true)
+  assert.equal(layout.isRootMap['C-acc-1'], false)
+
+  // 2b. Unified wall-free forest: zero cluster boxes, zero 3-band sandwich walls, tight spacing constants
+  assert.equal(layout.clusters.length, 0, 'cluster frames must be completely removed')
+  assert.equal(Object.keys(layout.zones).length, 0, '3-band sandwich zone boxes must be completely removed')
+  assert.ok(helpers.LAYOUT_CONST.NODE_SLOT_W >= 80 && helpers.LAYOUT_CONST.NODE_SLOT_W <= 120)
+  assert.ok(helpers.LAYOUT_CONST.CLUSTER_GAP >= 20 && helpers.LAYOUT_CONST.CLUSTER_GAP <= 52)
+  assert.ok(layout.openCaption && layout.openCaption.text.includes('开放灵感'))
+
+  // Priority order in top row: needs_decision (R-dec) placed before running (R-run) before accepted (R-acc)
+  assert.ok(layout.positions['R-dec'][0] < layout.positions['R-run'][0])
+  assert.ok(layout.positions['R-run'][0] < layout.positions['R-acc'][0])
+
+  // 2c. Every child sits strictly below its parent
+  for (const n of sampleSnapshot.nodes) {
+    assert.ok(layout.positions[n.id], `missing position for ${n.id}`)
+    if (n.parentId) {
+      const [_px, py] = layout.positions[n.parentId]
+      const [_cx, cy] = layout.positions[n.id]
+      assert.ok(cy > py, `child ${n.id} (y=${cy}) must be strictly below parent ${n.parentId} (y=${py})`)
+    }
+  }
+
+  // 2d. Zero node-to-node overlap across all 18 nodes & 11 open clouds
+  const allPoints = [
+    ...sampleSnapshot.nodes.map(n => ({ id: n.id, kind: 'node', pos: layout.positions[n.id] })),
+    ...sampleSnapshot.open.map(o => ({ id: o.id, kind: 'open', pos: layout.positions[o.id] })),
+  ]
+  const minNodeDx = helpers.LAYOUT_CONST.NODE_SLOT_W
+  for (let i = 0; i < allPoints.length; i++) {
+    for (let j = i + 1; j < allPoints.length; j++) {
+      const a = allPoints[i]
+      const b = allPoints[j]
+      const dx = Math.abs(a.pos[0] - b.pos[0])
+      const dy = Math.abs(a.pos[1] - b.pos[1])
+      assert.ok(dx >= minNodeDx || dy >= 42, `overlap detected between ${a.id} and ${b.id}: dx=${dx}, dy=${dy}`)
+    }
+  }
+
+  // 2e. Intra-tree vs cross-tree dependsOn & soft relates_to curve + hover causal highlight
+  const intraCurve = helpers.buildCurvePath(sampleSnapshot.edges[2], layout)
+  const crossCurve = helpers.buildCurvePath(sampleSnapshot.edges[3], layout)
+  const relEdge = { id: 'rel:C-acc-1<->C-run-1', from: 'C-acc-1', to: 'C-run-1', kind: 'relates_to' }
+  const relCurve = helpers.buildCurvePath(relEdge, layout)
+  assert.equal(intraCurve.isCross, false)
+  assert.equal(crossCurve.isCross, true)
+  assert.match(intraCurve.d, /^M /)
+  assert.match(crossCurve.d, /^M /)
+  assert.match(relCurve.d, /^M /)
+  const causal = helpers.computeCausalSet('C-acc-1', [...sampleSnapshot.edges, relEdge])
+  assert.equal(causal.edgeIds.has(relEdge.id), true)
+  assert.equal(causal.nodeIds.has('C-run-1'), true)
+
+  // 2f. Anchored open idea grows right beside its anchor node (not pushed to bottom)
+  const anchoredSnap = {
+    nodes: sampleSnapshot.nodes.slice(0, 6),
+    open: [
+      { id: 'O-side', title: '锚定灵感', text: '挂在节点旁', anchorNodeId: 'C-acc-1' },
+      { id: 'O-free', title: '无主灵感', text: '轻聚下方', anchorNodeId: null },
+    ],
+    edges: [],
+  }
+  const anchoredLayout = helpers.computeTreeLayout(anchoredSnap)
+  assert.ok(Math.abs(anchoredLayout.positions['O-side'][1] - anchoredLayout.positions['C-acc-1'][1]) <= 40)
+  assert.ok(anchoredLayout.positions['O-free'][1] > anchoredLayout.positions['O-side'][1])
+
+  // 2g. Zero legacy RPG/zone residue in client.js
+  for (const banned of ['技能槽', '技能树星图', '待点亮技能槽', '远期与欠账星区', '主线星区', '开放灵感星云']) {
+    assert.equal(clientCode.includes(banned), false, `client.js must not contain legacy term "${banned}"`)
+  }
+  assert.equal(clientCode.includes('intent-tree-structure-editor'), true)
+  assert.equal(clientCode.includes('/api/dsh-intent-tree.mutate'), true)
+
+  // 3. Status-differentiated SVG glyphs when icon is default 'spark' or missing
+  const statuses = ['needs_decision', 'running', 'accepted', 'blocked', 'correction', 'debt']
+  const glyphSet = new Set(statuses.map(st => helpers.resolveNodeGlyph({ status: st, icon: 'spark' }, false)))
+  assert.equal(glyphSet.size, 6, 'all 6 node statuses must map to distinct default SVG glyphs')
+  assert.equal(helpers.resolveNodeGlyph({ status: 'running', icon: 'snowflake' }, false), 'snowflake')
+
+  // 4. Natural Chinese internal status mappings (zero leaked raw English status codes in UI copy)
+  assert.equal(helpers.formatNotifyStatus('notified'), '已通知持票会话')
+  assert.equal(helpers.formatNotifyStatus('session_inactive'), '原持票会话已离线（已落账）')
+  assert.equal(helpers.formatNotifyStatus('no_holder'), '暂无绑定持票会话')
+  assert.equal(helpers.formatInspectionStatus('pending'), '巡检中')
+  assert.equal(helpers.formatInspectionStatus('completed'), '已完成')
+  assert.equal(helpers.formatInspectionStatus('failed'), '巡检失败')
+
+  assert.equal(clientCode.includes('（session_inactive）'), false)
+  assert.equal(clientCode.includes('（no_holder）'), false)
+  assert.equal(clientCode.includes('（pending）'), false)
+  assert.equal(clientCode.includes('（completed）'), false)
+  assert.equal(clientCode.includes('（failed）'), false)
+  assert.equal(clientCode.includes('已 completed 的'), false)
+
+  // 5. Infinite canvas UX invariants: no wide-screen blank-click restriction, Escape handler, search, zoom bar, more menu, debug hooks, no footer rev noise
+  assert.equal(clientCode.includes('if (!isWide'), false, 'must remove legacy !isWide blank-click restriction')
+  assert.equal(clientCode.includes("ev.key !== 'Escape'"), true, 'must support global Escape close/deselect')
+  assert.equal(clientCode.includes('intent-tree-zoom-bar'), true)
+  assert.equal(clientCode.includes('intent-tree-search-input'), true)
+  assert.equal(clientCode.includes('intent-tree-more-menu'), true)
+  assert.equal(clientCode.includes('getViewport:'), true)
+  assert.equal(clientCode.includes('fitAll:'), true)
+  assert.equal(clientCode.includes('focusActive:'), true)
+  assert.equal(clientCode.includes("h('span', null, `rev ${snapshot?.revision ?? 0}`)"), false, 'must remove footer rev noise')
+})
+
+test('18. Cognitive freedom (relatesTo, originSession, wrap, merge, anchor_open, /api/dsh-intent-tree.mutate) & real /root/pvz zero-overlap compact layout', async () => {
+  const ws = mkWorkspace('it-cog-free-')
+  try {
+    const service = new IntentTreeService({ defaultWorkspace: ws })
+
+    // 1. relatesTo (deduped, no self, non-blocking) & originSession
+    await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-1',
+      title: '热辐射燃烧',
+      userQuote: '小火球100大火球1200',
+      status: 'running',
+      originSession: 'sess-alpha',
+      actorRole: 'agent',
+    })
+    const c2 = await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-2',
+      title: '冰火淬火',
+      userQuote: '瞬间结算温差伤害',
+      status: 'debt',
+      relatesTo: ['N-1', 'N-1', 'N-2'],
+      originSession: 'sess-beta',
+      actorRole: 'agent',
+    })
+    const n2 = c2.snapshot.nodes.find(n => n.id === 'N-2')
+    assert.deepEqual(n2.relatesTo, ['N-1'])
+    assert.equal(n2.status, 'debt') // relatesTo never locks/blocks
+    assert.equal(n2.originSession, 'sess-beta')
+    assert.equal(c2.snapshot.edges.some(e => e.kind === 'relates_to' && e.from === 'N-2' && e.to === 'N-1'), true)
+
+    // 2. wrap lifts children atomically, infers 'running' when any child is running, aggregates quote, and rejects cycle
+    const wrapped = await service.execute({
+      action: 'wrap',
+      workspace: ws,
+      childIds: ['N-1', 'N-2'],
+      title: '统一热力学体系',
+      summary: '上提归拢燃烧与淬火',
+      actorRole: 'agent',
+    })
+    const parentId = wrapped.result.nodeId
+    const pNode = wrapped.snapshot.nodes.find(n => n.id === parentId)
+    assert.equal(pNode.status, 'running')
+    assert.equal(pNode.userQuote, '小火球100大火球1200')
+    assert.equal(wrapped.snapshot.nodes.find(n => n.id === 'N-1').parentId, parentId)
+    assert.equal(wrapped.snapshot.nodes.find(n => n.id === 'N-2').parentId, parentId)
+
+    await assert.rejects(
+      () => service.execute({ action: 'wrap', workspace: ws, childIds: [parentId], parentId: 'N-1', title: '非法环', actorRole: 'agent' }),
+      (err) => err.code === 'DEPENDENCY_CYCLE',
+    )
+
+    // 3. merge reparents children, migrates dependsOn & relatesTo without self-loop, preserves mergedQuotes, archives with 'merged'
+    await service.execute({ action: 'create', workspace: ws, id: 'N-dup', title: '重复淬火单', userQuote: '别搞两份淬火', status: 'debt', actorRole: 'agent' })
+    await service.execute({ action: 'create', workspace: ws, id: 'N-sub', title: '淬火子项', parentId: 'N-dup', status: 'debt', actorRole: 'agent' })
+    await service.execute({ action: 'create', workspace: ws, id: 'N-ref', title: '下游引用', dependsOn: ['N-dup'], relatesTo: ['N-dup'], status: 'debt', actorRole: 'agent' })
+
+    const merged = await service.execute({
+      action: 'merge',
+      workspace: ws,
+      sourceId: 'N-dup',
+      targetId: 'N-2',
+      actorRole: 'user',
+    })
+    assert.equal(merged.result.archivedReason, 'merged')
+    assert.equal(merged.snapshot.nodes.some(n => n.id === 'N-dup'), false)
+    assert.equal(merged.snapshot.archivedNodes.find(n => n.id === 'N-dup').archivedReason, 'merged')
+    assert.equal(merged.snapshot.nodes.find(n => n.id === 'N-sub').parentId, 'N-2')
+    assert.deepEqual(merged.snapshot.nodes.find(n => n.id === 'N-ref').dependsOn, ['N-2'])
+    assert.deepEqual(merged.snapshot.nodes.find(n => n.id === 'N-ref').relatesTo, ['N-2'])
+    assert.deepEqual(merged.snapshot.nodes.find(n => n.id === 'N-2').mergedQuotes, ['别搞两份淬火'])
+
+    // 4. anchor_open attaches and detaches open inspiration + /api/dsh-intent-tree.mutate route works
+    const op = await service.execute({ action: 'open', workspace: ws, title: '蒸汽视觉火花', text: '先飘着', actorRole: 'user' })
+    const routes = new Map()
+    const disposeRoutes = registerIntentTreeHttpRoutes(
+      { fetch: { register(def) { routes.set(def.path, def); return () => routes.delete(def.path) } } },
+      { service },
+    )
+    const mutateRoute = routes.get('/api/dsh-intent-tree.mutate')
+    assert.ok(mutateRoute, '/api/dsh-intent-tree.mutate route must be registered')
+    assert.equal(mutateRoute.requestBody, 'buffered')
+
+    const ancResp = await mutateRoute.fetch(new Request('http://127.0.0.1:3089/api/dsh-intent-tree.mutate', {
+      method: 'POST',
+      headers: { host: '127.0.0.1:3089', 'content-type': 'application/json' },
+      body: JSON.stringify({ workspace: ws, action: 'anchor_open', openId: op.result.openId, anchorNodeId: 'N-2' }),
+    }))
+    assert.equal(ancResp.status, 200)
+    const ancJson = await ancResp.json()
+    assert.equal(ancJson.snapshot.open.find(o => o.id === op.result.openId).anchorNodeId, 'N-2')
+    assert.equal(ancJson.snapshot.edges.some(e => e.kind === 'tether' && e.from === 'N-2' && e.to === op.result.openId), true)
+
+    const detRes = await service.execute({ action: 'anchor_open', workspace: ws, openId: op.result.openId, anchorNodeId: null, actorRole: 'user' })
+    assert.equal(detRes.snapshot.open.find(o => o.id === op.result.openId).anchorNodeId, null)
+    disposeRoutes()
+
+    // 5. Real /root/pvz/.intent-tree/snapshot.json compact 2D layout & 0-overlap verification (read-only)
+    const pvzSnapPath = '/root/pvz/.intent-tree/snapshot.json'
+    if (fs.existsSync(pvzSnapPath)) {
+      const pvzSnap = JSON.parse(fs.readFileSync(pvzSnapPath, 'utf8'))
+      const clientCode = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+      let mod = null
+      vm.runInNewContext(clientCode, {
+        window: { __ModuleLoader__: { load(d) { mod = d } } },
+        console, setTimeout, clearTimeout, setInterval, clearInterval, URLSearchParams,
+      })
+      const plugin = mod.factory(() => ({
+        createElement: () => ({}),
+        Fragment: Symbol('Fragment'),
+        useState: (i) => [i, () => {}],
+        useEffect: () => {},
+        useMemo: (f) => f(),
+        useRef: (i) => ({ current: i }),
+        useCallback: (f) => f,
+      }))
+      const pvzLayout = plugin.__testHelpers.computeTreeLayout(pvzSnap)
+      assert.equal(pvzLayout.clusters.length, 0)
+      assert.equal(Object.keys(pvzLayout.zones).length, 0)
+      assert.ok(pvzLayout.worldW <= 1250, `pvz layout must wrap compactly (got worldW=${pvzLayout.worldW})`)
+
+      const pts = [
+        ...pvzSnap.nodes.map(n => ({ id: n.id, kind: 'node', pos: pvzLayout.positions[n.id] })),
+        ...pvzSnap.open.map(o => ({ id: o.id, kind: 'open', pos: pvzLayout.positions[o.id] })),
+      ]
+      for (const pt of pts) assert.ok(pt.pos, `missing position for ${pt.id}`)
+      const minDx = plugin.__testHelpers.LAYOUT_CONST.NODE_SLOT_W
+      for (let i = 0; i < pts.length; i++) {
+        for (let j = i + 1; j < pts.length; j++) {
+          const dx = Math.abs(pts[i].pos[0] - pts[j].pos[0])
+          const dy = Math.abs(pts[i].pos[1] - pts[j].pos[1])
+          assert.ok(dx >= minDx || dy >= 42, `pvz overlap between ${pts[i].id} and ${pts[j].id}: dx=${dx}, dy=${dy}`)
+        }
+      }
+    }
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('19. Tiered snapshot projection (detail="tiered" vs "full") across AI tool, HTTP routes, hot splay promotion, pinned guard, and real /root/pvz compression >= 55%', async () => {
+  const ws = mkWorkspace('it-tiered-snap-')
+  try {
+    const service = new IntentTreeService({ defaultWorkspace: ws })
+    fs.mkdirSync(path.join(ws, 'proofs'), { recursive: true })
+    fs.writeFileSync(path.join(ws, 'proofs', 'done.txt'), 'verified ok\n', 'utf8')
+
+    // Build a realistic tree:
+    // - N-cold: accepted, unreferenced, not pinned -> compacted in tiered
+    // - N-pinned: accepted, pinned=true -> stays hot/full in tiered
+    // - N-ref-rel: accepted, referenced by running node via relatesTo -> splayed hot/full in tiered
+    // - N-ref-dep: accepted, referenced by running node via dependsOn -> splayed hot/full in tiered
+    // - N-run: running -> hot/full
+    // - N-debt: debt -> warm compact (retains summary & userQuote)
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-cold', title: '冷完工任务',
+      summary: '这是一段很长的冷完工总结正文，应当在 tiered 模式下被折叠掉以节省上下文。',
+      userQuote: '老板对冷完工任务的原始需求原话。',
+      status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'finish', workspace: ws, id: 'N-cold',
+      reply: '冷完工任务已完整验收并写入详细交卷说明。',
+      evidence: 'proofs/done.txt', actorRole: 'user',
+    })
+
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-pinned', title: '长程红线原则',
+      summary: '严禁修改生产 3082 进程，永久置顶不可沉底。',
+      userQuote: '生产 3082 不改不停不重启。',
+      pinned: true, status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'finish', workspace: ws, id: 'N-pinned',
+      reply: '红线已确立并置顶保护。',
+      evidence: 'proofs/done.txt', actorRole: 'user',
+    })
+
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-ref-rel', title: '地基协议A',
+      summary: '已验收的地基协议说明，供下游轻引用复用。',
+      userQuote: '地基协议A的老板原话。',
+      status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'finish', workspace: ws, id: 'N-ref-rel',
+      reply: '地基协议A已交付并沉淀证据。',
+      evidence: 'proofs/done.txt', actorRole: 'user',
+    })
+
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-ref-dep', title: '地基组件B',
+      summary: '已验收的地基组件B说明，供下游前置依赖复用。',
+      userQuote: '地基组件B的老板原话。',
+      status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'finish', workspace: ws, id: 'N-ref-dep',
+      reply: '地基组件B已交付。',
+      evidence: 'proofs/done.txt', actorRole: 'user',
+    })
+
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-run', title: '当前活跃主线',
+      summary: '正在施工中的活跃节点。',
+      userQuote: '基于地基协议A和组件B继续推进。',
+      relatesTo: ['N-ref-rel'],
+      dependsOn: ['N-ref-dep'],
+      status: 'running', actorRole: 'user',
+    })
+
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-debt', title: '延后欠账项',
+      summary: '后续迭代再处理的欠账说明。',
+      userQuote: '这个以后再做。',
+      status: 'debt', actorRole: 'user',
+    })
+
+    // 1. Direct service.execute defaults to detail="full" (backward compatible)
+    const fullRes = await service.execute({ action: 'snapshot', workspace: ws, actorRole: 'user' })
+    assert.equal(fullRes.snapshot.detail, 'full')
+    const fullCold = fullRes.snapshot.nodes.find(n => n.id === 'N-cold')
+    assert.equal(fullCold.compact, undefined)
+    assert.equal(fullCold.userQuote, '老板对冷完工任务的原始需求原话。')
+    assert.match(fullCold.reply, /详细交卷说明/)
+
+    // 2. AI tool supports explicit detail="tiered" for BOTH snapshot and write mutations (default is now "horizon", tested in Test 24), with detail="full" opt-in fallback
+    let registeredTool = null
+    const disposeTool = registerIntentTreeTool(
+      { tools: { register(def) { registeredTool = def; return () => { registeredTool = null } } } },
+      { service },
+    )
+    const execCtx = { agent: { session: { id: 'sess-ai-tier', header: { cwd: ws } } } }
+
+    const toolSnap = await registeredTool.execute({ action: 'snapshot', workspace: ws, detail: 'tiered' }, execCtx)
+    assert.equal(toolSnap.ok, true)
+    assert.equal(toolSnap.snapshot.detail, 'tiered')
+    assert.equal(toolSnap.snapshot.compactedAcceptedCount, 1)
+    assert.equal(toolSnap.snapshot.hotNodeCount, 4) // N-run, N-pinned, N-ref-rel, N-ref-dep
+
+    // Cold accepted node is strictly compacted to 1-line index without bulky text fields
+    const tieredCold = toolSnap.snapshot.nodes.find(n => n.id === 'N-cold')
+    assert.equal(tieredCold.compact, true)
+    assert.equal(tieredCold.id, 'N-cold')
+    assert.equal(tieredCold.title, '冷完工任务')
+    assert.equal(tieredCold.status, 'accepted')
+    assert.equal(tieredCold.evidence, 'proofs/done.txt')
+    assert.equal(tieredCold.refCount, 0)
+    assert.ok(tieredCold.updatedAt)
+    assert.ok(tieredCold.createdAt)
+    assert.equal(Object.hasOwn(tieredCold, 'userQuote'), false)
+    assert.equal(Object.hasOwn(tieredCold, 'summary'), false)
+    assert.equal(Object.hasOwn(tieredCold, 'reply'), false)
+    assert.equal(Object.hasOwn(tieredCold, 'inspections'), false)
+    assert.equal(Object.hasOwn(tieredCold, 'handoffSummary'), false)
+    assert.equal(Object.hasOwn(tieredCold, 'mergedQuotes'), false)
+
+    // Pinned accepted node and accepted nodes referenced by hot node stay full (uncompressed)
+    for (const hotId of ['N-pinned', 'N-ref-rel', 'N-ref-dep', 'N-run']) {
+      const node = toolSnap.snapshot.nodes.find(n => n.id === hotId)
+      assert.equal(node.compact, undefined, `${hotId} must stay uncompressed in hot tier`)
+      assert.ok(node.summary.length > 0)
+      assert.ok(node.userQuote.length > 0)
+    }
+
+    // Debt node retains summary & userQuote while omitting empty clutter
+    const tieredDebt = toolSnap.snapshot.nodes.find(n => n.id === 'N-debt')
+    assert.equal(tieredDebt.summary, '后续迭代再处理的欠账说明。')
+    assert.equal(tieredDebt.userQuote, '这个以后再做。')
+
+    // Counts, edges, open remain intact
+    assert.equal(toolSnap.snapshot.counts.accepted, 4)
+    assert.equal(toolSnap.snapshot.counts.running, 1)
+    assert.ok(Array.isArray(toolSnap.snapshot.edges) && toolSnap.snapshot.edges.length >= 2)
+
+    // AI tool write operation supports explicit detail="tiered"
+    const toolWrite = await registeredTool.execute(
+      { action: 'update', workspace: ws, id: 'N-run', summary: '更新活跃主线摘要', detail: 'tiered' },
+      execCtx,
+    )
+    assert.equal(toolWrite.snapshot.detail, 'tiered')
+    assert.equal(toolWrite.snapshot.nodes.find(n => n.id === 'N-cold').compact, true)
+
+    // AI tool explicit detail="full" opt-in fallback works
+    const toolFull = await registeredTool.execute({ action: 'snapshot', workspace: ws, detail: 'full' }, execCtx)
+    assert.equal(toolFull.snapshot.detail, 'full')
+    assert.equal(toolFull.snapshot.nodes.find(n => n.id === 'N-cold').userQuote, '老板对冷完工任务的原始需求原话。')
+
+    // Invalid detail value rejected with INVALID_INPUT
+    await assert.rejects(
+      () => service.execute({ action: 'snapshot', workspace: ws, detail: 'invalid_mode', actorRole: 'user' }),
+      (err) => err.code === 'INVALID_INPUT',
+    )
+
+    // 3. HTTP routes: GET /api/dsh-intent-tree.snapshot & POST /api/dsh-intent-tree.mutate default to full; ?detail=tiered supported
+    const routes = new Map()
+    const disposeRoutes = registerIntentTreeHttpRoutes(
+      { fetch: { register(def) { routes.set(def.path, def); return () => routes.delete(def.path) } } },
+      { service },
+    )
+    const snapRoute = routes.get('/api/dsh-intent-tree.snapshot')
+    const mutateRoute = routes.get('/api/dsh-intent-tree.mutate')
+
+    const httpFullResp = await snapRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.snapshot?workspace=${encodeURIComponent(ws)}`, {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )
+    const httpFullJson = await httpFullResp.json()
+    assert.equal(httpFullJson.snapshot.detail, 'full')
+    assert.equal(httpFullJson.snapshot.nodes.find(n => n.id === 'N-cold').compact, undefined)
+
+    const httpTieredResp = await snapRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.snapshot?workspace=${encodeURIComponent(ws)}&detail=tiered`, {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )
+    const httpTieredJson = await httpTieredResp.json()
+    assert.equal(httpTieredJson.snapshot.detail, 'tiered')
+    assert.equal(httpTieredJson.snapshot.nodes.find(n => n.id === 'N-cold').compact, true)
+
+    const httpMutateResp = await mutateRoute.fetch(
+      new Request('http://127.0.0.1:3089/api/dsh-intent-tree.mutate', {
+        method: 'POST',
+        headers: { host: '127.0.0.1:3089', 'content-type': 'application/json' },
+        body: JSON.stringify({ workspace: ws, action: 'update', id: 'N-debt', summary: 'Web UI 更新' }),
+      }),
+    )
+    const httpMutateJson = await httpMutateResp.json()
+    assert.equal(httpMutateJson.snapshot.detail, 'full')
+    assert.equal(httpMutateJson.snapshot.nodes.find(n => n.id === 'N-cold').compact, undefined)
+
+    // 4. Real /root/pvz/.intent-tree/snapshot.json read-only compression ratio >= 55%
+    const pvzSnapPath = '/root/pvz/.intent-tree/snapshot.json'
+    if (fs.existsSync(pvzSnapPath)) {
+      const pvzFull = JSON.parse(fs.readFileSync(pvzSnapPath, 'utf8'))
+      const pvzTiered = projectSnapshot(pvzFull, 'tiered')
+      const fullBytes = Buffer.byteLength(JSON.stringify(pvzFull, null, 2), 'utf8')
+      const tieredBytes = Buffer.byteLength(JSON.stringify(pvzTiered, null, 2), 'utf8')
+      const reduction = (fullBytes - tieredBytes) / fullBytes
+      assert.ok(reduction >= 0.55, `Expected >= 55% tiered reduction on /root/pvz, got ${(reduction * 100).toFixed(2)}%`)
+      assert.equal(pvzTiered.detail, 'tiered')
+      assert.ok(pvzTiered.compactedAcceptedCount > 0)
+    }
+
+    disposeTool()
+    disposeRoutes()
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('20. action="read" single & batch uncompressed detail lookup (ancestors, backlinks, referencedAccepted), accepted reuse without status mutation, and derived refCount', async () => {
+  const ws = mkWorkspace('it-read-reuse-')
+  try {
+    const service = new IntentTreeService({ defaultWorkspace: ws })
+    fs.mkdirSync(path.join(ws, 'proofs'), { recursive: true })
+    fs.writeFileSync(path.join(ws, 'proofs', 'foundation.md'), '# Foundation Proof\npassed\n', 'utf8')
+
+    // Build hierarchy: N-root -> N-mid -> N-leaf-acc (accepted foundation)
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-root', title: '顶层总纲',
+      status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-mid', title: '中层模块',
+      parentId: 'N-root', status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-acc-1', title: '已完工地基一',
+      parentId: 'N-mid',
+      summary: '地基一完整设计结论与接口约束。',
+      userQuote: '地基一必须稳固可复用。',
+      status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'finish', workspace: ws, id: 'N-acc-1',
+      reply: '地基一已完成并沉淀了完整接口文档。',
+      evidence: 'proofs/foundation.md', actorRole: 'user',
+    })
+
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-acc-2', title: '已完工地基二',
+      summary: '地基二完整实现说明。',
+      userQuote: '地基二要零回归。',
+      status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'finish', workspace: ws, id: 'N-acc-2',
+      reply: '地基二验收通过。',
+      evidence: 'proofs/foundation.md', actorRole: 'user',
+    })
+
+    // Unfinished active node references accepted foundations via BOTH relatesTo and dependsOn
+    // Must NOT be blocked and must NOT mutate accepted nodes' status!
+    const workRes = await service.execute({
+      action: 'create', workspace: ws, id: 'N-work', title: '复用新功能',
+      parentId: 'N-root',
+      dependsOn: ['N-acc-1'],
+      relatesTo: ['N-acc-1', 'N-acc-2'],
+      status: 'running', actorRole: 'agent',
+    })
+    assert.equal(workRes.snapshot.nodes.find(n => n.id === 'N-work').status, 'running')
+    assert.deepEqual(workRes.snapshot.nodes.find(n => n.id === 'N-work').unmetDependencies, [])
+    assert.equal(workRes.snapshot.nodes.find(n => n.id === 'N-acc-1').status, 'accepted')
+    assert.equal(workRes.snapshot.nodes.find(n => n.id === 'N-acc-2').status, 'accepted')
+
+    // Second referencing node (will later be archived to verify refCount only counts non-archived nodes)
+    await service.execute({
+      action: 'create', workspace: ws, id: 'N-other', title: '临时引用者',
+      relatesTo: ['N-acc-1'],
+      status: 'debt', actorRole: 'agent',
+    })
+
+    // Verify derived read-only refCount:
+    // N-acc-1 is referenced by N-work (both dependsOn & relatesTo -> counted once per node) + N-other = 2
+    // N-acc-2 is referenced by N-work = 1
+    const snapBeforeArch = loadWorkspaceSnapshot(ws)
+    assert.equal(snapBeforeArch.nodes.find(n => n.id === 'N-acc-1').refCount, 2)
+    assert.equal(snapBeforeArch.nodes.find(n => n.id === 'N-acc-2').refCount, 1)
+    assert.equal(snapBeforeArch.nodes.find(n => n.id === 'N-work').refCount, 0)
+
+    // Archive N-other -> N-acc-1 refCount drops from 2 to 1 and N-other disappears from backlinks
+    await service.execute({ action: 'archive', workspace: ws, id: 'N-other', reason: 'cancelled', actorRole: 'user' })
+    const snapAfterArch = loadWorkspaceSnapshot(ws)
+    assert.equal(snapAfterArch.nodes.find(n => n.id === 'N-acc-1').refCount, 1)
+
+    // Register AI tool to verify action="read" through the tool layer + DSH JSON Schema validator
+    let registeredTool = null
+    const disposeTool = registerIntentTreeTool(
+      { tools: { register(def) { registeredTool = def; return () => { registeredTool = null } } } },
+      { service },
+    )
+    const execCtx = { agent: { session: { id: 'sess-reader', header: { cwd: ws } } } }
+
+    const dshToolsEntry = '/root/dsh/engines/neon-tools-1217/packages/core/tools/lib/index.js'
+    if (fs.existsSync(dshToolsEntry)) {
+      const dshTools = await import(dshToolsEntry)
+      assert.deepEqual(dshTools.validateJsonSchemaValue(registeredTool.parameters, { action: 'read', nodeId: 'N-acc-1' }, ''), [])
+      assert.deepEqual(dshTools.validateJsonSchemaValue(registeredTool.parameters, { action: 'read', nodeIds: ['N-acc-1', 'N-work'] }, ''), [])
+      assert.deepEqual(dshTools.validateJsonSchemaValue(registeredTool.parameters, { action: 'snapshot', detail: 'tiered' }, ''), [])
+      assert.deepEqual(dshTools.validateJsonSchemaValue(registeredTool.parameters, { action: 'update', id: 'N-acc-1', pinned: true }, ''), [])
+    }
+
+    // 1. Single-node read on accepted node returns full uncompressed data + ancestors (top->parent) + backlinks
+    const readAcc1 = await registeredTool.execute({ action: 'read', workspace: ws, nodeId: 'N-acc-1' }, execCtx)
+    assert.equal(readAcc1.ok, true)
+    assert.equal(readAcc1.action, 'read')
+    assert.equal(readAcc1.node.id, 'N-acc-1')
+    assert.equal(readAcc1.node.compact, undefined)
+    assert.equal(readAcc1.node.userQuote, '地基一必须稳固可复用。')
+    assert.equal(readAcc1.node.reply, '地基一已完成并沉淀了完整接口文档。')
+    assert.equal(readAcc1.node.refCount, 1)
+    assert.deepEqual(readAcc1.ancestors, [
+      { id: 'N-root', title: '顶层总纲', status: 'running' },
+      { id: 'N-mid', title: '中层模块', status: 'running' },
+    ])
+    assert.deepEqual(readAcc1.backlinks, [
+      { id: 'N-work', title: '复用新功能', status: 'running', edgeKind: 'depends_on' },
+      { id: 'N-work', title: '复用新功能', status: 'running', edgeKind: 'relates_to' },
+    ])
+    assert.deepEqual(readAcc1.referencedAccepted, [])
+
+    // 2. Single-node read on active node automatically packs referencedAccepted foundation summaries (deduped!)
+    const readWork = await registeredTool.execute({ action: 'read', workspace: ws, id: 'N-work' }, execCtx)
+    assert.equal(readWork.ok, true)
+    assert.equal(readWork.node.id, 'N-work')
+    assert.deepEqual(readWork.ancestors, [{ id: 'N-root', title: '顶层总纲', status: 'running' }])
+    assert.equal(readWork.referencedAccepted.length, 2)
+    assert.deepEqual(readWork.referencedAccepted.map(r => r.id), ['N-acc-1', 'N-acc-2'])
+    assert.deepEqual(Object.keys(readWork.referencedAccepted[0]).sort(), [
+      'evidence', 'id', 'reply', 'summary', 'title', 'updatedAt', 'userQuote',
+    ])
+    assert.equal(readWork.referencedAccepted[0].userQuote, '地基一必须稳固可复用。')
+    assert.equal(readWork.referencedAccepted[0].evidence, 'proofs/foundation.md')
+    assert.equal(readWork.referencedAccepted[1].reply, '地基二验收通过。')
+
+    // 3. Batch read via nodeIds[] returns all requested items and reports partial missingIds cleanly
+    const batchRes = await registeredTool.execute(
+      { action: 'read', workspace: ws, nodeIds: ['N-acc-1', 'N-work', 'N-NOPE'] },
+      execCtx,
+    )
+    assert.equal(batchRes.ok, true)
+    assert.equal(batchRes.items.length, 2)
+    assert.deepEqual(batchRes.items.map(i => i.node.id), ['N-acc-1', 'N-work'])
+    assert.deepEqual(batchRes.missingIds, ['N-NOPE'])
+
+    // 4. Error handling: empty read -> INVALID_INPUT; unknown single node -> UNKNOWN_NODE
+    await assert.rejects(
+      () => service.execute({ action: 'read', workspace: ws, actorRole: 'agent' }),
+      (err) => err.code === 'INVALID_INPUT',
+    )
+    await assert.rejects(
+      () => service.execute({ action: 'read', workspace: ws, nodeId: 'N-MISSING', actorRole: 'agent' }),
+      (err) => err.code === 'UNKNOWN_NODE',
+    )
+
+    disposeTool()
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('21. Left-to-Right (LR) default mindmap canvas layout: geometry, bezier direction, anchored/free opens, TB/LR toggle persistence, and real /root/pvz & /root/dsh-context-os zero-overlap verification', () => {
+  const clientCode = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const storageMap = new Map()
+  let loadedModule = null
+  const sandbox = {
+    window: {
+      __ModuleLoader__: {
+        load(def) {
+          loadedModule = def
+        },
+      },
+    },
+    localStorage: {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => { storageMap.set(k, String(v)) },
+      removeItem: (k) => { storageMap.delete(k) },
+    },
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    URLSearchParams,
+  }
+  vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' })
+  assert.ok(loadedModule && typeof loadedModule.factory === 'function')
+
+  const fakeReact = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    Fragment: Symbol('Fragment'),
+    useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: () => {},
+    useMemo: (fn) => fn(),
+    useRef: (init) => ({ current: init }),
+    useCallback: (fn) => fn,
+  }
+
+  const plugin = loadedModule.factory((id) => {
+    if (id === 'react') return fakeReact
+    throw new Error(`unexpected require(${id})`)
+  })
+  const helpers = plugin.__testHelpers
+
+  // 1. Default canvas direction is 'tb' (top-down overview), with 1-click toggle to 'lr'
+  assert.equal(helpers.DEFAULT_LAYOUT_DIRECTION, 'tb')
+  assert.equal(helpers.LAYOUT_DIRECTION_STORAGE_KEY, 'dsh-it:layout-direction')
+  assert.equal(helpers.normalizeLayoutDirection('lr'), 'lr')
+  assert.equal(helpers.normalizeLayoutDirection('tb'), 'tb')
+  assert.equal(helpers.normalizeLayoutDirection('invalid'), 'tb')
+  assert.equal(helpers.normalizeLayoutDirection('invalid', 'lr'), 'lr')
+
+  // Verify UI controls, localStorage key, and debug hooks exist in client.js without breaking P0 trophy/collapse UX
+  assert.equal(clientCode.includes('btn-toggle-layout-direction'), true)
+  assert.equal(clientCode.includes('btn-toggle-layout-direction-menu'), true)
+  assert.equal(clientCode.includes('data-layout-dir'), true)
+  assert.equal(clientCode.includes('getLayoutDirection:'), true)
+  assert.equal(clientCode.includes('setLayoutDirection:'), true)
+  assert.equal(clientCode.includes('intent-tree-trophy-pack'), true)
+  assert.equal(clientCode.includes('btn-collapse-node-'), true)
+
+  // 2. Synthetic multi-tree + anchored open + free open + sibling/cross dep + relates_to snapshot
+  const synthSnap = {
+    nodes: [
+      { id: 'R-dec', title: '待拍板主线', parentId: null, dependsOn: [], status: 'running', icon: 'spark' },
+      { id: 'C-dec-1', title: '方案分歧子项', parentId: 'R-dec', dependsOn: [], status: 'needs_decision', icon: 'spark' },
+      { id: 'C-dec-2', title: '下游等待子项', parentId: 'R-dec', dependsOn: ['C-dec-1'], status: 'blocked', icon: 'spark' },
+      { id: 'G-dec-1', title: '三级细化叶节点', parentId: 'C-dec-2', dependsOn: [], status: 'debt', icon: 'spark' },
+      { id: 'R-run', title: '施工中主线', parentId: null, dependsOn: [], status: 'running', icon: 'spark' },
+      { id: 'C-run-1', title: '核心实现', parentId: 'R-run', dependsOn: [], status: 'running', icon: 'spark' },
+      { id: 'R-acc', title: '已完工主线', parentId: null, dependsOn: [], status: 'accepted', icon: 'spark' },
+      { id: 'C-acc-1', title: '已验收子项', parentId: 'R-acc', dependsOn: [], status: 'accepted', icon: 'spark' },
+    ],
+    open: [
+      { id: 'O-anc-1', title: '锚定灵感甲', text: '挂在施工子项右翼', anchorNodeId: 'C-run-1' },
+      { id: 'O-anc-2', title: '锚定灵感乙', text: '同节点第二条灵感', anchorNodeId: 'C-run-1' },
+      { id: 'O-free-1', title: '孤立灵感一', text: '轻聚底部', anchorNodeId: null },
+      { id: 'O-free-2', title: '孤立灵感二', text: '轻聚底部', anchorNodeId: null },
+    ],
+    edges: [
+      { id: 'e-o1', from: 'R-dec', to: 'C-dec-1', kind: 'owner' },
+      { id: 'e-o2', from: 'R-dec', to: 'C-dec-2', kind: 'owner' },
+      { id: 'e-o3', from: 'C-dec-2', to: 'G-dec-1', kind: 'owner' },
+      { id: 'e-dep-sib', from: 'C-dec-1', to: 'C-dec-2', kind: 'dep', satisfied: false },
+      { id: 'e-dep-cross', from: 'C-acc-1', to: 'C-run-1', kind: 'dep', satisfied: true },
+      { id: 'e-rel', from: 'C-run-1', to: 'C-dec-1', kind: 'relates_to' },
+      { id: 'e-t1', from: 'C-run-1', to: 'O-anc-1', kind: 'tether' },
+    ],
+  }
+
+  const tbLayout = helpers.computeTreeLayout(synthSnap)
+  const lrLayout = helpers.computeTreeLayout(synthSnap, { direction: 'lr' })
+  const lrShortcut = helpers.computeTreeLayoutLR(synthSnap)
+  assert.equal(tbLayout.direction, 'tb')
+  assert.equal(lrLayout.direction, 'lr')
+  assert.deepEqual(lrShortcut.positions, lrLayout.positions)
+
+  // In LR mode: children strictly to the RIGHT of parent (x increases with depth)
+  assert.ok(lrLayout.positions['C-dec-1'][0] > lrLayout.positions['R-dec'][0])
+  assert.ok(lrLayout.positions['G-dec-1'][0] > lrLayout.positions['C-dec-2'][0])
+  assert.equal(lrLayout.positions['C-dec-1'][0], lrLayout.positions['C-dec-2'][0])
+  // Siblings stack vertically in dependency order (C-dec-1 above C-dec-2)
+  assert.ok(lrLayout.positions['C-dec-1'][1] < lrLayout.positions['C-dec-2'][1])
+  // Higher-priority tree (R-dec) placed ABOVE lower-priority trees (R-run, R-acc)
+  assert.ok(lrLayout.positions['R-dec'][1] < lrLayout.positions['R-run'][1])
+  assert.ok(lrLayout.positions['R-run'][1] < lrLayout.positions['R-acc'][1])
+
+  // Anchored opens sit strictly to the right of their anchor node and are vertically separated; free opens sit below
+  assert.ok(lrLayout.positions['O-anc-1'][0] > lrLayout.positions['C-run-1'][0] + 90)
+  assert.ok(Math.abs(lrLayout.positions['O-anc-2'][1] - lrLayout.positions['O-anc-1'][1]) >= 40)
+  assert.ok(lrLayout.positions['O-free-1'][1] > lrLayout.positions['R-acc'][1])
+  assert.ok(lrLayout.openCaption && lrLayout.openCaption.text.includes('开放灵感（2）'))
+
+  // Owner curve in LR exits parent right edge horizontally and enters child left edge horizontally
+  const ownerCurve = helpers.buildCurvePath(synthSnap.edges[0], lrLayout)
+  const om = ownerCurve.d.match(/^M ([\d.-]+) ([\d.-]+) C ([\d.-]+) ([\d.-]+), ([\d.-]+) ([\d.-]+), ([\d.-]+) ([\d.-]+)$/)
+  assert.ok(om, `valid cubic bezier expected: ${ownerCurve.d}`)
+  const [sx, sy, c1x, c1y, c2x, c2y, ex, ey] = om.slice(1).map(Number)
+  const [px, py] = lrLayout.positions['R-dec']
+  const [cx, cy] = lrLayout.positions['C-dec-1']
+  assert.ok(sx > px && Math.abs(sy - py) < 0.2, 'LR owner edge must exit right side of parent')
+  assert.ok(ex < cx && Math.abs(ey - cy) < 0.2, 'LR owner edge must enter left side of child')
+  assert.ok(c1x > sx && Math.abs(c1y - sy) < 0.2 && c2x < ex && Math.abs(c2y - ey) < 0.2)
+
+  // Sibling dep curve, cross dep curve, relates_to curve, and tether curve all build cleanly in LR
+  const sibDep = helpers.buildCurvePath(synthSnap.edges[3], lrLayout)
+  const crossDep = helpers.buildCurvePath(synthSnap.edges[4], lrLayout)
+  const relCurve = helpers.buildCurvePath(synthSnap.edges[5], lrLayout)
+  const tetherCurve = helpers.buildCurvePath(synthSnap.edges[6], lrLayout)
+  assert.equal(sibDep.isCross, false)
+  assert.equal(crossDep.isCross, true)
+  assert.match(sibDep.d, /^M /)
+  assert.match(relCurve.d, /^M /)
+  assert.match(tetherCurve.d, /^M /)
+
+  // 3. Real-world snapshots (/root/pvz & /root/dsh-context-os): full + default trophy-folded views must have 0 box overlaps
+  const assertZeroBoxOverlapLR = (label, snap) => {
+    const lay = helpers.computeTreeLayout(snap, { direction: 'lr' })
+    const nodes = snap.nodes || []
+    const open = snap.open || []
+    const byId = new Map(nodes.map(n => [n.id, n]))
+    for (const n of nodes) {
+      assert.ok(lay.positions[n.id], `${label}: missing pos for ${n.id}`)
+      if (n.parentId && byId.has(n.parentId)) {
+        assert.ok(
+          lay.positions[n.id][0] > lay.positions[n.parentId][0],
+          `${label}: child ${n.id} must sit right of parent ${n.parentId}`,
+        )
+      }
+    }
+    const boxes = [
+      ...nodes.map(n => ({
+        id: n.id,
+        x: lay.positions[n.id][0],
+        y: lay.positions[n.id][1],
+        hw: 54, top: 38, bot: 66,
+      })),
+      ...open.map(o => ({
+        id: o.id,
+        x: lay.positions[o.id][0],
+        y: lay.positions[o.id][1],
+        hw: 78, top: 18, bot: 18,
+      })),
+    ]
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i]
+        const b = boxes[j]
+        const xOv = Math.min(a.x + a.hw, b.x + b.hw) - Math.max(a.x - a.hw, b.x - b.hw)
+        const yOv = Math.min(a.y + a.bot, b.y + b.bot) - Math.max(a.y - a.top, b.y - b.top)
+        assert.ok(
+          !(xOv > 0 && yOv > 0),
+          `${label}: LR box overlap between ${a.id} and ${b.id} (xOv=${xOv}, yOv=${yOv})`,
+        )
+      }
+    }
+    const maxWorldH = label.endsWith('-folded') ? 2400 : Math.max(2200, nodes.length * 140)
+    assert.ok(lay.worldW > 0 && lay.worldW <= 2200, `${label}: unexpected LR worldW=${lay.worldW}`)
+    assert.ok(lay.worldH > 0 && lay.worldH <= maxWorldH, `${label}: unexpected LR worldH=${lay.worldH} (limit=${maxWorldH})`)
+  }
+
+  for (const [label, snapPath] of [
+    ['pvz', '/root/pvz/.intent-tree/snapshot.json'],
+    ['dsh-context-os', '/root/dsh-context-os/.intent-tree/snapshot.json'],
+  ]) {
+    if (!fs.existsSync(snapPath)) continue
+    const snap = JSON.parse(fs.readFileSync(snapPath, 'utf8'))
+    assertZeroBoxOverlapLR(`${label}-full`, snap)
+    const folded = helpers.buildCanvasViewSnapshot(snap, { foldCompletedRoots: true })
+    assertZeroBoxOverlapLR(`${label}-folded`, folded.viewSnapshot)
+  }
+})
+
+test('22. Right sidebar (!preferWide) removes workspace <select> and forces real-time follow of left-side active session across useSessions & ctx subscriptions', () => {
+  const clientCode = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  let loadedModule = null
+  const fetchCalls = []
+  const sandbox = {
+    window: {
+      __ModuleLoader__: {
+        load(def) {
+          loadedModule = def
+        },
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    fetch: async (url) => {
+      fetchCalls.push(String(url))
+      const u = new URL(String(url), 'http://127.0.0.1')
+      const ws = u.searchParams.get('workspace') || '/root/ws-a'
+      const wsName = path.basename(ws) || 'ws'
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          ok: true,
+          workspaces: [
+            { path: '/root/ws-a', name: 'ws-a', workspaceId: 'ws-a' },
+            { path: '/root/ws-b', name: 'ws-b', workspaceId: 'ws-b' },
+          ],
+          snapshot: {
+            workspaceId: wsName,
+            workspaceName: wsName,
+            workspacePath: ws,
+            revision: 1,
+            nodes: [],
+            open: [],
+            counts: {},
+          },
+        }),
+      }
+    },
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    URLSearchParams,
+  }
+  vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' })
+
+  // Stateful lightweight React harness supporting re-renders & effect execution
+  let hookCursor = 0
+  let hookStates = []
+  let hookEffects = []
+  let activeCleanups = []
+
+  const fakeReact = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter(Boolean) }),
+    Fragment: Symbol('Fragment'),
+    useState(init) {
+      const idx = hookCursor++
+      if (!(idx in hookStates)) {
+        hookStates[idx] = typeof init === 'function' ? init() : init
+      }
+      const setState = (next) => {
+        hookStates[idx] = typeof next === 'function' ? next(hookStates[idx]) : next
+      }
+      return [hookStates[idx], setState]
+    },
+    useRef(init) {
+      const idx = hookCursor++
+      if (!(idx in hookStates)) {
+        hookStates[idx] = { current: init }
+      }
+      return hookStates[idx]
+    },
+    useMemo(fn, deps) {
+      const idx = hookCursor++
+      const prev = hookStates[idx]
+      if (!prev || !deps || deps.length !== prev.deps.length || deps.some((d, i) => !Object.is(d, prev.deps[i]))) {
+        const val = fn()
+        hookStates[idx] = { val, deps }
+        return val
+      }
+      return prev.val
+    },
+    useCallback(fn) {
+      return fn
+    },
+    useEffect(fn, deps) {
+      const idx = hookCursor++
+      const prev = hookStates[idx]
+      const changed = !prev || !deps || deps.length !== prev.deps.length || deps.some((d, i) => !Object.is(d, prev.deps[i]))
+      hookStates[idx] = { deps }
+      if (changed) {
+        hookEffects.push({ idx, fn })
+      }
+    },
+  }
+
+  const plugin = loadedModule.factory((id) => {
+    if (id === 'react') return fakeReact
+    throw new Error(`unexpected require(${id})`)
+  })
+  const helpers = plugin.__testHelpers
+  assert.equal(helpers.DEFAULT_LAYOUT_DIRECTION, 'tb')
+
+  function findNodes(tree, pred, acc = []) {
+    if (!tree || typeof tree !== 'object') return acc
+    if (pred(tree)) acc.push(tree)
+    if (Array.isArray(tree.children)) {
+      for (const ch of tree.children) findNodes(ch, pred, acc)
+    }
+    return acc
+  }
+
+  function resetHarness() {
+    for (const fn of activeCleanups) {
+      try { fn() } catch {}
+    }
+    activeCleanups = []
+    hookStates = []
+    hookEffects = []
+    hookCursor = 0
+  }
+
+  function renderApp(props) {
+    hookCursor = 0
+    hookEffects = []
+    const tree = helpers.IntentTreeApp(props)
+    const pending = hookEffects.slice()
+    hookEffects = []
+    for (const eff of pending) {
+      const cleanup = eff.fn()
+      if (typeof cleanup === 'function') activeCleanups.push(cleanup)
+    }
+    return tree
+  }
+
+  // Case A: Right-sidebar mode (!preferWide) — no <select>, shows read-only badge, immediately follows left active session
+  // even when props.sessionId / sourceSessionId stays stuck on the tab's originating session!
+  let currentSessionsState = {
+    byId: {
+      'sess-a': { id: 'sess-a', cwd: '/root/ws-a', retainedBy: { mainView: 1 } },
+      'sess-b': { id: 'sess-b', cwd: '/root/ws-b', retainedBy: { mainView: 0 } },
+    },
+  }
+  const workspacesState = {
+    items: [
+      { workspaceId: 'ws-a', title: 'alpha-ws', path: '/root/ws-a', sessionIds: ['sess-a'] },
+      { workspaceId: 'ws-b', title: 'beta-ws', path: '/root/ws-b', sessionIds: ['sess-b'] },
+    ],
+  }
+  const useSessionsDynamic = (sel) => sel(currentSessionsState)
+  const useWorkspacesDynamic = (sel) => sel(workspacesState)
+
+  resetHarness()
+  fetchCalls.length = 0
+  const treeA = renderApp({
+    ctx: {},
+    sessionId: 'sess-a',
+    sourceSessionId: 'sess-a',
+    useSessions: useSessionsDynamic,
+    useWorkspaces: useWorkspacesDynamic,
+    tabVisible: true,
+    preferWide: false,
+  })
+  assert.equal(findNodes(treeA, n => n.type === 'select').length, 0, 'right sidebar must NOT render workspace <select>')
+  assert.equal(findNodes(treeA, n => n.props?.['data-testid'] === 'intent-tree-workspace-select').length, 0)
+  assert.equal(findNodes(treeA, n => n.props?.['data-testid'] === 'btn-follow-session-ws').length, 0)
+  const badgeA = findNodes(treeA, n => n.props?.['data-testid'] === 'intent-tree-workspace-readonly')
+  assert.equal(badgeA.length, 1, 'right sidebar must render read-only workspace badge')
+  assert.equal(badgeA[0].props['data-workspace-path'], '/root/ws-a')
+  assert.equal(badgeA[0].children[0], 'alpha-ws')
+  assert.ok(fetchCalls.some(u => u.includes('workspace=%2Froot%2Fws-a')), 'initial load must target ws-a')
+
+  // Simulate switching active session on the LEFT from sess-a -> sess-b while right tab still holds stale sessionId='sess-a'
+  currentSessionsState = {
+    byId: {
+      'sess-a': { id: 'sess-a', cwd: '/root/ws-a', retainedBy: { mainView: 0 } },
+      'sess-b': { id: 'sess-b', cwd: '/root/ws-b', retainedBy: { mainView: 1 } },
+    },
+  }
+  fetchCalls.length = 0
+  const treeB = renderApp({
+    ctx: {},
+    sessionId: 'sess-a', // stale originating tab sessionId!
+    sourceSessionId: 'sess-a',
+    useSessions: useSessionsDynamic,
+    useWorkspaces: useWorkspacesDynamic,
+    tabVisible: true,
+    preferWide: false,
+  })
+  assert.equal(findNodes(treeB, n => n.type === 'select').length, 0)
+  const badgeB = findNodes(treeB, n => n.props?.['data-testid'] === 'intent-tree-workspace-readonly')
+  assert.equal(badgeB.length, 1)
+  assert.equal(badgeB[0].props['data-workspace-path'], '/root/ws-b', 'right sidebar must switch immediately to sess-b workspace')
+  assert.equal(badgeB[0].children[0], 'beta-ws')
+  assert.ok(fetchCalls.some(u => u.includes('workspace=%2Froot%2Fws-b')), 'switching left session must fetch ws-b snapshot')
+
+  // Case B: Reactive ctx.sessions.list & ctx.uiWorkspace subscription works even when useSessions prop is omitted
+  const listeners = new Set()
+  let ctxSessionsSnap = {
+    byId: {
+      'sess-a': { id: 'sess-a', cwd: '/root/ws-a', retainedBy: { mainView: 1 } },
+      'sess-b': { id: 'sess-b', cwd: '/root/ws-b', retainedBy: { mainView: 0 } },
+    },
+  }
+  const reactiveCtx = {
+    get(name) {
+      if (name === 'sessions') {
+        return {
+          list: {
+            getSnapshot: () => ctxSessionsSnap,
+            subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn) },
+          },
+        }
+      }
+      if (name === 'workspaces') {
+        return { list: { getSnapshot: () => workspacesState } }
+      }
+      return null
+    },
+  }
+
+  resetHarness()
+  fetchCalls.length = 0
+  const ctxTree1 = renderApp({
+    ctx: reactiveCtx,
+    sessionId: 'sess-a',
+    sourceSessionId: 'sess-a',
+    useSessions: null,
+    useWorkspaces: null,
+    tabVisible: true,
+    preferWide: false,
+  })
+  assert.equal(findNodes(ctxTree1, n => n.props?.['data-testid'] === 'intent-tree-workspace-readonly')[0].props['data-workspace-path'], '/root/ws-a')
+  assert.equal(listeners.size, 1, 'must subscribe to ctx.sessions.list')
+
+  ctxSessionsSnap = {
+    byId: {
+      'sess-a': { id: 'sess-a', cwd: '/root/ws-a', retainedBy: { mainView: 0 } },
+      'sess-b': { id: 'sess-b', cwd: '/root/ws-b', retainedBy: { mainView: 1 } },
+    },
+  }
+  for (const fn of listeners) fn()
+  fetchCalls.length = 0
+  const ctxTree2 = renderApp({
+    ctx: reactiveCtx,
+    sessionId: 'sess-a',
+    sourceSessionId: 'sess-a',
+    useSessions: null,
+    useWorkspaces: null,
+    tabVisible: true,
+    preferWide: false,
+  })
+  assert.equal(findNodes(ctxTree2, n => n.props?.['data-testid'] === 'intent-tree-workspace-readonly')[0].props['data-workspace-path'], '/root/ws-b')
+  assert.ok(fetchCalls.some(u => u.includes('workspace=%2Froot%2Fws-b')))
+
+  // Case C: Standalone main panel mode (preferWide: true) preserves workspace <select>
+  resetHarness()
+  const mainTree = renderApp({
+    ctx: {},
+    useSessions: useSessionsDynamic,
+    useWorkspaces: useWorkspacesDynamic,
+    tabVisible: true,
+    preferWide: true,
+  })
+  assert.equal(findNodes(mainTree, n => n.props?.['data-testid'] === 'intent-tree-workspace-select').length, 1, 'preferWide main panel preserves workspace <select>')
+  assert.equal(findNodes(mainTree, n => n.props?.['data-testid'] === 'intent-tree-workspace-readonly').length, 0)
+
+  resetHarness()
+})
+
+test('23. Universal Rule Roots (built-in + custom archives): non-exclusive, lossless ledger replay, read(ruleRootId), and DSH schema compliance', async () => {
+  const ws = mkWorkspace('it-rule-roots-')
+  try {
+    const service = new IntentTreeService({ defaultWorkspace: ws })
+    fs.mkdirSync(path.join(ws, 'proofs'), { recursive: true })
+    fs.writeFileSync(path.join(ws, 'proofs', 'ok.md'), '# OK\nverified\n', 'utf8')
+
+    // 1. Seed diverse roots & nodes:
+    // - R-done: all accepted root (matches rule:completed)
+    await service.execute({
+      action: 'create', workspace: ws, id: 'R-done', title: '已交付基础协议',
+      summary: '完整基础协议与验收文档。', userQuote: '先把基础协议交付掉。',
+      status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'create', workspace: ws, id: 'C-done-1', parentId: 'R-done', title: '协议子项',
+      status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'finish', workspace: ws, id: 'C-done-1', reply: '子项完成', evidence: 'proofs/ok.md', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'finish', workspace: ws, id: 'R-done', reply: '整棵树交付', evidence: 'proofs/ok.md', actorRole: 'user',
+    })
+
+    // - R-backlog: pure debt root (matches rule:backlog)
+    await service.execute({
+      action: 'create', workspace: ws, id: 'R-backlog', title: '后续性能优化池',
+      summary: '记录所有非紧急优化项。', userQuote: '性能优化先记账，以后再排。',
+      status: 'debt', actorRole: 'user',
+    })
+
+    // - R-active: active running root referencing R-done twice (makes R-done match rule:foundations too!)
+    await service.execute({
+      action: 'create', workspace: ws, id: 'R-active', title: '当前主线功能',
+      summary: '基于基础协议构建业务功能。', userQuote: '主线马上开工。',
+      status: 'running', relatesTo: ['R-done'], actorRole: 'user',
+    })
+    await service.execute({
+      action: 'create', workspace: ws, id: 'C-active-2', parentId: 'R-active', title: '主线二期联调',
+      status: 'running', dependsOn: ['R-done'], actorRole: 'user',
+    })
+
+    // 2. Verify built-in rule roots exist and evaluate non-exclusively without mutating status/parentId
+    const listRes = await service.execute({ action: 'rule_root', op: 'list', workspace: ws, actorRole: 'user' })
+    assert.equal(listRes.ok, true)
+    assert.equal(listRes.ruleRootDefs.length, BUILTIN_RULE_ROOTS.length)
+    const byRuleId = new Map(listRes.ruleRoots.map(r => [r.id, r]))
+    assert.ok(byRuleId.has('rule:completed'))
+    assert.ok(byRuleId.has('rule:backlog'))
+    assert.ok(byRuleId.has('rule:dormant'))
+    assert.ok(byRuleId.has('rule:foundations'))
+
+    // Non-exclusivity: R-done matches BOTH rule:completed (roots scope, folded) AND rule:foundations (nodes scope, refCount=2, non-folded)
+    assert.deepEqual(byRuleId.get('rule:completed').matchedRootIds, ['R-done'])
+    assert.equal(byRuleId.get('rule:completed').totalNodes, 2)
+    assert.equal(byRuleId.get('rule:completed').foldFromMain, true)
+    assert.deepEqual(byRuleId.get('rule:backlog').matchedRootIds, ['R-backlog'])
+    assert.equal(byRuleId.get('rule:backlog').foldFromMain, true)
+    assert.ok(byRuleId.get('rule:foundations').matchedNodeIds.includes('R-done'))
+    assert.equal(byRuleId.get('rule:foundations').foldFromMain, false)
+
+    // Data layer untouched: R-done still root (parentId=null, status=accepted), R-backlog still root (parentId=null, status=debt)
+    const fullSnap = loadWorkspaceSnapshot(ws)
+    assert.equal(fullSnap.nodes.find(n => n.id === 'R-done').parentId, null)
+    assert.equal(fullSnap.nodes.find(n => n.id === 'R-done').status, 'accepted')
+    assert.equal(fullSnap.nodes.find(n => n.id === 'R-backlog').parentId, null)
+    assert.equal(fullSnap.nodes.find(n => n.id === 'R-backlog').status, 'debt')
+    assert.deepEqual(fullSnap.mainRootIds, ['R-active'])
+    assert.ok(fullSnap.foldedRootIds.includes('R-done'))
+    assert.ok(fullSnap.foldedRootIds.includes('R-backlog'))
+
+    // 3. Create a custom archive rule root ("性能归档") via AI tool
+    let registeredTool = null
+    const disposeTool = registerIntentTreeTool(
+      { tools: { register(def) { registeredTool = def; return () => { registeredTool = null } } } },
+      { service },
+    )
+    const execCtx = { agent: { session: { id: 'sess-rule', header: { cwd: ws } } } }
+
+    const upsertRes = await registeredTool.execute({
+      action: 'rule_root',
+      op: 'upsert',
+      workspace: ws,
+      ruleId: 'rule:custom-perf-archive',
+      title: '性能归档',
+      description: '收纳包含“性能”关键词的根任务',
+      scope: 'roots',
+      foldFromMain: true,
+      color: 'amber',
+      match: { titleContains: '性能', allStatuses: ['debt', 'accepted'] },
+    }, execCtx)
+    assert.equal(upsertRes.ok, true)
+    assert.equal(upsertRes.result.ruleId, 'rule:custom-perf-archive')
+
+    // Same root R-backlog is matched simultaneously by rule:backlog AND rule:custom-perf-archive (non-exclusive)
+    const afterCustomSnap = loadWorkspaceSnapshot(ws)
+    assert.deepEqual(afterCustomSnap.ruleRoots.find(r => r.id === 'rule:backlog').matchedRootIds, ['R-backlog'])
+    assert.deepEqual(afterCustomSnap.ruleRoots.find(r => r.id === 'rule:custom-perf-archive').matchedRootIds, ['R-backlog'])
+
+    // 4. action="read" with ruleRootId expands matched items on demand
+    const readRuleRes = await registeredTool.execute({
+      action: 'read',
+      workspace: ws,
+      ruleRootId: 'rule:completed',
+    }, execCtx)
+    assert.equal(readRuleRes.ok, true)
+    assert.equal(readRuleRes.ruleRoot.id, 'rule:completed')
+    assert.equal(readRuleRes.ruleRoot.items.length, 1)
+    assert.equal(readRuleRes.ruleRoot.items[0].id, 'R-done')
+    assert.equal(readRuleRes.ruleRoot.items[0].descendantCount, 1)
+    assert.equal(readRuleRes.ruleRoot.items[0].evidence, 'proofs/ok.md')
+
+    // 5. Non-exclusive folding: disabling foldFromMain on rule:backlog alone keeps R-backlog folded while rule:custom-perf-archive is still active;
+    // deleting rule:custom-perf-archive returns R-backlog to main horizon; reset restores rule:backlog default
+    await service.execute({
+      action: 'rule_root', op: 'upsert', workspace: ws,
+      ruleId: 'rule:backlog', foldFromMain: false, actorRole: 'user',
+    })
+    assert.equal(loadWorkspaceSnapshot(ws).mainRootIds.includes('R-backlog'), false, 'custom archive still folds R-backlog non-exclusively')
+
+    await service.execute({
+      action: 'rule_root', op: 'delete', workspace: ws,
+      ruleId: 'rule:custom-perf-archive', actorRole: 'user',
+    })
+    assert.equal(loadWorkspaceSnapshot(ws).ruleRootDefs.some(r => r.id === 'rule:custom-perf-archive'), false)
+    assert.ok(loadWorkspaceSnapshot(ws).mainRootIds.includes('R-backlog'), 'once no active folding rule matches, R-backlog returns to main horizon')
+
+    await service.execute({
+      action: 'rule_root', op: 'reset', workspace: ws,
+      ruleId: 'rule:backlog', actorRole: 'user',
+    })
+    assert.equal(loadWorkspaceSnapshot(ws).ruleRootDefs.find(r => r.id === 'rule:backlog').foldFromMain, true)
+
+    // 6. Snapshot rebuild from event log preserves rule_root.* events losslessly
+    fs.unlinkSync(path.join(ws, '.intent-tree', 'snapshot.json'))
+    const rebuilt = loadWorkspaceSnapshot(ws)
+    assert.equal(rebuilt.ruleRoots.find(r => r.id === 'rule:completed').matchedRootIds[0], 'R-done')
+    assert.equal(rebuilt.ruleRoots.find(r => r.id === 'rule:backlog').matchedRootIds[0], 'R-backlog')
+
+    // 7. Backward compatibility: evaluating rule roots on legacy nodes lacking ruleRootDefs/refCount
+    const legacyNodes = [
+      { id: 'L-1', parentId: null, title: '旧完工根', status: 'accepted', updatedAt: '2026-01-01T00:00:00Z' },
+      { id: 'L-2', parentId: null, title: '旧欠账根', status: 'debt', updatedAt: '2026-01-01T00:00:00Z' },
+    ]
+    const legacyEval = evaluateRuleRoots(legacyNodes)
+    assert.deepEqual(legacyEval.ruleRoots.find(r => r.id === 'rule:completed').matchedRootIds, ['L-1'])
+    assert.deepEqual(legacyEval.ruleRoots.find(r => r.id === 'rule:backlog').matchedRootIds, ['L-2'])
+
+    disposeTool()
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('24. Model detail="horizon" Focus+Horizon default projection, read(depth) drilldown, HTTP ?detail=horizon, and real-snapshot >= 80% byte compression', async () => {
+  const ws = mkWorkspace('it-horizon-')
+  try {
+    const service = new IntentTreeService({ defaultWorkspace: ws })
+    fs.mkdirSync(path.join(ws, 'proofs'), { recursive: true })
+    fs.writeFileSync(path.join(ws, 'proofs', 'proof.txt'), 'verified\n', 'utf8')
+
+    // Active root with a completed sub-branch (3 green leaves) + 1 running child + 1 needs_decision child
+    await service.execute({
+      action: 'create', workspace: ws, id: 'R-main', title: '核心升级主线',
+      summary: '主线整体进度说明。', userQuote: '把意图树升级落地。',
+      status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'create', workspace: ws, id: 'C-done-parent', parentId: 'R-main', title: '已完成阶段一',
+      status: 'running', actorRole: 'user',
+    })
+    for (let i = 1; i <= 3; i += 1) {
+      await service.execute({
+        action: 'create', workspace: ws, id: `L-green-${i}`, parentId: 'C-done-parent', title: `绿色子叶 ${i}`,
+        summary: '冗长历史执行细节'.repeat(20), userQuote: '子任务原话', status: 'running', actorRole: 'user',
+      })
+      await service.execute({
+        action: 'finish', workspace: ws, id: `L-green-${i}`, reply: '已完成'.repeat(10), evidence: 'proofs/proof.txt', actorRole: 'user',
+      })
+    }
+    await service.execute({
+      action: 'finish', workspace: ws, id: 'C-done-parent', reply: '阶段一完工', evidence: 'proofs/proof.txt', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'create', workspace: ws, id: 'C-dec', parentId: 'R-main', title: '待拍板方案',
+      status: 'needs_decision',
+      decisionQuestion: '选择哪套默认策略？',
+      decisionOptions: [
+        { id: 'a', label: '方案A', summary: '默认渐进聚焦', recommended: true },
+        { id: 'b', label: '方案B', summary: '全量展开' },
+      ],
+      actorRole: 'agent',
+    })
+    // Completed foundation root referenced by C-run (created before C-run so relatesTo validates cleanly)
+    await service.execute({
+      action: 'create', workspace: ws, id: 'R-foundation', title: '已完工地基',
+      summary: '地基完整长文档'.repeat(20), userQuote: '地基不可动摇。', status: 'running', actorRole: 'user',
+    })
+    await service.execute({
+      action: 'finish', workspace: ws, id: 'R-foundation', reply: '地基验收通过', evidence: 'proofs/proof.txt', actorRole: 'user',
+    })
+
+    await service.execute({
+      action: 'create', workspace: ws, id: 'C-run', parentId: 'R-main', title: '正在推进子任务',
+      status: 'running', relatesTo: ['R-foundation'], actorRole: 'agent',
+    })
+
+    // Pure debt root (folded into rule:backlog)
+    await service.execute({
+      action: 'create', workspace: ws, id: 'R-later', title: '远期待办',
+      summary: '以后再做的点子。', userQuote: '先记在账本里。', status: 'debt', actorRole: 'user',
+    })
+
+    let registeredTool = null
+    const disposeTool = registerIntentTreeTool(
+      { tools: { register(def) { registeredTool = def; return () => { registeredTool = null } } } },
+      { service },
+    )
+    const execCtx = { agent: { session: { id: 'sess-horizon', header: { cwd: ws } } } }
+
+    // 1. Default AI tool snapshot is now detail="horizon"
+    const hSnapRes = await registeredTool.execute({ action: 'snapshot', workspace: ws }, execCtx)
+    assert.equal(hSnapRes.ok, true)
+    assert.equal(hSnapRes.snapshot.detail, 'horizon')
+    assert.equal(hSnapRes.snapshot.counts.total, 9)
+    assert.equal(hSnapRes.snapshot.mainRootIds.length, 1)
+    assert.equal(hSnapRes.snapshot.roots.length, 1)
+    assert.equal(hSnapRes.snapshot.roots[0].id, 'R-main')
+
+    // L1 children included because R-main has needs_decision / running, while green grandchildren L-green-* are NOT dumped
+    const l1Ids = hSnapRes.snapshot.roots[0].children.map(c => c.id)
+    assert.deepEqual(l1Ids.sort(), ['C-dec', 'C-done-parent', 'C-run'])
+    const cDoneL1 = hSnapRes.snapshot.roots[0].children.find(c => c.id === 'C-done-parent')
+    assert.equal(cDoneL1.allChildrenAccepted, true)
+    assert.equal(cDoneL1.childCount, 3)
+    const cDecL1 = hSnapRes.snapshot.roots[0].children.find(c => c.id === 'C-dec')
+    assert.equal(cDecL1.hasDecision, true)
+
+    // Completed & backlog roots folded into ruleRoots[] shelves
+    const hRules = new Map(hSnapRes.snapshot.ruleRoots.map(r => [r.id, r]))
+    assert.equal(hRules.get('rule:completed').totalTrees, 1)
+    assert.equal(hRules.get('rule:backlog').totalTrees, 1)
+    // Referenced accepted foundation appears as a 1-line pointer
+    assert.ok(hSnapRes.snapshot.referencedAccepted.some(n => n.id === 'R-foundation'))
+    assert.equal(Object.hasOwn(hSnapRes.snapshot, 'nodes'), false, 'horizon view omits raw flat nodes[] dump')
+
+    // 2. Write mutation via AI tool returns horizon + local focusNeighborhood around changed node
+    const writeRes = await registeredTool.execute({
+      action: 'update', workspace: ws, id: 'C-run', summary: '已进入联调阶段',
+    }, execCtx)
+    assert.equal(writeRes.snapshot.detail, 'horizon')
+    assert.ok(Array.isArray(writeRes.snapshot.focusNeighborhood) && writeRes.snapshot.focusNeighborhood.length >= 1)
+    assert.equal(writeRes.snapshot.focusNeighborhood[0].node.id, 'C-run')
+
+    // 3. action="read" with depth=1 vs depth=2 & includeCompletedChildren
+    const readD1 = await registeredTool.execute({ action: 'read', workspace: ws, nodeId: 'R-main', depth: 1 }, execCtx)
+    assert.equal(readD1.ok, true)
+    assert.equal(readD1.node.id, 'R-main')
+    assert.equal(readD1.children.length, 3)
+    const subDoneD1 = readD1.children.find(c => c.id === 'C-done-parent')
+    assert.equal(subDoneD1.allChildrenAccepted, true)
+    assert.equal(subDoneD1.childCount, 3)
+
+    // depth=2 without includeCompletedChildren keeps completed subtree compact; with includeCompletedChildren expands all 3 green leaves
+    const readD2Compact = await registeredTool.execute({ action: 'read', workspace: ws, nodeId: 'R-main', depth: 2 }, execCtx)
+    assert.equal(readD2Compact.children.find(c => c.id === 'C-done-parent').children, undefined)
+    const readD2Full = await registeredTool.execute({
+      action: 'read', workspace: ws, nodeId: 'R-main', depth: 2, includeCompletedChildren: true,
+    }, execCtx)
+    const expandedLeaves = readD2Full.children.find(c => c.id === 'C-done-parent').children
+    assert.equal(expandedLeaves.length, 3)
+    assert.ok(expandedLeaves.every(c => c.status === 'accepted'))
+
+    // 4. HTTP route supports ?detail=horizon&focusId=C-run
+    const routes = new Map()
+    const disposeRoutes = registerIntentTreeHttpRoutes(
+      { fetch: { register(def) { routes.set(def.path, def); return () => routes.delete(def.path) } } },
+      { service },
+    )
+    const snapRoute = routes.get('/api/dsh-intent-tree.snapshot')
+    const httpHorizonResp = await snapRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.snapshot?workspace=${encodeURIComponent(ws)}&detail=horizon&focusId=C-run`, {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )
+    const httpHorizonJson = await httpHorizonResp.json()
+    assert.equal(httpHorizonJson.snapshot.detail, 'horizon')
+    assert.equal(httpHorizonJson.snapshot.focusNeighborhood[0].node.id, 'C-run')
+
+    // 5. Real-world read-only snapshots: verify >= 80% byte compression in horizon vs full
+    for (const [label, snapPath] of [
+      ['dsh-context-os', '/root/dsh-context-os/.intent-tree/snapshot.json'],
+      ['pvz', '/root/pvz/.intent-tree/snapshot.json'],
+    ]) {
+      if (!fs.existsSync(snapPath)) continue
+      const realFull = JSON.parse(fs.readFileSync(snapPath, 'utf8'))
+      const realHorizon = projectSnapshot(realFull, 'horizon')
+      const fullBytes = Buffer.byteLength(JSON.stringify(realFull), 'utf8')
+      const horizonBytes = Buffer.byteLength(JSON.stringify(realHorizon), 'utf8')
+      const ratio = (fullBytes - horizonBytes) / fullBytes
+      assert.equal(realHorizon.detail, 'horizon')
+      assert.ok(
+        ratio >= 0.80,
+        `${label}: expected >= 80% horizon compression vs full, got ${(ratio * 100).toFixed(2)}% (${fullBytes}B -> ${horizonBytes}B)`,
+      )
+    }
+
+    disposeTool()
+    disposeRoutes()
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('25. Canvas auto-collapse of all-children-accepted subtrees, universal Rule Roots dock, and legacy-backend client fallback', () => {
+  const clientCode = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  let loadedModule = null
+  const sandbox = {
+    window: {
+      __ModuleLoader__: {
+        load(def) {
+          loadedModule = def
+        },
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    URLSearchParams,
+  }
+  vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' })
+
+  let hookCursor = 0
+  let hookStates = []
+  const fakeReact = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter(Boolean) }),
+    Fragment: Symbol('Fragment'),
+    useState(init) {
+      const idx = hookCursor++
+      if (!(idx in hookStates)) hookStates[idx] = typeof init === 'function' ? init() : init
+      const setState = (next) => { hookStates[idx] = typeof next === 'function' ? next(hookStates[idx]) : next }
+      return [hookStates[idx], setState]
+    },
+    useRef(init) {
+      const idx = hookCursor++
+      if (!(idx in hookStates)) hookStates[idx] = { current: init }
+      return hookStates[idx]
+    },
+    useMemo(fn) { return fn() },
+    useCallback(fn) { return fn },
+    useEffect() {},
+  }
+
+  const plugin = loadedModule.factory((id) => {
+    if (id === 'react') return fakeReact
+    throw new Error(`unexpected require(${id})`)
+  })
+  const helpers = plugin.__testHelpers
+  assert.ok(Array.isArray(helpers.CLIENT_BUILTIN_RULE_ROOTS) && helpers.CLIENT_BUILTIN_RULE_ROOTS.length >= 4)
+  assert.equal(typeof helpers.evaluateClientRuleRoots, 'function')
+
+  // 1. Real /root/dsh-context-os snapshot: auto-collapse completed subtrees clears the 23-green-leaf wall!
+  const ctxOsSnapPath = '/root/dsh-context-os/.intent-tree/snapshot.json'
+  if (fs.existsSync(ctxOsSnapPath)) {
+    const ctxSnap = JSON.parse(fs.readFileSync(ctxOsSnapPath, 'utf8'))
+    const defaultView = helpers.buildCanvasViewSnapshot(ctxSnap, { foldCompletedRoots: true })
+
+    // Verify all-children-accepted parents are auto-collapsed by default without mutating ctxSnap
+    assert.ok(defaultView.autoCollapsedIds.size >= 3, `expected >= 3 auto-collapsed completed subtrees, got ${defaultView.autoCollapsedIds.size}`)
+    assert.ok(defaultView.viewSnapshot.nodes.length < ctxSnap.nodes.length - 15, `expected major canvas declutter: ${ctxSnap.nodes.length} -> ${defaultView.viewSnapshot.nodes.length}`)
+
+    // Manual expandedOverrideIds lets the user reopen one auto-collapsed completed subtree without affecting the others
+    const firstAutoId = Array.from(defaultView.autoCollapsedIds)[0]
+    const reopenedView = helpers.buildCanvasViewSnapshot(ctxSnap, {
+      foldCompletedRoots: true,
+      expandedOverrideIds: [firstAutoId],
+    })
+    assert.equal(reopenedView.effectiveCollapsedIds.has(firstAutoId), false)
+    assert.ok(reopenedView.viewSnapshot.nodes.length > defaultView.viewSnapshot.nodes.length)
+
+    // Both TB & LR layouts on the decluttered view succeed with zero box overlap
+    for (const dir of ['tb', 'lr']) {
+      const lay = helpers.computeTreeLayout(defaultView.viewSnapshot, { direction: dir })
+      assert.equal(Object.keys(lay.positions).length, defaultView.viewSnapshot.nodes.length + defaultView.viewSnapshot.open.length)
+    }
+  }
+
+  // 2. Real /root/pvz snapshot (legacy snapshot without backend ruleRoots field): client fallback computes rule:completed & rule:backlog!
+  const pvzSnapPath = '/root/pvz/.intent-tree/snapshot.json'
+  if (fs.existsSync(pvzSnapPath)) {
+    const pvzSnap = JSON.parse(fs.readFileSync(pvzSnapPath, 'utf8'))
+    // Strip ruleRoots to explicitly simulate an un-restarted older backend
+    const legacyPvz = { ...pvzSnap, ruleRoots: undefined, ruleRootDefs: undefined }
+    const foldedPvz = helpers.buildCanvasViewSnapshot(legacyPvz, { foldCompletedRoots: true })
+    const byId = new Map(foldedPvz.ruleRoots.map(r => [r.id, r]))
+    assert.ok(byId.get('rule:completed').totalTrees >= 1)
+    assert.ok(byId.get('rule:backlog').totalTrees >= 1)
+    // Default folds both completed & backlog roots cleanly
+    assert.ok(foldedPvz.foldedRootIds.size >= byId.get('rule:completed').totalTrees + byId.get('rule:backlog').totalTrees)
+
+    // Expanding ONLY rule:backlog onto canvas shows backlog roots while keeping rule:completed folded
+    const expandBacklog = helpers.buildCanvasViewSnapshot(legacyPvz, {
+      foldCompletedRoots: true,
+      expandedRuleIds: ['rule:backlog'],
+    })
+    assert.ok(expandBacklog.viewSnapshot.nodes.length > foldedPvz.viewSnapshot.nodes.length)
+    for (const doneRootId of byId.get('rule:completed').matchedRootIds) {
+      assert.equal(expandBacklog.foldedRootIds.has(doneRootId), true)
+    }
+    for (const backlogRootId of byId.get('rule:backlog').matchedRootIds) {
+      assert.equal(expandBacklog.foldedRootIds.has(backlogRootId), false)
+    }
+  }
+
+  // 3. Verify custom rule root evaluation + IntentTreeApp mount with Rule Roots Dock
+  const syntheticSnap = {
+    workspaceId: 'ws-dock',
+    workspaceName: 'ws-dock',
+    workspacePath: '/tmp/ws-dock',
+    revision: 5,
+    nodes: [
+      { id: 'N-run', parentId: null, title: '主线', status: 'running', updatedAt: '2026-12-23T00:00:00Z' },
+      { id: 'N-done', parentId: null, title: '完工项', status: 'accepted', updatedAt: '2026-12-23T00:00:00Z' },
+      { id: 'N-debt', parentId: null, title: '待办项', status: 'debt', updatedAt: '2026-12-23T00:00:00Z' },
+    ],
+    edges: [],
+    open: [],
+    counts: { running: 1, accepted: 1, debt: 1, needs_decision: 0, archived: 0, open: 0, totalNodes: 3 },
+  }
+
+  const customRuleEval = helpers.evaluateClientRuleRoots(syntheticSnap, [
+    {
+      id: 'rule:custom-mine',
+      title: '我的归档',
+      builtin: false,
+      enabled: true,
+      scope: 'roots',
+      foldFromMain: true,
+      color: 'amber',
+      match: { titleContains: '待办' },
+    },
+  ])
+  assert.ok(customRuleEval.some(r => r.id === 'rule:custom-mine' && r.matchedRootIds.includes('N-debt')))
+
+  // Verify IntentTreeApp mounts cleanly with new Rule Roots dock state hooks without throwing
+  hookStates = []
+  hookCursor = 0
+  const tree = helpers.IntentTreeApp({
+    ctx: {},
+    tabVisible: true,
+    preferWide: true,
+  })
+  assert.ok(tree && typeof tree === 'object')
+})

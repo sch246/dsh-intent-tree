@@ -1,0 +1,441 @@
+/**
+ * Authenticated HTTP routes for @local/dsh-workspace-intent-tree under `/api/dsh-intent-tree.*`.
+ * All reads and writes go through the single-source-of-truth IntentTreeService.
+ *
+ * Boss authority (`decide` and user-level mutations) NEVER trusts `body.actorRole`.
+ * Instead, it requires:
+ * 1. Passing DSH's own owner-only `connection.fetch.register` layer;
+ * 2. Trusted same-origin Web UI browser headers (rejecting cross-site & any agent markers);
+ * 3. Matching the per-instance cryptographic `x-dsh-intent-tree-ui-token` issued only to trusted Web UI reads.
+ */
+
+import fs from 'node:fs'
+import path from 'node:path'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { loadWorkspaceSnapshot } from '../ledger.js'
+import { IntentTreeError, httpStatusForError } from '../schema.js'
+
+export const UI_TOKEN_HEADER = 'x-dsh-intent-tree-ui-token'
+export const UI_SOURCE_HEADER = 'x-dsh-intent-tree-source'
+
+const AGENT_MARKER_HEADERS = [
+  'x-dsh-agent',
+  'x-agent-id',
+  'x-dsh-session-id',
+  'x-dsh-tool-call',
+]
+
+function jsonResponse(body, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      ...extraHeaders,
+    },
+  })
+}
+
+function errorResponse(err) {
+  const status = httpStatusForError(err)
+  return jsonResponse(
+    {
+      ok: false,
+      error: {
+        code: err?.code ?? 'INTERNAL_ERROR',
+        message: err instanceof Error ? err.message : String(err),
+        ...(err?.details ? { details: err.details } : {}),
+      },
+    },
+    status,
+  )
+}
+
+async function readJsonBody(request) {
+  const text = await request.text()
+  if (!text.trim()) return {}
+  return JSON.parse(text)
+}
+
+function parseAuthority(rawHost, fallbackScheme = 'http:') {
+  if (!rawHost || typeof rawHost !== 'string') return null
+  try {
+    const parsed = new URL(`${fallbackScheme}//${rawHost.trim()}`)
+    return parsed.host.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
+function resolveRequestHost(request) {
+  const hostHeader = request.headers.get('host')
+  if (hostHeader) {
+    const scheme = request.headers.get('x-forwarded-proto') === 'https' ? 'https:' : 'http:'
+    return parseAuthority(hostHeader, scheme)
+  }
+  try {
+    return new URL(request.url).host.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
+function isSameHostUrl(rawUrl, expectedHost) {
+  if (!rawUrl || !expectedHost) return false
+  try {
+    const u = new URL(rawUrl)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
+    return u.host.toLowerCase() === expectedHost
+  } catch {
+    return false
+  }
+}
+
+function hasAgentMarker(request, body = null) {
+  for (const h of AGENT_MARKER_HEADERS) {
+    const val = request.headers.get(h)
+    if (val && val.trim()) return true
+  }
+  const roleHeader = request.headers.get('x-actor-role')
+  if (roleHeader && roleHeader.trim().toLowerCase() === 'agent') return true
+  if (body && typeof body === 'object' && String(body.actorRole || '').trim().toLowerCase() === 'agent') {
+    return true
+  }
+  return false
+}
+
+function isTrustedWebUiOrigin(request) {
+  const secFetchSite = (request.headers.get('sec-fetch-site') || '').trim().toLowerCase()
+  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'same-site' && secFetchSite !== 'none') {
+    return false
+  }
+
+  const expectedHost = resolveRequestHost(request)
+  const origin = request.headers.get('origin')
+  const referer = request.headers.get('referer')
+  const cookie = request.headers.get('cookie')
+
+  // If an explicit Origin header is present, it MUST match the listener's own authority.
+  if (origin !== null) {
+    if (!isSameHostUrl(origin, expectedHost)) return false
+  }
+
+  // Require at least one concrete Web UI browser session/origin proof
+  if (secFetchSite === 'same-origin') return true
+  if (origin && isSameHostUrl(origin, expectedHost)) return true
+  if (referer && isSameHostUrl(referer, expectedHost)) return true
+  if (cookie && cookie.trim().length > 0 && origin === null) return true
+
+  return false
+}
+
+function constantTimeEquals(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false
+  const bufA = Buffer.from(a, 'utf8')
+  const bufB = Buffer.from(b, 'utf8')
+  if (bufA.length !== bufB.length) return false
+  return timingSafeEqual(bufA, bufB)
+}
+
+function verifyBossWebRequest(request, body, uiToken) {
+  if (hasAgentMarker(request, body)) {
+    return { ok: false, reason: 'agent_marker_rejected' }
+  }
+  if (!isTrustedWebUiOrigin(request)) {
+    return { ok: false, reason: 'untrusted_origin_or_missing_session' }
+  }
+  const providedToken = (request.headers.get(UI_TOKEN_HEADER) || '').trim()
+  if (!providedToken || !constantTimeEquals(providedToken, uiToken)) {
+    return { ok: false, reason: 'missing_or_invalid_ui_token' }
+  }
+  return { ok: true }
+}
+
+export function registerIntentTreeHttpRoutes(connection, { service }) {
+  const disposers = []
+  const activeEventClosers = new Set()
+  // Per-instance cryptographic token kept strictly in Host memory (never written to disk or exposed to AI tools).
+  const uiSessionToken = randomBytes(24).toString('hex')
+
+  const maybeUiTokenHeader = (request) => {
+    if (!hasAgentMarker(request) && isTrustedWebUiOrigin(request)) {
+      return { [UI_TOKEN_HEADER]: uiSessionToken }
+    }
+    return {}
+  }
+
+  const mount = (routePath, methods, handler) => {
+    disposers.push(
+      connection.fetch.register({
+        path: routePath,
+        methods,
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          try {
+            const url = new URL(request.url, 'http://localhost')
+            return await handler(request, url)
+          } catch (err) {
+            return errorResponse(err)
+          }
+        },
+      }),
+    )
+  }
+
+  // GET /api/dsh-intent-tree.workspaces — known DSH workspaces for selector dropdown
+  mount('/api/dsh-intent-tree.workspaces', ['GET'], async (req) => {
+    return jsonResponse(
+      {
+        ok: true,
+        workspaces: service.listKnownWorkspaces(),
+      },
+      200,
+      maybeUiTokenHeader(req),
+    )
+  })
+
+  // GET /api/dsh-intent-tree.snapshot?workspace=...&sessionId=...&detail=full|tiered|horizon&focusId=...&includeChildren=...
+  mount('/api/dsh-intent-tree.snapshot', ['GET'], async (req, url) => {
+    const workspace = url.searchParams.get('workspace') || undefined
+    const workspaceId = url.searchParams.get('workspaceId') || undefined
+    const sessionId = url.searchParams.get('sessionId') || undefined
+    const detail = url.searchParams.get('detail') || undefined
+    const focusId = url.searchParams.get('focusId') || undefined
+    const includeChildren = url.searchParams.get('includeChildren') || undefined
+    const res = await service.execute({
+      action: 'snapshot',
+      workspace,
+      workspaceId,
+      sessionId,
+      detail,
+      focusId,
+      includeChildren,
+      actor: 'user',
+      actorRole: 'user',
+    })
+    return jsonResponse(res, 200, maybeUiTokenHeader(req))
+  })
+
+  // GET /api/dsh-intent-tree.events?workspace=...&sessionId=... — real-time SSE revision stream
+  mount('/api/dsh-intent-tree.events', ['GET'], async (req, url) => {
+    const workspace = url.searchParams.get('workspace') || undefined
+    const workspaceId = url.searchParams.get('workspaceId') || undefined
+    const sessionId = url.searchParams.get('sessionId') || undefined
+
+    const initialRes = await service.execute({
+      action: 'snapshot',
+      workspace,
+      workspaceId,
+      sessionId,
+      actor: 'user',
+      actorRole: 'user',
+    })
+    const canonicalWs = initialRes.snapshot.workspacePath
+    const canonicalWsId = initialRes.snapshot.workspaceId
+    let lastRevision = initialRes.snapshot.revision ?? 0
+    const encoder = new TextEncoder()
+
+    let closed = false
+    let cleanupRef = () => {}
+
+    const stream = new ReadableStream({
+      start(controller) {
+        let heartbeatTimer = null
+        let fsDebounceTimer = null
+        let fsWatcher = null
+        let unsubService = null
+
+        const enqueueText = (text) => {
+          if (closed) return
+          try {
+            controller.enqueue(encoder.encode(text))
+          } catch {
+            cleanup()
+          }
+        }
+
+        const sendEvent = (eventName, payload) => {
+          enqueueText(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`)
+        }
+
+        const cleanup = () => {
+          if (closed) return
+          closed = true
+          activeEventClosers.delete(cleanup)
+          if (heartbeatTimer) {
+            clearInterval(heartbeatTimer)
+            heartbeatTimer = null
+          }
+          if (fsDebounceTimer) {
+            clearTimeout(fsDebounceTimer)
+            fsDebounceTimer = null
+          }
+          if (fsWatcher) {
+            try { fsWatcher.close() } catch {}
+            fsWatcher = null
+          }
+          if (unsubService) {
+            try { unsubService() } catch {}
+            unsubService = null
+          }
+          try { controller.close() } catch {}
+        }
+
+        cleanupRef = cleanup
+        activeEventClosers.add(cleanup)
+
+        if (req.signal) {
+          if (req.signal.aborted) {
+            cleanup()
+            return
+          }
+          req.signal.addEventListener('abort', cleanup, { once: true })
+        }
+
+        // Initial handshake event so client learns authoritative workspacePath + current revision
+        enqueueText(': connected\n\n')
+        sendEvent('ready', {
+          type: 'ready',
+          workspacePath: canonicalWs,
+          workspaceId: canonicalWsId,
+          revision: lastRevision,
+          updatedAt: initialRes.snapshot.updatedAt || new Date().toISOString(),
+        })
+
+        // 1. Instant in-process push whenever AI `intent_tree` tool or Web UI mutates this workspace ledger
+        if (typeof service.subscribe === 'function') {
+          unsubService = service.subscribe(canonicalWs, (evt) => {
+            if (closed) return
+            const nextRev = typeof evt?.revision === 'number' ? evt.revision : lastRevision + 1
+            if (nextRev > lastRevision) lastRevision = nextRev
+            sendEvent('revision', {
+              type: 'revision',
+              workspacePath: canonicalWs,
+              workspaceId: evt?.workspaceId || canonicalWsId,
+              revision: nextRev,
+              action: evt?.action || 'mutation',
+              updatedAt: evt?.updatedAt || new Date().toISOString(),
+            })
+          })
+        }
+
+        // 2. Lightweight fs.watch fallback for out-of-process writers appending directly to .intent-tree/
+        const intentTreeDir = path.join(canonicalWs, '.intent-tree')
+        try {
+          if (fs.existsSync(intentTreeDir)) {
+            fsWatcher = fs.watch(intentTreeDir, { persistent: false }, (_eventType, filename) => {
+              if (closed) return
+              if (filename && filename !== 'ledger.events.jsonl' && filename !== 'snapshot.json') return
+              if (fsDebounceTimer) clearTimeout(fsDebounceTimer)
+              fsDebounceTimer = setTimeout(() => {
+                fsDebounceTimer = null
+                if (closed) return
+                try {
+                  const snap = loadWorkspaceSnapshot(canonicalWs)
+                  if ((snap.revision ?? 0) > lastRevision) {
+                    lastRevision = snap.revision
+                    sendEvent('revision', {
+                      type: 'revision',
+                      workspacePath: canonicalWs,
+                      workspaceId: snap.workspaceId || canonicalWsId,
+                      revision: snap.revision,
+                      action: 'external_fs',
+                      updatedAt: snap.updatedAt || new Date().toISOString(),
+                    })
+                  }
+                } catch {}
+              }, 120)
+              fsDebounceTimer.unref?.()
+            })
+            fsWatcher.on('error', () => {
+              if (fsWatcher) {
+                try { fsWatcher.close() } catch {}
+                fsWatcher = null
+              }
+            })
+          }
+        } catch {}
+
+        // 3. Keep-alive heartbeat comment
+        heartbeatTimer = setInterval(() => {
+          enqueueText(': ping\n\n')
+        }, 25000)
+        heartbeatTimer.unref?.()
+      },
+      cancel() {
+        cleanupRef()
+      },
+    })
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        'connection': 'keep-alive',
+        'x-accel-buffering': 'no',
+        ...maybeUiTokenHeader(req),
+      },
+    })
+  })
+
+  // GET /api/dsh-intent-tree.canon?workspace=...&sessionId=... — read-only bounded canon listing
+  mount('/api/dsh-intent-tree.canon', ['GET'], async (_req, url) => {
+    const workspace = url.searchParams.get('workspace') || undefined
+    const workspaceId = url.searchParams.get('workspaceId') || undefined
+    const sessionId = url.searchParams.get('sessionId') || undefined
+    const res = await service.execute({
+      action: 'canon',
+      workspace,
+      workspaceId,
+      sessionId,
+      actor: 'user',
+      actorRole: 'user',
+    })
+    return jsonResponse(res)
+  })
+
+  const handlePostMutation = async (req) => {
+    const body = await readJsonBody(req)
+    const action = String(body.action || 'snapshot').trim()
+    const bossAuth = verifyBossWebRequest(req, body, uiSessionToken)
+
+    if (action === 'decide' && !bossAuth.ok) {
+      throw new IntentTreeError(
+        'FORBIDDEN_DECIDE',
+        '拍板裁决（decide）需要可信的 DSH Web UI 老板会话鉴权，已拒绝未鉴权或代理发起的请求',
+        { reason: bossAuth.reason },
+      )
+    }
+
+    // Never elevate role from body.actorRole: only verified Web UI requests receive 'user' (boss) authority.
+    const actorRole = bossAuth.ok ? 'user' : 'agent'
+    const actor = bossAuth.ok
+      ? 'boss'
+      : String(body.actor || 'http-agent').trim()
+
+    const { actorRole: _ignoredBodyRole, ...safeBody } = body
+    const res = await service.execute({
+      ...safeBody,
+      actor,
+      actorRole,
+    })
+    return jsonResponse(res)
+  }
+
+  // POST /api/dsh-intent-tree.action — unified action gateway with trusted Web UI Boss auth
+  mount('/api/dsh-intent-tree.action', ['POST'], handlePostMutation)
+
+  // POST /api/dsh-intent-tree.mutate — lightweight structure & relation mutation route (update/wrap/merge/anchor_open)
+  mount('/api/dsh-intent-tree.mutate', ['POST'], handlePostMutation)
+
+  return () => {
+    for (const closeStream of [...activeEventClosers]) {
+      try { closeStream() } catch {}
+    }
+    activeEventClosers.clear()
+    for (const dispose of disposers) {
+      try { dispose() } catch {}
+    }
+  }
+}

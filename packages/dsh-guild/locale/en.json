@@ -1,0 +1,8 @@
+{
+  "meta": {
+    "title": "Adventurers’ Guild",
+    "description": "Publish, claim and hand off tasks across sessions. Trace each task back to the original request, review corrections and collect results.",
+    "detail": "docs/DETAIL.md"
+  },
+  "panel": "Guild"
+}

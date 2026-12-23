@@ -1,0 +1,2014 @@
+/**
+ * Unified single-source-of-truth IntentTreeService shared by Host HTTP routes and the AI `intent_tree` tool.
+ */
+
+import fs from 'node:fs'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import {
+  assertExpectedEpoch,
+  assertNodeExists,
+  buildNodeReadEntry,
+  buildRuleRootReadEntry,
+  buildSnapshot,
+  ensureWorkspaceLedger,
+  generateDemoSeedEvents,
+  loadWorkspaceSnapshot,
+  mutateWorkspaceLedger,
+  projectSnapshot,
+  readWorkspaceCanon,
+  resolveEffectiveRuleRoots,
+  resolveInspectionReportPath,
+  validateArchiveReason,
+  validateCreatePayload,
+  validateDecidePermission,
+  validateDependsOn,
+  validateFinishInvariants,
+  validateInspectPermission,
+  validateParent,
+  validateRelatesTo,
+  verifyInspectionReportFile,
+  writeOpenIdeaFile,
+} from './ledger.js'
+import {
+  BUILTIN_RULE_ROOT_MAP,
+  IntentTreeError,
+  RULE_ROOT_OP_SET,
+  normalizeDecisionOptions,
+  normalizeNodeStatus,
+  normalizeRuleRootInput,
+  normalizeSnapshotDetail,
+  normalizeText,
+} from './schema.js'
+
+const NON_SESSION_HOLDERS = new Set(['', 'boss', 'user', 'guild', 'unassigned', 'agent', 'worker', 'inspector-cat'])
+
+function shortId(prefix) {
+  return `${prefix}-${randomUUID().slice(0, 8)}`
+}
+
+function getService(ctx, name) {
+  if (!ctx) return undefined
+  if (typeof ctx.get === 'function') {
+    try {
+      const val = ctx.get(name)
+      if (val !== undefined) return val
+    } catch {}
+  }
+  return ctx[name]
+}
+
+function isDispatchableSessionId(holder) {
+  if (!holder || typeof holder !== 'string') return false
+  const clean = holder.trim()
+  if (!clean) return false
+  return !NON_SESSION_HOLDERS.has(clean.toLowerCase())
+}
+
+function buildInspectorBrief({ workspacePath, inspectionId, node, scope, reportPath, absReportPath, requestedBy }) {
+  const lines = [
+    `[独立只读督察任务 · ${inspectionId}]`,
+    '',
+    '你是一只**全新、独立、只读、反驳优先**的督察猫（Inspector），职责是对目标节点进行冷血黑盒核查，找出未闭环、假证据、范围漂移或未授权限制。',
+    '',
+    '### 硬红线（必须遵守）',
+    '1. **严格只读业务代码**：禁止修改任何业务源码、配置或账本文件；禁止派生子代理（0 spawn）。',
+    `2. **唯一允许写入的路径**：只能将你的核查报告写入 \`${absReportPath}\`（工作区相对路径：\`${reportPath}\`）。`,
+    '3. **反驳优先**：先假设宣称的完工/结论存在漏洞，核对实际磁盘文件、测试证据、前置依赖与老板原话锚点，绝不听信口头摘要。',
+    '',
+    '### 被审目标节点',
+    `- 工作区：\`${workspacePath}\``,
+    `- inspectionId：\`${inspectionId}\``,
+    `- nodeId：\`${node.id}\``,
+    `- 标题：${node.title}`,
+    `- 当前状态：${node.status}`,
+    `- 持票人：${node.holder || '（未指派）'}`,
+    `- 发起人：${requestedBy}`,
+    `- 核查范围：${scope}`,
+    `- 摘要：${node.summary || '（无）'}`,
+    `- 老板原话（不可篡改锚点）：${node.userQuote ? `「${node.userQuote}」` : '（无）'}`,
+    `- 前置依赖 dependsOn：${(node.dependsOn ?? []).length > 0 ? node.dependsOn.join(', ') : '（无）'}`,
+    `- 登记交接路径 handoffPath：${node.handoffPath || '（无）'}`,
+    `- 登记证据 evidence：${node.evidence || '（无）'}`,
+  ]
+  if (node.latestDecision) {
+    lines.push(`- 老板已落盘裁决：${node.latestDecision.ruling} (${node.latestDecision.action})`)
+  }
+  lines.push(
+    '',
+    '### 结案回写指引（必须完成两步）',
+    `1. 将包含具体证据与判决（PASS / BLOCKED / NEEDS_FIX）的非空 Markdown 报告写入 \`${absReportPath}\`。`,
+    '2. 确认报告文件已落盘非空后，调用 `intent_tree` 工具回写结案：',
+    '```json',
+    JSON.stringify({
+      action: 'complete_inspect',
+      workspace: workspacePath,
+      inspectionId,
+      status: 'completed',
+      reportPath,
+      summary: '在此填写一句话核心督察结论与判决',
+    }, null, 2),
+    '```',
+    '若遇到无法完成核查的硬阻塞，请传 `status: "failed"` 并如实说明原因。',
+  )
+  return lines.join('\n')
+}
+
+function buildDecisionNotificationText({
+  workspacePath,
+  decisionId,
+  node,
+  nextStatus = 'running',
+  decideAction,
+  optionLabel = '',
+  optionSummary = '',
+  effect = 'approve',
+  ruling,
+  unlockedNodes = [],
+  readyChildNodes = [],
+}) {
+  const questionText = (typeof node.decisionQuestion === 'string' && node.decisionQuestion.trim())
+    || (typeof node.needsDecision === 'string' && node.needsDecision.trim())
+    || ''
+  const isTopRootDirection = !node.parentId && effect === 'approve' && readyChildNodes.length > 0
+  const lines = [
+    `[工作区意图树 · 老板裁决通知 ${decisionId}]`,
+    '',
+    `老板已对工作区 \`${workspacePath}\` 的节点 \`${node.id}\`（「${node.title}」）拍板裁决：`,
+  ]
+  if (questionText) {
+    lines.push(`- 待拍板问题：${questionText}`)
+  }
+  if (optionLabel) {
+    lines.push(`- 老板选定方案：${optionLabel}${optionSummary ? `（${optionSummary}）` : ''}`)
+  }
+  lines.push(`- 裁决结论：${ruling}`)
+  if (isTopRootDirection) {
+    lines.push(`- 已批准顶层方向：节点 \`${node.id}\` 已进入 \`${nextStatus}\`（已拍板待施工交付），可按此总方向推进下属施工切片`)
+  } else if (effect === 'approve') {
+    lines.push(
+      nextStatus === 'accepted'
+        ? `- 节点状态：纯裁决门已通过并标为 \`accepted\``
+        : `- 节点状态：已进入 \`${nextStatus}\`（已获老板拍板批准，待施工交付并通过实盘证据验收 \`finish\`）`,
+    )
+  }
+  if (node.userQuote) {
+    lines.push(`- 老板原始原话（不可篡改）：「${node.userQuote}」`)
+  }
+  if (unlockedNodes.length > 0) {
+    lines.push(`- 本次自动解锁的下游节点：${unlockedNodes.map(n => `\`${n.id}\`（${n.title}）`).join('、')}`)
+  }
+  if (readyChildNodes.length > 0) {
+    lines.push(`- 已就绪的直系施工子节点：${readyChildNodes.map(n => `\`${n.id}\`（${n.title} · ${n.status}）`).join('、')}`)
+  }
+  if (effect === 'reject' || decideAction === 'revise') {
+    lines.push(
+      '',
+      '本次裁决为**退回重拟**，下游依赖保持锁定未放行。请调用 `intent_tree(action="snapshot")` 查看最新状态，按老板意见调整方案并补齐差异说明后再提交拍板。',
+    )
+  } else if (effect === 'defer') {
+    lines.push(
+      '',
+      '本次裁决为**暂缓/保持阻塞**，请勿盲目推进下游，先通过 `intent_tree(action="snapshot")` 核对最新状态。',
+    )
+  } else if (effect === 'open') {
+    lines.push(
+      '',
+      '该节点已转入 90% 开放灵感池并释放下游阻塞。请调用 `intent_tree(action="snapshot")` 查看最新树状态并推进已解锁工作。',
+    )
+  } else {
+    lines.push(
+      '',
+      '请调用 `intent_tree(action="snapshot")` 查看最新树状态，并严格遵循上述老板裁决推进后续工作。',
+    )
+  }
+  return lines.join('\n')
+}
+
+export class IntentTreeService {
+  constructor({ ctx = null, defaultWorkspace = null, inspectorDispatcher = null, sessionNotifier = null } = {}) {
+    this.ctx = ctx
+    this.defaultWorkspace = defaultWorkspace || process.cwd()
+    this.inspectorDispatcher = typeof inspectorDispatcher === 'function' ? inspectorDispatcher : null
+    this.sessionNotifier = typeof sessionNotifier === 'function' ? sessionNotifier : null
+    this._listeners = new Map()
+    this._allListeners = new Set()
+  }
+
+  _canonicalizePath(rawPath) {
+    if (!rawPath || typeof rawPath !== 'string') return ''
+    const trimmed = rawPath.trim()
+    if (!trimmed) return ''
+    try {
+      return fs.realpathSync(path.resolve(trimmed))
+    } catch {
+      return path.resolve(trimmed)
+    }
+  }
+
+  subscribe(workspacePath, listener) {
+    if (typeof workspacePath === 'function') {
+      listener = workspacePath
+      workspacePath = '*'
+    }
+    if (typeof listener !== 'function') return () => {}
+
+    let active = true
+    if (!workspacePath || workspacePath === '*') {
+      this._allListeners.add(listener)
+      return () => {
+        if (!active) return
+        active = false
+        this._allListeners.delete(listener)
+      }
+    }
+
+    const key = this._canonicalizePath(workspacePath)
+    let bucket = this._listeners.get(key)
+    if (!bucket) {
+      bucket = new Set()
+      this._listeners.set(key, bucket)
+    }
+    bucket.add(listener)
+    return () => {
+      if (!active) return
+      active = false
+      const set = this._listeners.get(key)
+      if (!set) return
+      set.delete(listener)
+      if (set.size === 0) this._listeners.delete(key)
+    }
+  }
+
+  _emitChange(event) {
+    if (!event || !event.workspacePath) return
+    const key = this._canonicalizePath(event.workspacePath)
+    const scoped = this._listeners.get(key)
+    if (scoped) {
+      for (const fn of [...scoped]) {
+        try { fn(event) } catch {}
+      }
+    }
+    for (const fn of [...this._allListeners]) {
+      try { fn(event) } catch {}
+    }
+  }
+
+  async _mutate(workspacePath, opts, mutator, actionName = null) {
+    const res = await mutateWorkspaceLedger(workspacePath, opts, mutator)
+    if (res && !res.idempotent && res.snapshot?.workspacePath) {
+      this._emitChange({
+        type: 'revision',
+        workspacePath: res.snapshot.workspacePath,
+        workspaceId: res.snapshot.workspaceId,
+        revision: res.revision,
+        action: actionName || opts?.action || 'mutation',
+        actor: opts?.actor || 'system',
+        updatedAt: res.snapshot.updatedAt || new Date().toISOString(),
+      })
+    }
+    return res
+  }
+
+  resolveWorkspaceBySessionId(sessionId) {
+    if (!sessionId || typeof sessionId !== 'string') return null
+    const sid = sessionId.trim()
+    if (!sid) return null
+
+    // 1. Live agents registry
+    const agents = getService(this.ctx, 'agents')
+    if (agents) {
+      try {
+        if (typeof agents.get === 'function') {
+          const ag = agents.get(sid)
+          const cwd = ag?.session?.header?.cwd || ag?.cwd
+          if (cwd && String(cwd).trim()) return String(cwd).trim()
+        }
+        if (typeof agents.list === 'function') {
+          for (const ag of agents.list() ?? []) {
+            const agId = ag?.id ?? ag?.session?.id ?? ag?.session?.header?.id
+            if (agId === sid) {
+              const cwd = ag?.session?.header?.cwd || ag?.cwd
+              if (cwd && String(cwd).trim()) return String(cwd).trim()
+            }
+          }
+        }
+      } catch {}
+    }
+
+    // 2. Durable workspaceRegistry membership
+    const wsReg = getService(this.ctx, 'workspaceRegistry')
+    if (wsReg && typeof wsReg.list === 'function') {
+      try {
+        for (const ws of wsReg.list() ?? []) {
+          if (ws?.path && Array.isArray(ws.sessionIds) && ws.sessionIds.includes(sid)) {
+            return String(ws.path).trim()
+          }
+        }
+      } catch {}
+    }
+
+    // 3. Host sessions store / persistence
+    const sessions = getService(this.ctx, 'sessions')
+    if (sessions) {
+      try {
+        if (typeof sessions.get === 'function') {
+          const s = sessions.get(sid)
+          const cwd = s?.header?.cwd || s?.cwd
+          if (cwd && String(cwd).trim()) return String(cwd).trim()
+        }
+        if (typeof sessions.list === 'function') {
+          for (const s of sessions.list() ?? []) {
+            const sId = s?.id ?? s?.header?.id
+            if (sId === sid) {
+              const cwd = s?.header?.cwd || s?.cwd
+              if (cwd && String(cwd).trim()) return String(cwd).trim()
+            }
+          }
+        }
+      } catch {}
+    }
+
+    return null
+  }
+
+  listKnownWorkspaces() {
+    const map = new Map()
+    const add = (rawPath, extra = {}) => {
+      if (!rawPath || typeof rawPath !== 'string') return
+      const trimmed = rawPath.trim()
+      if (!trimmed) return
+      try {
+        const real = fs.realpathSync(trimmed)
+        if (!fs.statSync(real).isDirectory()) return
+        if (!map.has(real)) {
+          map.set(real, {
+            path: real,
+            name: extra.name || path.basename(real) || real,
+            workspaceId: extra.workspaceId || null,
+            hasIntentTree: fs.existsSync(path.join(real, '.intent-tree', 'ledger.events.jsonl')),
+            hasCatnest: fs.existsSync(path.join(real, 'boot.md')) || fs.existsSync(path.join(real, '.catnest', 'boot.md')),
+          })
+        }
+      } catch {}
+    }
+
+    const wsReg = getService(this.ctx, 'workspaceRegistry')
+    if (wsReg && typeof wsReg.list === 'function') {
+      try {
+        for (const ws of wsReg.list() ?? []) {
+          if (ws?.path) {
+            add(ws.path, {
+              name: ws.title || ws.name || path.basename(ws.path),
+              workspaceId: ws.id || ws.workspaceId || null,
+            })
+          }
+        }
+      } catch {}
+    }
+
+    const agents = getService(this.ctx, 'agents')
+    if (agents && typeof agents.list === 'function') {
+      try {
+        for (const ag of agents.list() ?? []) {
+          const cwd = ag?.session?.header?.cwd || ag?.cwd
+          if (cwd) add(cwd)
+        }
+      } catch {}
+    }
+
+    const sessions = getService(this.ctx, 'sessions')
+    if (sessions && typeof sessions.list === 'function') {
+      try {
+        for (const s of sessions.list() ?? []) {
+          const cwd = s?.header?.cwd || s?.cwd
+          if (cwd) add(cwd)
+        }
+      } catch {}
+    }
+
+    add(this.defaultWorkspace)
+    return Array.from(map.values())
+  }
+
+  resolveWorkspacePath(args = {}) {
+    if (args.workspace && String(args.workspace).trim()) {
+      return String(args.workspace).trim()
+    }
+    if (args.workspaceId && this.ctx) {
+      const targetWsId = String(args.workspaceId).trim()
+      const wsReg = getService(this.ctx, 'workspaceRegistry')
+      if (wsReg) {
+        try {
+          if (typeof wsReg.get === 'function') {
+            const ws = wsReg.get(targetWsId)
+            if (ws?.path) return ws.path
+          }
+          if (typeof wsReg.list === 'function') {
+            const match = (wsReg.list() ?? []).find(
+              w => w?.id === targetWsId || w?.workspaceId === targetWsId,
+            )
+            if (match?.path) return match.path
+          }
+        } catch {}
+      }
+    }
+    if (args.sessionId && String(args.sessionId).trim()) {
+      const bySession = this.resolveWorkspaceBySessionId(String(args.sessionId).trim())
+      if (bySession) return bySession
+    }
+    if (args.cwd && String(args.cwd).trim()) {
+      return String(args.cwd).trim()
+    }
+    const known = this.listKnownWorkspaces()
+    if (known.length > 0) return known[0].path
+    return this.defaultWorkspace
+  }
+
+  async _dispatchInspectorSession(dispatchCtx) {
+    if (this.inspectorDispatcher) {
+      return this.inspectorDispatcher(dispatchCtx)
+    }
+
+    const sc = getService(this.ctx, 'sessionController')
+    if (!sc || typeof sc.create !== 'function' || typeof sc.prompt !== 'function') {
+      throw new IntentTreeError(
+        'INSPECTOR_DISPATCH_UNAVAILABLE',
+        'DSH Host 会话调度器（sessionController）不可用，无法派驻独立督察猫会话；拒绝伪造静态报告',
+      )
+    }
+
+    // Match registered workspaceId if available; never pass an existing sessionId so the inspector is strictly brand-new.
+    let workspaceId
+    const wsReg = getService(this.ctx, 'workspaceRegistry')
+    if (wsReg && typeof wsReg.list === 'function') {
+      try {
+        const match = (wsReg.list() ?? []).find(w => {
+          if (!w?.path) return false
+          try { return fs.realpathSync(w.path) === dispatchCtx.workspacePath } catch { return w.path === dispatchCtx.workspacePath }
+        })
+        if (match?.id) workspaceId = match.id
+      } catch {}
+    }
+
+    const createReq = workspaceId
+      ? { workspaceId }
+      : { cwd: dispatchCtx.workspacePath }
+
+    const created = await sc.create(createReq)
+    const inspectorSessionId = created?.sessionId ? String(created.sessionId).trim() : ''
+    if (!inspectorSessionId) {
+      throw new IntentTreeError(
+        'INSPECTOR_DISPATCH_UNAVAILABLE',
+        'DSH Host sessionController.create 未返回有效 inspectorSessionId',
+      )
+    }
+
+    // Guard against accidental session reuse of the inspected holder or requester
+    if (
+      (dispatchCtx.node.holder && inspectorSessionId === dispatchCtx.node.holder) ||
+      (dispatchCtx.requestedBy && inspectorSessionId === dispatchCtx.requestedBy)
+    ) {
+      throw new IntentTreeError(
+        'FORBIDDEN_SELF_INSPECT',
+        `调度器返回了非独立会话 (${inspectorSessionId})，拒绝复用被审会话`,
+      )
+    }
+
+    const title = `🐾 督察 · ${dispatchCtx.node.title}`
+    if (typeof sc.rename === 'function') {
+      try {
+        await sc.rename({ sessionId: inspectorSessionId, title })
+      } catch {}
+    }
+
+    const promptText = buildInspectorBrief(dispatchCtx)
+    const requestId = `intent-tree-inspect-${dispatchCtx.inspectionId}-${randomUUID().slice(0, 8)}`
+    const abort = new AbortController()
+    await sc.prompt(
+      {
+        requestId,
+        sessionId: inspectorSessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text: promptText }],
+        clientTimeZone: 'Asia/Shanghai',
+      },
+      abort.signal,
+    )
+
+    return { inspectorSessionId, title }
+  }
+
+  async _notifySession(sessionId, text, meta = {}) {
+    if (this.sessionNotifier) {
+      const custom = await this.sessionNotifier({ sessionId, text, ...meta })
+      if (custom && typeof custom === 'object' && custom.status) return custom
+      return { status: custom ? 'notified' : 'session_inactive' }
+    }
+
+    const sc = getService(this.ctx, 'sessionController')
+    if (!sc || typeof sc.prompt !== 'function') {
+      return { status: 'session_inactive', reason: 'session_controller_unavailable' }
+    }
+
+    try {
+      const requestId = `intent-tree-decide-${meta.decisionId || shortId('NTF')}-${randomUUID().slice(0, 8)}`
+      const abort = new AbortController()
+      await sc.prompt(
+        {
+          requestId,
+          sessionId,
+          mode: 'queue',
+          content: [{ type: 'text', text }],
+          clientTimeZone: 'Asia/Shanghai',
+        },
+        abort.signal,
+      )
+      return { status: 'notified' }
+    } catch (err) {
+      return {
+        status: 'session_inactive',
+        reason: err instanceof Error ? err.message : String(err),
+      }
+    }
+  }
+
+  async execute(args = {}) {
+    const detail = normalizeSnapshotDetail(args.detail, 'full')
+    const res = await this._executeCore(args)
+    if (res && typeof res === 'object' && res.snapshot) {
+      const changedNodeIds = []
+      const pushChanged = (val) => {
+        if (typeof val === 'string' && val.trim() && !changedNodeIds.includes(val.trim())) {
+          changedNodeIds.push(val.trim())
+        }
+      }
+      if (res.action !== 'snapshot' && res.result && typeof res.result === 'object') {
+        pushChanged(res.result.nodeId)
+        pushChanged(res.result.targetId)
+        pushChanged(res.result.parentId)
+        for (const arrKey of ['createdNodeIds', 'createdDebtIds', 'createdIds', 'childIds', 'unlockedNodeIds']) {
+          if (Array.isArray(res.result[arrKey])) {
+            for (const cid of res.result[arrKey]) pushChanged(cid)
+          }
+        }
+      }
+      return {
+        ...res,
+        snapshot: projectSnapshot(res.snapshot, detail, {
+          focusId: args.focusId,
+          focusIds: args.focusIds,
+          includeChildren: args.includeChildren,
+          changedNodeIds,
+        }),
+      }
+    }
+    return res
+  }
+
+  async _executeCore(args = {}) {
+    const rawAction = String(args.action || 'snapshot').trim()
+    const action = rawAction === 'create_node' || rawAction === 'add_node'
+      ? 'create'
+      : (rawAction === 'set_status' ? 'update' : rawAction)
+    const workspacePath = this.resolveWorkspacePath(args)
+    const actor = String(args.actor || args.sessionId || (args.actorRole === 'user' ? 'user' : 'agent')).trim()
+    const actorRole = args.actorRole || 'agent'
+    const baseOpts = {
+      actor,
+      action,
+      expectedRevision: args.expectedRevision,
+      idempotencyKey: args.idempotencyKey,
+    }
+
+    if (action === 'snapshot') {
+      const snapshot = loadWorkspaceSnapshot(workspacePath)
+      return { ok: true, action, snapshot }
+    }
+
+    if (action === 'read') {
+      const ruleRootId = String(args.ruleRootId ?? args.ruleId ?? '').trim()
+      const singleId = String(args.nodeId ?? args.id ?? '').trim()
+      const hasBatch = Array.isArray(args.nodeIds)
+      const requestedIds = []
+      const seen = new Set()
+      const pushId = (raw) => {
+        const clean = String(raw ?? '').trim()
+        if (!clean || seen.has(clean)) return
+        seen.add(clean)
+        requestedIds.push(clean)
+      }
+      if (singleId && !singleId.startsWith('rule:')) pushId(singleId)
+      if (hasBatch) {
+        for (const item of args.nodeIds) pushId(item)
+      }
+      const effectiveRuleRootId = ruleRootId || (singleId.startsWith('rule:') ? singleId : '')
+
+      if (requestedIds.length === 0 && !effectiveRuleRootId) {
+        throw new IntentTreeError('INVALID_INPUT', 'read requires id, nodeId, nodeIds[], or ruleRootId')
+      }
+
+      const fullSnapshot = loadWorkspaceSnapshot(workspacePath)
+
+      if (effectiveRuleRootId && requestedIds.length === 0) {
+        const ruleRoot = buildRuleRootReadEntry(fullSnapshot, effectiveRuleRootId)
+        if (!ruleRoot) {
+          throw new IntentTreeError('UNKNOWN_RULE_ROOT', `Rule root "${effectiveRuleRootId}" not found in this workspace`)
+        }
+        return {
+          ok: true,
+          action,
+          workspaceId: fullSnapshot.workspaceId,
+          workspacePath: fullSnapshot.workspacePath,
+          revision: fullSnapshot.revision,
+          ruleRoot,
+        }
+      }
+
+      const depth = args.depth !== undefined ? Number(args.depth) : 0
+      const includeCompletedChildren = Boolean(args.includeCompletedChildren)
+      const items = []
+      const missingIds = []
+      for (const targetId of requestedIds) {
+        const entry = buildNodeReadEntry(fullSnapshot, targetId, { depth, includeCompletedChildren })
+        if (entry) {
+          items.push(entry)
+        } else {
+          missingIds.push(targetId)
+        }
+      }
+
+      if (items.length === 0) {
+        throw new IntentTreeError(
+          'UNKNOWN_NODE',
+          `Node ${requestedIds.length === 1 ? `"${requestedIds[0]}"` : `[${requestedIds.join(', ')}]`} not found in this workspace`,
+          { missingIds },
+        )
+      }
+
+      const singleConveniences = requestedIds.length === 1 && items.length === 1
+        ? {
+            node: items[0].node,
+            ancestors: items[0].ancestors,
+            backlinks: items[0].backlinks,
+            referencedAccepted: items[0].referencedAccepted,
+            ...(items[0].children !== undefined ? { children: items[0].children, childStats: items[0].childStats } : {}),
+          }
+        : {}
+
+      const ruleRoot = effectiveRuleRootId ? buildRuleRootReadEntry(fullSnapshot, effectiveRuleRootId) : undefined
+
+      return {
+        ok: true,
+        action,
+        workspaceId: fullSnapshot.workspaceId,
+        workspacePath: fullSnapshot.workspacePath,
+        revision: fullSnapshot.revision,
+        ...singleConveniences,
+        ...(ruleRoot ? { ruleRoot } : {}),
+        items,
+        ...(missingIds.length > 0 ? { missingIds } : {}),
+      }
+    }
+
+    if (action === 'rule_root') {
+      const op = String(args.op || 'list').trim().toLowerCase()
+      if (!RULE_ROOT_OP_SET.has(op)) {
+        throw new IntentTreeError('INVALID_INPUT', `Unsupported rule_root op "${op}". Expected one of list, upsert, delete, reset`)
+      }
+
+      if (op === 'list') {
+        const snapshot = loadWorkspaceSnapshot(workspacePath)
+        return {
+          ok: true,
+          action,
+          op,
+          workspaceId: snapshot.workspaceId,
+          workspacePath: snapshot.workspacePath,
+          revision: snapshot.revision,
+          mainRootIds: snapshot.mainRootIds,
+          foldedRootIds: snapshot.foldedRootIds,
+          ruleRoots: snapshot.ruleRoots,
+          ruleRootDefs: snapshot.ruleRootDefs,
+        }
+      }
+
+      if (op === 'upsert') {
+        const res = await this._mutate(workspacePath, baseOpts, (state) => {
+          const existingList = resolveEffectiveRuleRoots(state)
+          const rawId = args.ruleId ?? args.ruleRootId ?? args.id ?? null
+          const existing = rawId ? existingList.find(r => r.id === String(rawId).trim()) || null : null
+          const generatedId = rawId ? null : `rule:custom-${randomUUID().slice(0, 8)}`
+          const ruleRoot = normalizeRuleRootInput(args, existing, generatedId)
+          return {
+            event: {
+              type: 'rule_root.upserted',
+              payload: { ruleRoot },
+            },
+            resultSummary: {
+              ruleId: ruleRoot.id,
+              title: ruleRoot.title,
+              scope: ruleRoot.scope,
+              foldFromMain: ruleRoot.foldFromMain,
+              enabled: ruleRoot.enabled,
+              builtin: ruleRoot.builtin,
+            },
+          }
+        })
+        return { ok: true, action, op, ...res }
+      }
+
+      if (op === 'delete') {
+        const ruleId = String(args.ruleId ?? args.ruleRootId ?? args.id ?? '').trim()
+        if (!ruleId) {
+          throw new IntentTreeError('INVALID_INPUT', 'rule_root delete requires ruleId (or id)')
+        }
+        const res = await this._mutate(workspacePath, baseOpts, (state) => {
+          const existingList = resolveEffectiveRuleRoots(state)
+          const exists = existingList.some(r => r.id === ruleId)
+          if (!exists) {
+            throw new IntentTreeError('UNKNOWN_RULE_ROOT', `Rule root "${ruleId}" not found in this workspace`)
+          }
+          return {
+            event: {
+              type: 'rule_root.deleted',
+              payload: { ruleId },
+            },
+            resultSummary: {
+              ruleId,
+              deleted: !BUILTIN_RULE_ROOT_MAP.has(ruleId),
+              disabled: BUILTIN_RULE_ROOT_MAP.has(ruleId),
+            },
+          }
+        })
+        return { ok: true, action, op, ...res }
+      }
+
+      if (op === 'reset') {
+        const ruleId = String(args.ruleId ?? args.ruleRootId ?? args.id ?? '').trim()
+        if (!ruleId || !BUILTIN_RULE_ROOT_MAP.has(ruleId)) {
+          throw new IntentTreeError('INVALID_INPUT', 'rule_root reset requires a built-in ruleId (e.g. rule:completed, rule:backlog, rule:dormant, rule:foundations)')
+        }
+        const res = await this._mutate(workspacePath, baseOpts, () => ({
+          event: {
+            type: 'rule_root.reset',
+            payload: { ruleId },
+          },
+          resultSummary: { ruleId, reset: true },
+        }))
+        return { ok: true, action, op, ...res }
+      }
+    }
+
+    if (action === 'canon') {
+      if (args.write || args.content || args.text) {
+        throw new IntentTreeError('FORBIDDEN_CANON_WRITE', 'canon/ is read-only via intent_tree; workers cannot mutate canon directly')
+      }
+      const canon = readWorkspaceCanon(workspacePath)
+      return { ok: true, action, canon }
+    }
+
+    if (action === 'inbox') {
+      const snapshot = loadWorkspaceSnapshot(workspacePath)
+      return {
+        ok: true,
+        action,
+        workspaceId: snapshot.workspaceId,
+        workspacePath: snapshot.workspacePath,
+        revision: snapshot.revision,
+        catnestCompat: snapshot.catnestCompat,
+        inbox: snapshot.inbox,
+        open: snapshot.open,
+      }
+    }
+
+    if (action === 'triage') {
+      const openList = Array.isArray(args.open) ? args.open : []
+      const nodeList = Array.isArray(args.nodes) ? args.nodes : []
+      const debtList = Array.isArray(args.debt) ? args.debt : []
+      if (openList.length === 0 && nodeList.length === 0 && debtList.length === 0) {
+        throw new IntentTreeError('INVALID_INPUT', 'triage requires at least one non-empty array among open[], nodes[], or debt[]')
+      }
+
+      const topQuote = normalizeText(args.userQuote ?? args.rawMessage ?? args.message ?? '', { maxLen: 300 })
+      const defaultParentId = args.defaultParentId ? String(args.defaultParentId).trim() : null
+
+      const res = await this._mutate(workspacePath, baseOpts, (state, meta) => {
+        const events = []
+        const shadowNodes = new Map(state.nodesById)
+        const createdNodeIds = []
+        const createdDebtIds = []
+        const createdOpenIds = []
+
+        if (defaultParentId && !shadowNodes.has(defaultParentId)) {
+          throw new IntentTreeError('UNKNOWN_NODE', `defaultParentId "${defaultParentId}" does not exist`)
+        }
+
+        // 1. Formal active / decision nodes
+        const defaultOriginSession = args.originSession !== undefined
+          ? args.originSession
+          : (args.sessionId ? String(args.sessionId).trim() : null)
+        for (const item of nodeList) {
+          const entry = typeof item === 'string' ? { title: item } : (item && typeof item === 'object' ? item : null)
+          if (!entry) throw new IntentTreeError('INVALID_INPUT', 'triage nodes[] entries must be objects or strings')
+          const payload = validateCreatePayload(
+            { nodesById: shadowNodes },
+            {
+              ...entry,
+              parentId: entry.parentId !== undefined ? entry.parentId : defaultParentId,
+              userQuote: entry.userQuote || entry.quote || topQuote,
+              originSession: entry.originSession !== undefined ? entry.originSession : defaultOriginSession,
+              status: entry.status || 'running',
+            },
+          )
+          shadowNodes.set(payload.id, { ...payload, dependsOn: payload.dependsOn, relatesTo: payload.relatesTo })
+          events.push({ type: 'node.created', payload })
+          createdNodeIds.push(payload.id)
+        }
+
+        // 2. Explicit debt nodes (deferred work)
+        for (const item of debtList) {
+          const entry = typeof item === 'string' ? { title: item } : (item && typeof item === 'object' ? item : null)
+          if (!entry) throw new IntentTreeError('INVALID_INPUT', 'triage debt[] entries must be objects or strings')
+          const payload = validateCreatePayload(
+            { nodesById: shadowNodes },
+            {
+              ...entry,
+              parentId: entry.parentId !== undefined ? entry.parentId : defaultParentId,
+              userQuote: entry.userQuote || entry.quote || topQuote,
+              originSession: entry.originSession !== undefined ? entry.originSession : defaultOriginSession,
+              status: 'debt',
+            },
+          )
+          shadowNodes.set(payload.id, { ...payload, dependsOn: payload.dependsOn, relatesTo: payload.relatesTo })
+          events.push({ type: 'node.created', payload })
+          createdDebtIds.push(payload.id)
+        }
+
+        // 3. 90% Open inspiration ideas (never forced into engineering tickets)
+        for (const item of openList) {
+          const entry = typeof item === 'string' ? { title: item, text: item } : (item && typeof item === 'object' ? item : null)
+          if (!entry) throw new IntentTreeError('INVALID_INPUT', 'triage open[] entries must be objects or strings')
+          const title = normalizeText(entry.title || entry.text, { maxLen: 28, field: 'open.title', required: true })
+          const text = normalizeText(entry.text || entry.summary || title, { maxLen: 400, field: 'open.text', required: true })
+          const quote = normalizeText(entry.userQuote ?? entry.quote ?? topQuote, { maxLen: 260 })
+          const anchorNodeId = entry.anchorNodeId
+            ? String(entry.anchorNodeId).trim()
+            : (entry.parentId ? String(entry.parentId).trim() : null)
+          if (anchorNodeId && !shadowNodes.has(anchorNodeId)) {
+            throw new IntentTreeError('UNKNOWN_NODE', `open anchorNodeId "${anchorNodeId}" does not exist`)
+          }
+          const openId = entry.id ? String(entry.id).trim() : shortId('O')
+          const relPath = writeOpenIdeaFile(meta, { id: openId, title, text, userQuote: quote, source: actor })
+          events.push({
+            type: 'open.added',
+            payload: {
+              id: openId,
+              title,
+              text,
+              userQuote: quote,
+              anchorNodeId,
+              path: relPath,
+              source: actor,
+              icon: entry.icon || 'iceFire',
+            },
+          })
+          createdOpenIds.push(openId)
+        }
+
+        return {
+          events,
+          resultSummary: {
+            userQuote: topQuote,
+            createdOpenIds,
+            createdNodeIds,
+            createdDebtIds,
+            totalCreated: createdOpenIds.length + createdNodeIds.length + createdDebtIds.length,
+          },
+        }
+      })
+      return { ok: true, action, ...res }
+    }
+
+    if (action === 'open') {
+      const hasWriteText = Boolean((args.title && String(args.title).trim()) || (args.text && String(args.text).trim()))
+      if (!hasWriteText) {
+        const snapshot = loadWorkspaceSnapshot(workspacePath)
+        return {
+          ok: true,
+          action,
+          workspaceId: snapshot.workspaceId,
+          workspacePath: snapshot.workspacePath,
+          revision: snapshot.revision,
+          open: snapshot.open,
+        }
+      }
+      const title = normalizeText(args.title || args.text, { maxLen: 28, field: 'title', required: true })
+      const text = normalizeText(args.text || args.summary || title, { maxLen: 400, field: 'text', required: true })
+      const userQuote = normalizeText(args.userQuote ?? args.quote ?? '', { maxLen: 260 })
+      const anchorNodeId = args.anchorNodeId ? String(args.anchorNodeId).trim() : (args.parentId ? String(args.parentId).trim() : null)
+
+      const res = await this._mutate(workspacePath, baseOpts, (state, meta) => {
+        if (anchorNodeId && !state.nodesById.has(anchorNodeId)) {
+          throw new IntentTreeError('UNKNOWN_NODE', `anchorNodeId "${anchorNodeId}" does not exist`)
+        }
+        const openId = args.id ? String(args.id).trim() : shortId('O')
+        const relPath = writeOpenIdeaFile(meta, { id: openId, title, text, userQuote, source: actor })
+        return {
+          event: {
+            type: 'open.added',
+            payload: {
+              id: openId,
+              title,
+              text,
+              userQuote,
+              anchorNodeId,
+              path: relPath,
+              source: actor,
+              icon: args.icon || 'iceFire',
+            },
+          },
+          resultSummary: { openId, path: relPath },
+        }
+      })
+      return { ok: true, action, ...res }
+    }
+
+    if (action === 'create') {
+      const res = await this._mutate(workspacePath, baseOpts, (state) => {
+        const originSession = args.originSession !== undefined
+          ? args.originSession
+          : (args.sessionId ? String(args.sessionId).trim() : null)
+        const payload = validateCreatePayload(state, { ...args, originSession })
+        return {
+          event: { type: 'node.created', payload },
+          resultSummary: { nodeId: payload.id, title: payload.title },
+        }
+      })
+      return { ok: true, action, ...res }
+    }
+
+    if (action === 'wrap') {
+      const rawChildIds = Array.isArray(args.childIds) ? args.childIds : []
+      const childIds = [...new Set(rawChildIds.map(id => String(id ?? '').trim()).filter(Boolean))]
+      if (childIds.length === 0) {
+        throw new IntentTreeError('INVALID_INPUT', 'wrap requires a non-empty childIds[] array with at least one existing node ID')
+      }
+      const res = await this._mutate(workspacePath, baseOpts, (state) => {
+        const children = childIds.map(cid => {
+          const node = assertNodeExists(state, cid)
+          if (node.archivedReason) {
+            throw new IntentTreeError('INVALID_INPUT', `Cannot wrap archived node "${cid}"`)
+          }
+          return node
+        })
+        const childSet = new Set(childIds)
+        const parentId = args.parentId !== undefined && args.parentId !== null && String(args.parentId).trim() !== ''
+          ? String(args.parentId).trim()
+          : null
+        if (parentId) {
+          const parentNode = assertNodeExists(state, parentId)
+          if (parentNode.archivedReason) {
+            throw new IntentTreeError('INVALID_INPUT', `Cannot attach wrapped parent under archived node "${parentId}"`)
+          }
+          if (childSet.has(parentId)) {
+            throw new IntentTreeError('DEPENDENCY_CYCLE', `parentId "${parentId}" cannot be one of childIds being wrapped`)
+          }
+          // Ensure parentId is not a descendant of any child being wrapped
+          let cursor = parentId
+          const seen = new Set()
+          while (cursor && !seen.has(cursor)) {
+            if (childSet.has(cursor)) {
+              throw new IntentTreeError('DEPENDENCY_CYCLE', `parentId "${parentId}" is a descendant of wrapped child "${cursor}"`)
+            }
+            seen.add(cursor)
+            cursor = state.nodesById.get(cursor)?.parentId ?? null
+          }
+        }
+
+        const explicitQuote = normalizeText(args.userQuote ?? args.quote ?? '', { maxLen: 300 })
+        const firstChildQuote = children.map(c => (c.userQuote || '').trim()).find(Boolean) || ''
+        const aggregatedQuote = explicitQuote || firstChildQuote || `上提归拢：${children.map(c => c.title).join(' / ')}`
+        const allDebt = children.every(c => c.status === 'debt')
+        const defaultStatus = allDebt ? 'debt' : 'running'
+        const status = args.status ? normalizeNodeStatus(args.status, defaultStatus) : defaultStatus
+        if (status === 'accepted') {
+          throw new IntentTreeError('INVALID_INPUT', 'Wrapped parent cannot start directly as accepted; use finish with verifiable evidence')
+        }
+        const originSession = args.originSession !== undefined
+          ? args.originSession
+          : (args.sessionId ? String(args.sessionId).trim() : null)
+
+        const payload = validateCreatePayload(state, {
+          id: args.id,
+          title: args.title,
+          summary: args.summary ?? '',
+          userQuote: aggregatedQuote,
+          parentId,
+          belongsTo: parentId,
+          dependsOn: args.dependsOn ?? [],
+          relatesTo: args.relatesTo ?? [],
+          status,
+          icon: args.icon || 'spark',
+          originSession,
+        })
+
+        const events = [{ type: 'node.created', payload }]
+        for (const child of children) {
+          events.push({
+            type: 'node.updated',
+            payload: {
+              id: child.id,
+              parentId: payload.id,
+              belongsTo: payload.id,
+            },
+          })
+        }
+        return {
+          events,
+          resultSummary: {
+            nodeId: payload.id,
+            title: payload.title,
+            parentId: payload.parentId,
+            childIds,
+            status: payload.status,
+          },
+        }
+      })
+      return { ok: true, action, ...res }
+    }
+
+    if (action === 'merge') {
+      const sourceId = String(args.sourceId ?? args.fromId ?? '').trim()
+      const targetId = String(args.targetId ?? args.intoId ?? '').trim()
+      if (!sourceId || !targetId) {
+        throw new IntentTreeError('INVALID_INPUT', 'merge requires both sourceId and targetId')
+      }
+      if (sourceId === targetId) {
+        throw new IntentTreeError('DEPENDENCY_SELF', `Cannot merge node "${sourceId}" into itself`)
+      }
+      const res = await this._mutate(workspacePath, baseOpts, (state) => {
+        const source = assertNodeExists(state, sourceId)
+        const target = assertNodeExists(state, targetId)
+        if (source.archivedReason) {
+          throw new IntentTreeError('INVALID_INPUT', `Source node "${sourceId}" is already archived`)
+        }
+        if (target.archivedReason) {
+          throw new IntentTreeError('INVALID_INPUT', `Target node "${targetId}" is already archived`)
+        }
+        assertExpectedEpoch(target, args.expectedEpoch)
+
+        const events = []
+        const reparentedChildIds = []
+        const migratedRefNodeIds = []
+
+        // Check if target is currently a descendant of source; if so, lift target to source.parentId first
+        let targetUnderSource = false
+        let curAncestor = target.parentId
+        const ancestorSeen = new Set()
+        while (curAncestor && !ancestorSeen.has(curAncestor)) {
+          if (curAncestor === sourceId) {
+            targetUnderSource = true
+            break
+          }
+          ancestorSeen.add(curAncestor)
+          curAncestor = state.nodesById.get(curAncestor)?.parentId ?? null
+        }
+
+        // Helper to test whether candidateDep transitively depends on nodeId (to prevent introducing cycles during merge)
+        const dependsReach = (startId, goalId) => {
+          const stack = [startId]
+          const visited = new Set()
+          while (stack.length > 0) {
+            const cur = stack.pop()
+            if (cur === goalId) return true
+            if (visited.has(cur)) continue
+            visited.add(cur)
+            const curNode = state.nodesById.get(cur)
+            for (const d of curNode?.dependsOn ?? []) {
+              if (d !== sourceId) stack.push(d)
+            }
+          }
+          return false
+        }
+
+        // 1. Reparent source's active direct children to targetId
+        for (const n of state.nodesById.values()) {
+          if (n.archivedReason || n.id === sourceId || n.id === targetId) continue
+          if (n.parentId === sourceId) {
+            events.push({
+              type: 'node.updated',
+              payload: { id: n.id, parentId: targetId, belongsTo: targetId },
+            })
+            reparentedChildIds.push(n.id)
+          }
+        }
+
+        // 2. Migrate inbound dependsOn / relatesTo pointing at sourceId -> targetId (deduped, no self, no cycle)
+        for (const n of state.nodesById.values()) {
+          if (n.archivedReason || n.id === sourceId || n.id === targetId) continue
+          const patch = { id: n.id }
+          let changed = false
+          if (Array.isArray(n.dependsOn) && n.dependsOn.includes(sourceId)) {
+            const nextDeps = []
+            const seen = new Set()
+            for (const depId of n.dependsOn) {
+              const mapped = depId === sourceId ? targetId : depId
+              if (mapped === n.id || seen.has(mapped)) continue
+              if (mapped === targetId && dependsReach(targetId, n.id)) continue
+              seen.add(mapped)
+              nextDeps.push(mapped)
+            }
+            patch.dependsOn = nextDeps
+            changed = true
+          }
+          if (Array.isArray(n.relatesTo) && n.relatesTo.includes(sourceId)) {
+            const nextRels = []
+            const seen = new Set()
+            for (const relId of n.relatesTo) {
+              const mapped = relId === sourceId ? targetId : relId
+              if (mapped === n.id || seen.has(mapped)) continue
+              seen.add(mapped)
+              nextRels.push(mapped)
+            }
+            patch.relatesTo = nextRels
+            changed = true
+          }
+          if (changed) {
+            events.push({ type: 'node.updated', payload: patch })
+            migratedRefNodeIds.push(n.id)
+          }
+        }
+
+        // 3. Update targetId: preserve immutable target.userQuote, append source's quote(s) into mergedQuotes, clean refs
+        const nextMergedQuotes = Array.isArray(target.mergedQuotes) ? [...target.mergedQuotes] : []
+        const addQuote = (q) => {
+          const clean = typeof q === 'string' ? q.trim() : ''
+          if (!clean) return
+          if (clean === (target.userQuote || '').trim()) return
+          if (!nextMergedQuotes.includes(clean)) nextMergedQuotes.push(clean)
+        }
+        addQuote(source.userQuote)
+        for (const sq of source.mergedQuotes ?? []) addQuote(sq)
+
+        const targetPatch = {
+          id: targetId,
+          mergedQuotes: nextMergedQuotes,
+        }
+        if (targetUnderSource) {
+          const liftedParent = source.parentId && source.parentId !== targetId ? source.parentId : null
+          targetPatch.parentId = liftedParent
+          targetPatch.belongsTo = liftedParent
+        }
+        if (args.title !== undefined && String(args.title).trim()) {
+          targetPatch.title = normalizeText(args.title, { maxLen: 40, field: 'title', required: true })
+        }
+        if (args.summary !== undefined) {
+          targetPatch.summary = normalizeText(args.summary, { maxLen: 400 })
+        }
+        if (Array.isArray(target.dependsOn) && target.dependsOn.includes(sourceId)) {
+          targetPatch.dependsOn = target.dependsOn.filter(d => d !== sourceId)
+        }
+        const mergedRelSet = new Set((target.relatesTo ?? []).filter(r => r !== sourceId && r !== targetId))
+        for (const sr of source.relatesTo ?? []) {
+          if (sr !== sourceId && sr !== targetId && state.nodesById.has(sr) && !state.nodesById.get(sr).archivedReason) {
+            mergedRelSet.add(sr)
+          }
+        }
+        if (
+          mergedRelSet.size !== (target.relatesTo ?? []).length ||
+          (target.relatesTo ?? []).includes(sourceId)
+        ) {
+          targetPatch.relatesTo = Array.from(mergedRelSet)
+        }
+        events.push({ type: 'node.updated', payload: targetPatch })
+
+        // 4. Archive sourceId with archivedReason: 'merged'
+        const mergeReasonNote = args.reason
+          ? normalizeText(args.reason, { maxLen: 240 })
+          : `已合并入「${targetPatch.title || target.title}」(${targetId})`
+        events.push({
+          type: 'node.archived',
+          payload: {
+            id: sourceId,
+            reason: 'merged',
+            mergedInto: targetId,
+            summary: mergeReasonNote,
+            waiveDownstream: true,
+          },
+        })
+
+        return {
+          events,
+          resultSummary: {
+            sourceId,
+            targetId,
+            archivedReason: 'merged',
+            reparentedChildIds,
+            migratedRefNodeIds,
+            mergedQuotesCount: nextMergedQuotes.length,
+          },
+        }
+      })
+      return { ok: true, action, ...res }
+    }
+
+    if (action === 'anchor_open') {
+      const openId = String(args.openId ?? args.id ?? '').trim()
+      if (!openId) {
+        throw new IntentTreeError('INVALID_INPUT', 'anchor_open requires openId (or id)')
+      }
+      const rawAnchor = args.anchorNodeId
+      const cleanAnchor = rawAnchor === null || rawAnchor === undefined || String(rawAnchor).trim() === ''
+        ? null
+        : String(rawAnchor).trim()
+
+      const res = await this._mutate(workspacePath, baseOpts, (state) => {
+        const hasLedgerOpen = state.openById.has(openId)
+        if (!hasLedgerOpen) {
+          // Also allow anchoring disk-scanned open items if present in current snapshot
+          const snap = buildSnapshot(state)
+          const existsInSnap = (snap.open ?? []).some(o => o.id === openId)
+          if (!existsInSnap) {
+            throw new IntentTreeError('UNKNOWN_OPEN', `Open idea "${openId}" not found in this workspace`)
+          }
+        }
+        if (cleanAnchor) {
+          const anchorNode = assertNodeExists(state, cleanAnchor)
+          if (anchorNode.archivedReason) {
+            throw new IntentTreeError('INVALID_INPUT', `Cannot anchor open idea to archived node "${cleanAnchor}"`)
+          }
+        }
+        return {
+          event: {
+            type: 'open.anchored',
+            payload: {
+              openId,
+              anchorNodeId: cleanAnchor,
+            },
+          },
+          resultSummary: { openId, anchorNodeId: cleanAnchor },
+        }
+      })
+      return { ok: true, action, ...res }
+    }
+
+    if (action === 'assign') {
+      const res = await this._mutate(workspacePath, baseOpts, (state) => {
+        const node = assertNodeExists(state, args.id)
+        assertExpectedEpoch(node, args.expectedEpoch)
+        const holder = normalizeText(args.holder ?? actor, { maxLen: 80, field: 'holder', required: true })
+        const status = args.status ? normalizeNodeStatus(args.status) : (node.status === 'debt' ? 'running' : node.status)
+        if (status === 'accepted') {
+          throw new IntentTreeError('INVALID_INPUT', 'Use action="finish" to mark a node accepted')
+        }
+        const assignPayload = {
+          id: node.id,
+          holder,
+          holderLabel: args.holderLabel ? normalizeText(args.holderLabel, { maxLen: 60 }) : `${holder} 施工中`,
+          status,
+        }
+        if (args.decisionQuestion !== undefined || args.question !== undefined) {
+          const dq = normalizeText(args.decisionQuestion ?? args.question ?? '', { maxLen: 240 })
+          assignPayload.decisionQuestion = dq
+          if (status === 'needs_decision') assignPayload.needsDecision = dq || node.summary || node.title
+        } else if (status === 'needs_decision') {
+          assignPayload.needsDecision = normalizeText(args.needsDecision ?? node.decisionQuestion ?? node.needsDecision ?? node.summary ?? node.title, { maxLen: 240 })
+        }
+        if (args.decisionOptions !== undefined) {
+          assignPayload.decisionOptions = normalizeDecisionOptions(args.decisionOptions)
+        }
+        return {
+          event: {
+            type: 'node.assigned',
+            payload: assignPayload,
+          },
+          resultSummary: { nodeId: node.id, holder, status },
+        }
+      })
+      return { ok: true, action, ...res }
+    }
+
+    if (action === 'split') {
+      const tasks = Array.isArray(args.tasks) ? args.tasks : []
+      if (tasks.length === 0) {
+        throw new IntentTreeError('INVALID_INPUT', 'split requires a non-empty tasks[] array')
+      }
+      const res = await this._mutate(workspacePath, baseOpts, (state) => {
+        const parent = assertNodeExists(state, args.id || args.parentId)
+        assertExpectedEpoch(parent, args.expectedEpoch)
+        const events = []
+        const createdIds = []
+        const shadowNodes = new Map(state.nodesById)
+
+        for (const item of tasks) {
+          const entry = typeof item === 'string' ? { title: item } : item
+          const payload = validateCreatePayload(
+            { nodesById: shadowNodes },
+            {
+              ...entry,
+              parentId: parent.id,
+              belongsTo: parent.id,
+            },
+          )
+          shadowNodes.set(payload.id, { ...payload, dependsOn: payload.dependsOn })
+          events.push({ type: 'node.created', payload })
+          createdIds.push(payload.id)
+        }
+
+        return {
+          events,
+          resultSummary: { parentId: parent.id, createdIds },
+        }
+      })
+      return { ok: true, action, ...res }
+    }
+
+    if (action === 'update') {
+      const res = await this._mutate(workspacePath, baseOpts, (state) => {
+        const node = assertNodeExists(state, args.id)
+        assertExpectedEpoch(node, args.expectedEpoch)
+        const patch = { id: node.id }
+        if (args.title !== undefined) patch.title = normalizeText(args.title, { maxLen: 40, field: 'title', required: true })
+        if (args.summary !== undefined) patch.summary = normalizeText(args.summary, { maxLen: 400 })
+        if (args.icon !== undefined) patch.icon = String(args.icon).trim()
+        if (args.parentId !== undefined) {
+          const nextParentId = validateParent(state.nodesById, node.id, args.parentId)
+          patch.parentId = nextParentId
+          patch.belongsTo = nextParentId
+        }
+        if (args.relatesTo !== undefined) {
+          patch.relatesTo = validateRelatesTo(state.nodesById, node.id, args.relatesTo)
+        }
+        if (args.originSession !== undefined) {
+          patch.originSession = args.originSession ? normalizeText(args.originSession, { maxLen: 120 }) : null
+        }
+        if (args.externalRef !== undefined) patch.externalRef = args.externalRef ? normalizeText(args.externalRef, { maxLen: 160 }) : null
+        if (args.guildTicketId !== undefined) patch.guildTicketId = args.guildTicketId ? normalizeText(args.guildTicketId, { maxLen: 80 }) : null
+        if (args.correctionOld !== undefined) patch.correctionOld = normalizeText(args.correctionOld, { maxLen: 240 })
+        if (args.correctionNew !== undefined) patch.correctionNew = normalizeText(args.correctionNew, { maxLen: 240 })
+        if (args.pinned !== undefined) patch.pinned = Boolean(args.pinned)
+        if (args.restricted !== undefined) patch.restricted = Boolean(args.restricted)
+        if (args.decisionOnly !== undefined) patch.decisionOnly = Boolean(args.decisionOnly)
+        if (args.kind !== undefined) patch.kind = args.kind === 'decision' ? 'decision' : 'task'
+        if (args.dependsOn !== undefined) {
+          patch.dependsOn = validateDependsOn(state.nodesById, node.id, args.dependsOn)
+        }
+        if (args.decisionQuestion !== undefined || args.question !== undefined) {
+          patch.decisionQuestion = normalizeText(args.decisionQuestion ?? args.question ?? '', { maxLen: 240 })
+        }
+        if (args.decisionOptions !== undefined) {
+          patch.decisionOptions = normalizeDecisionOptions(args.decisionOptions)
+        }
+        if (args.status !== undefined) {
+          const nextStatus = normalizeNodeStatus(args.status)
+          if (nextStatus === 'accepted') {
+            throw new IntentTreeError('INVALID_INPUT', 'Use action="finish" (or action="decide" on a decisionOnly gate) to transition a node to accepted')
+          }
+          patch.status = nextStatus
+          if (nextStatus === 'needs_decision') {
+            const explicitQ = patch.decisionQuestion !== undefined
+              ? patch.decisionQuestion
+              : (args.needsDecision !== undefined ? normalizeText(args.needsDecision, { maxLen: 240 }) : '')
+            patch.needsDecision = explicitQ || node.decisionQuestion || node.needsDecision || node.summary || node.title
+          }
+        }
+        if (args.needsDecision !== undefined) {
+          patch.needsDecision = args.needsDecision ? normalizeText(args.needsDecision, { maxLen: 240 }) : null
+          if (patch.decisionQuestion === undefined && args.needsDecision) {
+            patch.decisionQuestion = normalizeText(args.needsDecision, { maxLen: 240 })
+          }
+        }
+        return {
+          event: { type: 'node.updated', payload: patch },
+          resultSummary: { nodeId: node.id },
+        }
+      })
+      return { ok: true, action, ...res }
+    }
+
+    if (action === 'finish') {
+      const res = await this._mutate(workspacePath, baseOpts, (state, meta) => {
+        const node = assertNodeExists(state, args.id)
+        assertExpectedEpoch(node, args.expectedEpoch)
+        const { reply, evidence, handoffPath, verifiedEvidence } = validateFinishInvariants(state, node, {
+          ...args,
+          actor,
+          actorRole,
+        }, meta)
+        return {
+          event: {
+            type: 'node.finished',
+            payload: {
+              id: node.id,
+              status: 'accepted',
+              reply,
+              evidence,
+              handoffPath: handoffPath || node.handoffPath,
+              summary: args.summary ? normalizeText(args.summary, { maxLen: 400 }) : (reply || node.summary),
+            },
+          },
+          resultSummary: { nodeId: node.id, status: 'accepted', verifiedEvidence },
+        }
+      })
+      return { ok: true, action, ...res }
+    }
+
+    if (action === 'decide') {
+      const decideAction = validateDecidePermission({ ...args, actorRole })
+      let decidedNodeSnapshot = null
+      let prevBlockedIds = new Set()
+      let resolvedWorkspacePath = workspacePath
+      let resolvedOptionLabel = ''
+      let resolvedOptionSummary = ''
+      let resolvedEffect = 'approve'
+
+      const res = await this._mutate(workspacePath, baseOpts, (state, meta) => {
+        resolvedWorkspacePath = meta.workspacePath
+        const node = assertNodeExists(state, args.id)
+        assertExpectedEpoch(node, args.expectedEpoch)
+        decidedNodeSnapshot = { ...node }
+        prevBlockedIds = new Set(
+          Array.from(state.nodesById.values())
+            .filter(n => !n.archivedReason && n.status === 'blocked')
+            .map(n => n.id),
+        )
+        const decisionId = shortId('DEC')
+        let optionId = null
+        let optionLabel = ''
+        let optionSummary = ''
+        let effect = 'approve'
+        let defaultRuling = '老板已拍板裁决。'
+
+        if (decideAction === 'option') {
+          const wantedId = String(args.optionId).trim()
+          const matched = (node.decisionOptions ?? []).find(o => o.id === wantedId)
+          if (!matched) {
+            throw new IntentTreeError(
+              'INVALID_INPUT',
+              `Option "${wantedId}" does not exist on node "${node.id}"`,
+              { nodeId: node.id, optionId: wantedId },
+            )
+          }
+          optionId = matched.id
+          optionLabel = matched.label
+          optionSummary = matched.summary || ''
+          effect = matched.effect || 'approve'
+          defaultRuling = optionSummary
+            ? `选定「${optionLabel}」：${optionSummary}`
+            : `选定「${optionLabel}」`
+        } else {
+          const defaultRulings = {
+            approve: '老板拍板：批准按当前方案推进。',
+            revise: '老板拍板：退回重拟方案，请调整并补充差异说明后再提交。',
+            to_open: '老板拍板：暂不设硬约束，转入 90% 开放灵感池并释放下游阻塞。',
+            move_to_open: '老板拍板：暂不设硬约束，转入 90% 开放灵感池并释放下游阻塞。',
+            custom: '老板已拍板裁决。',
+            // Backward-compatible legacy actions
+            approve_unrestricted: '老板拍板：按无限制方案放行推进。',
+            allow_unrestricted: '老板拍板：按无限制方案放行推进。',
+            keep_limit: '老板拍板：保留既有约束并继续推进。',
+            keep_restriction: '老板拍板：保留既有约束并继续推进。',
+          }
+          defaultRuling = defaultRulings[decideAction] || '老板已拍板裁决。'
+          if (decideAction === 'to_open' || decideAction === 'move_to_open') {
+            effect = 'open'
+          } else if (decideAction === 'revise') {
+            effect = 'reject'
+          } else if (args.effect && ['approve', 'defer', 'reject', 'open'].includes(String(args.effect).trim().toLowerCase())) {
+            effect = String(args.effect).trim().toLowerCase()
+          } else {
+            effect = 'approve'
+          }
+        }
+
+        resolvedOptionLabel = optionLabel
+        resolvedOptionSummary = optionSummary
+        resolvedEffect = effect
+
+        const ruling = normalizeText(args.ruling || args.reply || args.summary || defaultRuling, {
+          maxLen: 360,
+          field: 'ruling',
+          required: true,
+        })
+        let openItem = null
+        if (effect === 'open') {
+          const openId = shortId('O')
+          const relPath = writeOpenIdeaFile(meta, {
+            id: openId,
+            title: node.title,
+            text: `${ruling}（原说明：${node.summary || node.title}）`,
+            userQuote: node.userQuote,
+            source: actor,
+          })
+          openItem = {
+            id: openId,
+            title: node.title,
+            text: ruling,
+            userQuote: node.userQuote,
+            anchorNodeId: node.parentId,
+            path: relPath,
+            source: actor,
+            icon: 'iceFire',
+            promotedNodeId: null,
+            createdAt: new Date().toISOString(),
+          }
+        }
+        const targetStatus = args.targetStatus
+          ? normalizeNodeStatus(args.targetStatus)
+          : undefined
+
+        return {
+          event: {
+            type: 'decision.recorded',
+            payload: {
+              decisionId,
+              nodeId: node.id,
+              action: decideAction,
+              choice: decideAction,
+              optionId,
+              optionLabel,
+              optionSummary,
+              effect,
+              ruling,
+              actor,
+              originalQuote: node.userQuote || '',
+              evidence: normalizeText(args.evidence ?? '', { maxLen: 240 }),
+              summary: args.summary ? normalizeText(args.summary, { maxLen: 400 }) : ruling,
+              targetStatus,
+              openItem,
+            },
+          },
+          resultSummary: {
+            decisionId,
+            nodeId: node.id,
+            decideAction,
+            choice: decideAction,
+            optionId,
+            optionLabel,
+            effect,
+            ruling,
+          },
+        }
+      })
+
+      if (res.idempotent || !decidedNodeSnapshot) {
+        return { ok: true, action, ...res }
+      }
+
+      // Identify newly unlocked downstream nodes & ready direct execution children (top-level direction approval)
+      const snapNodes = res.snapshot?.nodes ?? []
+      const updatedTargetNode = snapNodes.find(n => n.id === decidedNodeSnapshot.id) || null
+      const nextStatus = updatedTargetNode?.status || (resolvedEffect === 'open' ? 'archived' : 'running')
+      const unlockedNodes = snapNodes.filter(
+        n => prevBlockedIds.has(n.id) && n.status !== 'blocked',
+      )
+      const isTopRootApprove = !decidedNodeSnapshot.parentId && resolvedEffect === 'approve'
+      const readyChildNodes = isTopRootApprove
+        ? snapNodes.filter(
+            n => n.parentId === decidedNodeSnapshot.id &&
+              n.status !== 'blocked' &&
+              n.status !== 'needs_decision' &&
+              n.status !== 'accepted',
+          )
+        : []
+      const sessionTargets = new Map()
+      const addTarget = (sid, nodeId, role) => {
+        if (!isDispatchableSessionId(sid)) return
+        const clean = sid.trim()
+        if (!sessionTargets.has(clean)) {
+          sessionTargets.set(clean, { sessionId: clean, nodeIds: [], roles: [] })
+        }
+        const entry = sessionTargets.get(clean)
+        if (!entry.nodeIds.includes(nodeId)) entry.nodeIds.push(nodeId)
+        if (!entry.roles.includes(role)) entry.roles.push(role)
+      }
+
+      addTarget(decidedNodeSnapshot.holder, decidedNodeSnapshot.id, 'target')
+      for (const un of unlockedNodes) {
+        addTarget(un.holder, un.id, 'unlocked_downstream')
+      }
+      for (const rc of readyChildNodes) {
+        addTarget(rc.holder, rc.id, 'ready_child')
+      }
+
+      let notifyStatus = 'no_holder'
+      let notifiedSessionId = null
+      const notifications = []
+
+      if (sessionTargets.size > 0) {
+        const noticeText = buildDecisionNotificationText({
+          workspacePath: resolvedWorkspacePath,
+          decisionId: res.result.decisionId,
+          node: decidedNodeSnapshot,
+          nextStatus,
+          decideAction,
+          optionLabel: resolvedOptionLabel,
+          optionSummary: resolvedOptionSummary,
+          effect: resolvedEffect,
+          ruling: res.result.ruling,
+          unlockedNodes,
+          readyChildNodes,
+        })
+
+        for (const target of sessionTargets.values()) {
+          const delivery = await this._notifySession(target.sessionId, noticeText, {
+            decisionId: res.result.decisionId,
+            nodeId: decidedNodeSnapshot.id,
+            nodeIds: target.nodeIds,
+            workspacePath: resolvedWorkspacePath,
+          })
+          notifications.push({
+            sessionId: target.sessionId,
+            nodeIds: target.nodeIds,
+            roles: target.roles,
+            status: delivery.status,
+            ...(delivery.reason ? { reason: delivery.reason } : {}),
+          })
+        }
+
+        const firstNotified = notifications.find(n => n.status === 'notified')
+        if (firstNotified) {
+          notifyStatus = 'notified'
+          notifiedSessionId = firstNotified.sessionId
+        } else {
+          notifyStatus = 'session_inactive'
+          notifiedSessionId = notifications[0]?.sessionId ?? null
+        }
+      }
+
+      const notifiedRes = await this._mutate(
+        workspacePath,
+        { actor },
+        () => ({
+          event: {
+            type: 'decision.notified',
+            payload: {
+              decisionId: res.result.decisionId,
+              nodeId: decidedNodeSnapshot.id,
+              notifiedSessionId,
+              notifyStatus,
+              notifications,
+            },
+          },
+          resultSummary: {
+            ...res.result,
+            nextStatus,
+            notifiedSessionId,
+            notifyStatus,
+            notifications,
+            unlockedNodeIds: unlockedNodes.map(n => n.id),
+            readyChildNodeIds: readyChildNodes.map(n => n.id),
+          },
+        }),
+      )
+
+      return {
+        ok: true,
+        action,
+        idempotent: false,
+        revision: notifiedRes.revision,
+        notifiedSessionId,
+        notifyStatus,
+        notifications,
+        result: notifiedRes.result,
+        snapshot: notifiedRes.snapshot,
+      }
+    }
+
+    if (action === 'inspect') {
+      let targetNodeSnapshot = null
+      let plannedInspectionId = null
+      let plannedReportPath = null
+      let plannedAbsReportPath = null
+      let resolvedWorkspacePath = workspacePath
+      let plannedInspector = null
+      let plannedRequestedBy = null
+      let plannedScope = null
+
+      // Step 1: Atomically persist a `pending` inspection ticket (NEVER write fake report or mark completed)
+      const createdRes = await this._mutate(workspacePath, baseOpts, (state, meta) => {
+        resolvedWorkspacePath = meta.workspacePath
+        const node = assertNodeExists(state, args.id)
+        const { inspector, requestedBy } = validateInspectPermission(node, {
+          ...args,
+          actor,
+          actorRole,
+        })
+        const inspectionId = shortId('INSP')
+        const scope = normalizeText(
+          args.scope || '核查目标范围守恒、前置依赖、老板原话锚点与未授权限制',
+          { maxLen: 240 },
+        )
+        const reportPath = resolveInspectionReportPath(meta, { inspectionId, nodeId: node.id })
+        targetNodeSnapshot = { ...node }
+        plannedInspectionId = inspectionId
+        plannedReportPath = reportPath
+        plannedAbsReportPath = path.join(meta.workspacePath, reportPath)
+        plannedInspector = inspector
+        plannedRequestedBy = requestedBy
+        plannedScope = scope
+
+        return {
+          event: {
+            type: 'inspection.created',
+            payload: {
+              inspectionId,
+              nodeId: node.id,
+              inspector,
+              inspectorSessionId: null,
+              requestedBy,
+              scope,
+              summary: '已创建独立督察单，正在派驻只读督察会话…',
+              reportPath,
+              status: 'pending',
+            },
+          },
+          resultSummary: {
+            inspectionId,
+            nodeId: node.id,
+            inspector,
+            inspectorSessionId: null,
+            reportPath,
+            status: 'pending',
+          },
+        }
+      })
+
+      if (createdRes.idempotent || !targetNodeSnapshot) {
+        return { ok: true, action, ...createdRes }
+      }
+
+      // Step 2: Dispatch a brand-new, independent, read-only inspector session through DSH Host
+      try {
+        const dispatched = await this._dispatchInspectorSession({
+          workspacePath: resolvedWorkspacePath,
+          inspectionId: plannedInspectionId,
+          node: targetNodeSnapshot,
+          inspector: plannedInspector,
+          requestedBy: plannedRequestedBy,
+          scope: plannedScope,
+          reportPath: plannedReportPath,
+          absReportPath: plannedAbsReportPath,
+        })
+
+        const inspectorSessionId = dispatched?.inspectorSessionId ? String(dispatched.inspectorSessionId).trim() : ''
+        if (!inspectorSessionId) {
+          throw new IntentTreeError(
+            'INSPECTOR_DISPATCH_UNAVAILABLE',
+            '督察会话调度未返回有效 inspectorSessionId',
+          )
+        }
+
+        const updatedRes = await this._mutate(
+          workspacePath,
+          { actor },
+          () => ({
+            event: {
+              type: 'inspection.updated',
+              payload: {
+                inspectionId: plannedInspectionId,
+                status: 'pending',
+                inspectorSessionId,
+                dispatchedAt: new Date().toISOString(),
+                summary: `独立督察猫会话（${inspectorSessionId}）已启动，只读巡检中…`,
+              },
+            },
+            resultSummary: {
+              inspectionId: plannedInspectionId,
+              nodeId: targetNodeSnapshot.id,
+              inspector: plannedInspector,
+              inspectorSessionId,
+              reportPath: plannedReportPath,
+              status: 'pending',
+            },
+          }),
+        )
+
+        return { ok: true, action, ...updatedRes }
+      } catch (err) {
+        const errorCode = err?.code || 'INSPECTOR_DISPATCH_UNAVAILABLE'
+        const errorMessage = err instanceof Error ? err.message : String(err)
+
+        // Honestly mark inspection as `failed` — NEVER fabricate a report or mark `completed`!
+        const failedRes = await this._mutate(
+          workspacePath,
+          { actor },
+          () => ({
+            event: {
+              type: 'inspection.updated',
+              payload: {
+                inspectionId: plannedInspectionId,
+                status: 'failed',
+                errorCode,
+                errorMessage,
+                summary: `独立督察调度失败（${errorCode}）：${errorMessage}`,
+              },
+            },
+            resultSummary: {
+              inspectionId: plannedInspectionId,
+              nodeId: targetNodeSnapshot.id,
+              status: 'failed',
+              errorCode,
+              errorMessage,
+            },
+          }),
+        )
+
+        throw new IntentTreeError(
+          errorCode === 'FORBIDDEN_SELF_INSPECT' ? 'FORBIDDEN_SELF_INSPECT' : 'INSPECTOR_DISPATCH_UNAVAILABLE',
+          errorMessage,
+          {
+            inspectionId: plannedInspectionId,
+            nodeId: targetNodeSnapshot.id,
+            status: 'failed',
+            reportPath: plannedReportPath,
+            revision: failedRes.revision,
+          },
+        )
+      }
+    }
+
+    if (action === 'complete_inspect') {
+      const inspectionId = String(args.inspectionId || args.id || '').trim()
+      if (!inspectionId) {
+        throw new IntentTreeError('INVALID_INPUT', 'complete_inspect requires inspectionId')
+      }
+      const nextStatus = String(args.status || 'completed').trim()
+      if (nextStatus !== 'completed' && nextStatus !== 'failed') {
+        throw new IntentTreeError('INVALID_INPUT', `complete_inspect status must be "completed" or "failed", got "${nextStatus}"`)
+      }
+
+      const res = await this._mutate(workspacePath, baseOpts, (state, meta) => {
+        const insp = state.inspectionsById.get(inspectionId)
+        if (!insp) {
+          throw new IntentTreeError('UNKNOWN_INSPECTION', `Inspection "${inspectionId}" not found in this workspace`)
+        }
+        const node = state.nodesById.get(insp.nodeId)
+        const isBoss = actorRole === 'user' || actorRole === 'boss'
+
+        if (!isBoss) {
+          if (node?.holder && actor === node.holder && actor !== insp.inspectorSessionId) {
+            throw new IntentTreeError(
+              'FORBIDDEN_SELF_INSPECT',
+              `禁止被审节点持票人「${node.holder}」代督察猫回写 complete_inspect`,
+              { inspectionId, nodeId: insp.nodeId, actor },
+            )
+          }
+          if (insp.inspectorSessionId && actor && actor !== insp.inspectorSessionId) {
+            throw new IntentTreeError(
+              'FORBIDDEN_INSPECT_COMPLETE',
+              `督察单 ${inspectionId} 仅允许独立督察会话 ${insp.inspectorSessionId} 回写，拒绝 ${actor}`,
+              { inspectionId, expectedSessionId: insp.inspectorSessionId, actor },
+            )
+          }
+        }
+
+        const reportPathCandidate = args.reportPath ?? args.path ?? insp.reportPath
+        let finalReportPath = insp.reportPath
+        if (nextStatus === 'completed') {
+          const checked = verifyInspectionReportFile(meta, reportPathCandidate)
+          finalReportPath = checked.relPath
+        } else if (reportPathCandidate) {
+          finalReportPath = String(reportPathCandidate).trim()
+        }
+
+        const summary = normalizeText(
+          args.summary ?? args.reply ?? (nextStatus === 'completed' ? '独立督察已完成并落盘报告' : '独立督察未通过或中断'),
+          { maxLen: 400, field: 'summary', required: true },
+        )
+        const verdict = args.verdict ? normalizeText(args.verdict, { maxLen: 40 }) : null
+
+        return {
+          event: {
+            type: 'inspection.updated',
+            payload: {
+              inspectionId,
+              status: nextStatus,
+              reportPath: finalReportPath,
+              summary,
+              verdict,
+              completedAt: new Date().toISOString(),
+              completedBy: actor,
+              ...(nextStatus === 'failed' && args.errorMessage
+                ? { errorMessage: normalizeText(args.errorMessage, { maxLen: 240 }) }
+                : {}),
+            },
+          },
+          resultSummary: {
+            inspectionId,
+            nodeId: insp.nodeId,
+            status: nextStatus,
+            reportPath: finalReportPath,
+            summary,
+            verdict,
+            inspectorSessionId: insp.inspectorSessionId,
+          },
+        }
+      })
+      return { ok: true, action, ...res }
+    }
+
+    if (action === 'handoff') {
+      const res = await this._mutate(workspacePath, baseOpts, (state) => {
+        const node = assertNodeExists(state, args.id)
+        assertExpectedEpoch(node, args.expectedEpoch)
+        const rawPath = String(args.handoffPath ?? args.path ?? '').trim()
+        if (!rawPath) {
+          throw new IntentTreeError('INVALID_INPUT', 'handoff requires a file path (handoffPath or path)')
+        }
+        if (rawPath.includes('\n') || rawPath.length > 260) {
+          throw new IntentTreeError('INVALID_INPUT', 'handoffPath must be a concise file path, not file contents')
+        }
+        const relPath = path.isAbsolute(rawPath)
+          ? path.relative(ensureWorkspaceLedger(workspacePath).workspacePath, rawPath)
+          : rawPath
+        const summary = normalizeText(args.summary ?? args.reply ?? '', { maxLen: 320 })
+        const evidence = normalizeText(args.evidence ?? '', { maxLen: 240 })
+        return {
+          event: {
+            type: 'handoff.recorded',
+            payload: {
+              id: node.id,
+              handoffPath: relPath,
+              summary,
+              evidence,
+            },
+          },
+          resultSummary: { nodeId: node.id, handoffPath: relPath },
+        }
+      })
+      return { ok: true, action, ...res }
+    }
+
+    if (action === 'promote_open') {
+      const res = await this._mutate(workspacePath, baseOpts, (state) => {
+        const openId = String(args.openId || args.id || '').trim()
+        if (!openId) throw new IntentTreeError('INVALID_INPUT', 'openId is required')
+        const openItem = state.openById.get(openId)
+        if (!openItem) {
+          throw new IntentTreeError('UNKNOWN_OPEN', `Open idea "${openId}" not found in ledger`)
+        }
+        const newNodeId = shortId('N')
+        const parentId = args.parentId !== undefined
+          ? args.parentId
+          : (openItem.anchorNodeId && state.nodesById.has(openItem.anchorNodeId) ? openItem.anchorNodeId : null)
+        const payload = validateCreatePayload(state, {
+          id: newNodeId,
+          title: args.title || openItem.title,
+          summary: args.summary || `已由开放灵感转入正式欠账槽：${openItem.text}`,
+          userQuote: openItem.userQuote || '',
+          parentId,
+          status: 'debt',
+          icon: openItem.icon || 'spark',
+          holderLabel: '已转入正式欠账槽',
+        })
+        return {
+          events: [
+            { type: 'node.created', payload },
+            { type: 'open.promoted', payload: { openId, nodeId: newNodeId } },
+          ],
+          resultSummary: { openId, nodeId: newNodeId },
+        }
+      })
+      return { ok: true, action, ...res }
+    }
+
+    if (action === 'archive') {
+      const reason = validateArchiveReason(args.reason || args.archivedReason)
+      const res = await this._mutate(workspacePath, baseOpts, (state) => {
+        const node = assertNodeExists(state, args.id)
+        assertExpectedEpoch(node, args.expectedEpoch)
+        return {
+          event: {
+            type: 'node.archived',
+            payload: {
+              id: node.id,
+              reason,
+              summary: args.summary ? normalizeText(args.summary, { maxLen: 360 }) : node.summary,
+              waiveDownstream: Boolean(args.waiveDownstream),
+            },
+          },
+          resultSummary: { nodeId: node.id, archivedReason: reason },
+        }
+      })
+      return { ok: true, action, ...res }
+    }
+
+    if (action === 'seed_demo') {
+      const res = await this._mutate(workspacePath, baseOpts, (state) => {
+        if (state.nodesById.size > 0 && !args.force) {
+          throw new IntentTreeError('INVALID_INPUT', 'Workspace already contains intent-tree nodes; refusing to overwrite with demo seed')
+        }
+        const events = generateDemoSeedEvents()
+        return {
+          events,
+          resultSummary: { seededNodes: events.filter(e => e.type === 'node.created').length },
+        }
+      })
+      return { ok: true, action, ...res }
+    }
+
+    throw new IntentTreeError('INVALID_INPUT', `Unsupported intent_tree action: "${action}"`)
+  }
+}

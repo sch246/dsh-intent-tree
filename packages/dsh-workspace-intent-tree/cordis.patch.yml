@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-workspace-intent-tree
+      name: '@local/dsh-workspace-intent-tree'
+      config: {}

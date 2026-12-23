@@ -1,0 +1,10 @@
+{
+  "name": "dsh-intent-tree-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "pnpm --filter @local/dsh-workspace-intent-tree check && pnpm --filter @local/dsh-guild check",
+    "test": "pnpm --filter @local/dsh-workspace-intent-tree test && pnpm --filter @local/dsh-guild test"
+  }
+}

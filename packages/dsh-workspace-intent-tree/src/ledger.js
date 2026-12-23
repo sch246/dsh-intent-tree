@@ -1,0 +1,2637 @@
+/**
+ * Event-sourced workspace Intent Tree ledger.
+ *
+ * Single source of truth per workspace:
+ *   <workspace>/.intent-tree/
+ *     ledger.events.jsonl   (append-only immutable event log)
+ *     snapshot.json         (rebuilt deterministically from ledger.events.jsonl)
+ *     open/                 (open ideas when workspace has no existing catnest open/)
+ *     reports/              (inspector reports)
+ *
+ * Compatible with existing catnest workspaces:
+ *   If <workspace>/boot.md or <workspace>/.catnest/boot.md exists, reads and appends
+ *   its existing open/ and logs/inbox-*.md rather than creating a second open pool.
+ */
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import {
+  ARCHIVE_REASON_SET,
+  BUILTIN_RULE_ROOTS,
+  BUILTIN_RULE_ROOT_MAP,
+  DECIDE_ACTION_SET,
+  INSPECTION_STATUS_SET,
+  NODE_STATUS_SET,
+  SCHEMA_VERSION,
+  IntentTreeError,
+  cloneRuleRootDef,
+  normalizeDecisionOptions,
+  normalizeHorizonChildrenMode,
+  normalizeNodeStatus,
+  normalizeSnapshotDetail,
+  normalizeText,
+} from './schema.js'
+
+const LOCK_TIMEOUT_MS = 4000
+const STALE_LOCK_MS = 15000
+const MAX_OPEN_SNIPPET = 280
+const MAX_CANON_FILES = 30
+const MAX_CANON_PREVIEW = 1200
+
+function nowIso() {
+  return new Date().toISOString()
+}
+
+function makeShortId(prefix) {
+  return `${prefix}-${randomUUID().slice(0, 8)}`
+}
+
+/**
+ * Resolve canonical workspace identity using fs.realpathSync.
+ */
+export function resolveWorkspaceIdentity(workspacePath) {
+  if (!workspacePath || typeof workspacePath !== 'string' || !workspacePath.trim()) {
+    throw new IntentTreeError('INVALID_INPUT', 'workspace path is required')
+  }
+  const resolvedInput = path.resolve(workspacePath.trim())
+  if (!fs.existsSync(resolvedInput)) {
+    throw new IntentTreeError('UNKNOWN_WORKSPACE', `Workspace directory does not exist: ${resolvedInput}`)
+  }
+  const realPath = fs.realpathSync(resolvedInput)
+  const stat = fs.statSync(realPath)
+  if (!stat.isDirectory()) {
+    throw new IntentTreeError('INVALID_INPUT', `Workspace path is not a directory: ${realPath}`)
+  }
+  const slug = path.basename(realPath).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 28) || 'ws'
+  const hash = createHash('sha256').update(realPath).digest('hex').slice(0, 10)
+  return {
+    workspacePath: realPath,
+    workspaceId: `${slug}-${hash}`,
+    workspaceName: path.basename(realPath) || realPath,
+  }
+}
+
+/**
+ * Detect existing catnest root inside a workspace without mutating it.
+ */
+export function detectCatnestRoot(workspacePath) {
+  const dotCatnestBoot = path.join(workspacePath, '.catnest', 'boot.md')
+  if (fs.existsSync(dotCatnestBoot)) {
+    return path.join(workspacePath, '.catnest')
+  }
+  const rootBoot = path.join(workspacePath, 'boot.md')
+  if (fs.existsSync(rootBoot)) {
+    return workspacePath
+  }
+  return null
+}
+
+/**
+ * Ensure <workspace>/.intent-tree/ exists idempotently. Never copies business source files.
+ */
+export function ensureWorkspaceLedger(workspacePath) {
+  const identity = resolveWorkspaceIdentity(workspacePath)
+  const intentTreeDir = path.join(identity.workspacePath, '.intent-tree')
+  const eventsFile = path.join(intentTreeDir, 'ledger.events.jsonl')
+  const snapshotFile = path.join(intentTreeDir, 'snapshot.json')
+  const reportsDir = path.join(intentTreeDir, 'reports')
+  const lockFile = path.join(intentTreeDir, '.ledger.lock')
+
+  const catnestRoot = detectCatnestRoot(identity.workspacePath)
+  const catnestOpenDir = catnestRoot ? path.join(catnestRoot, 'open') : null
+  const usesCatnestOpen = Boolean(catnestRoot && fs.existsSync(catnestOpenDir))
+  const openDir = usesCatnestOpen ? catnestOpenDir : path.join(intentTreeDir, 'open')
+
+  let initialized = false
+  if (!fs.existsSync(intentTreeDir)) {
+    fs.mkdirSync(intentTreeDir, { recursive: true })
+    initialized = true
+  }
+  if (!fs.existsSync(reportsDir)) {
+    fs.mkdirSync(reportsDir, { recursive: true })
+  }
+  if (!usesCatnestOpen && !fs.existsSync(openDir)) {
+    fs.mkdirSync(openDir, { recursive: true })
+  }
+  if (!fs.existsSync(eventsFile)) {
+    fs.writeFileSync(eventsFile, '', 'utf8')
+    initialized = true
+  }
+
+  return {
+    ...identity,
+    intentTreeDir,
+    eventsFile,
+    snapshotFile,
+    openDir,
+    reportsDir,
+    lockFile,
+    catnestRoot,
+    usesCatnestOpen,
+    initialized,
+  }
+}
+
+async function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+async function withFileLock(lockFile, fn) {
+  const deadline = Date.now() + LOCK_TIMEOUT_MS
+  let fd = null
+  let attempt = 0
+
+  while (true) {
+    try {
+      fd = fs.openSync(lockFile, 'wx')
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, ts: Date.now() }), 'utf8')
+      break
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err
+      // Reclaim stale lock left behind by a crashed process
+      try {
+        const st = fs.statSync(lockFile)
+        if (Date.now() - st.mtimeMs > STALE_LOCK_MS) {
+          fs.unlinkSync(lockFile)
+          continue
+        }
+      } catch {}
+      if (Date.now() >= deadline) {
+        throw new IntentTreeError('LOCK_TIMEOUT', 'Timed out waiting for workspace intent-tree ledger lock')
+      }
+      attempt += 1
+      await sleep(Math.min(80, 10 + attempt * 10))
+    }
+  }
+
+  try {
+    return await fn()
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd) } catch {}
+    }
+    try { fs.unlinkSync(lockFile) } catch {}
+  }
+}
+
+function readEvents(eventsFile) {
+  if (!fs.existsSync(eventsFile)) return []
+  const raw = fs.readFileSync(eventsFile, 'utf8')
+  if (!raw.trim()) return []
+  const events = []
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    try {
+      events.push(JSON.parse(trimmed))
+    } catch {
+      // Ignore torn trailing line if any; valid JSON lines remain intact
+    }
+  }
+  return events
+}
+
+function appendEvent(eventsFile, event) {
+  fs.appendFileSync(eventsFile, `${JSON.stringify(event)}\n`, 'utf8')
+}
+
+function atomicWriteJson(filePath, data) {
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID().slice(0, 6)}.tmp`
+  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
+  fs.renameSync(tmpPath, filePath)
+}
+
+/**
+ * Validate dependsOn edges: same-workspace existing nodes, no self-edge, no duplicates, no cycles.
+ */
+export function validateDependsOn(nodesById, nodeId, dependsOn) {
+  if (!Array.isArray(dependsOn)) {
+    throw new IntentTreeError('INVALID_INPUT', 'dependsOn must be an array of node IDs')
+  }
+  const seen = new Set()
+  const cleaned = []
+  for (const rawDep of dependsOn) {
+    const depId = String(rawDep ?? '').trim()
+    if (!depId) continue
+    if (depId === nodeId) {
+      throw new IntentTreeError('DEPENDENCY_SELF', `Node "${nodeId}" cannot depend on itself`)
+    }
+    if (seen.has(depId)) {
+      throw new IntentTreeError('DEPENDENCY_DUPLICATE', `Duplicate dependency "${depId}" on node "${nodeId}"`)
+    }
+    if (!nodesById.has(depId)) {
+      throw new IntentTreeError('DEPENDENCY_MISSING', `Dependency "${depId}" does not exist in this workspace`)
+    }
+    seen.add(depId)
+    cleaned.push(depId)
+  }
+
+  // Cycle detection: if adding edges (dep -> nodeId) makes nodeId reachable from itself, reject.
+  // Equivalently, walking upstream from each depId via existing dependsOn must not reach nodeId.
+  const visiting = new Set()
+  const visited = new Set()
+  const reachesNode = (curId) => {
+    if (curId === nodeId) return true
+    if (visited.has(curId)) return false
+    if (visiting.has(curId)) return false
+    visiting.add(curId)
+    const curNode = nodesById.get(curId)
+    if (curNode) {
+      for (const nextDep of curNode.dependsOn ?? []) {
+        if (reachesNode(nextDep)) return true
+      }
+    }
+    visiting.delete(curId)
+    visited.add(curId)
+    return false
+  }
+
+  for (const depId of cleaned) {
+    if (reachesNode(depId)) {
+      throw new IntentTreeError(
+        'DEPENDENCY_CYCLE',
+        `Adding dependency "${depId}" -> "${nodeId}" would introduce a cycle`,
+        { nodeId, depId },
+      )
+    }
+  }
+
+  return cleaned
+}
+
+/**
+ * Validate relatesTo soft-relation edges: same-workspace existing nodes, deduped, never self, never blocks.
+ */
+export function validateRelatesTo(nodesById, nodeId, relatesTo) {
+  if (relatesTo === undefined || relatesTo === null) return []
+  if (!Array.isArray(relatesTo)) {
+    throw new IntentTreeError('INVALID_INPUT', 'relatesTo must be an array of node IDs')
+  }
+  const seen = new Set()
+  const cleaned = []
+  for (const rawRel of relatesTo) {
+    const relId = String(rawRel ?? '').trim()
+    if (!relId || relId === nodeId) continue
+    if (seen.has(relId)) continue
+    if (!nodesById.has(relId)) {
+      throw new IntentTreeError('DEPENDENCY_MISSING', `Related node "${relId}" does not exist in this workspace`)
+    }
+    seen.add(relId)
+    cleaned.push(relId)
+  }
+  return cleaned
+}
+
+/**
+ * Check if adding parentId -> nodeId would create a parent-child cycle.
+ */
+export function validateParent(nodesById, nodeId, parentId) {
+  if (parentId === null || parentId === undefined || parentId === '') return null
+  const pid = String(parentId).trim()
+  if (pid === nodeId) {
+    throw new IntentTreeError('DEPENDENCY_SELF', `Node "${nodeId}" cannot be its own parent`)
+  }
+  if (!nodesById.has(pid)) {
+    throw new IntentTreeError('UNKNOWN_NODE', `Parent node "${pid}" does not exist in this workspace`)
+  }
+  let cursor = pid
+  const seen = new Set([nodeId])
+  while (cursor) {
+    if (seen.has(cursor)) {
+      throw new IntentTreeError('DEPENDENCY_CYCLE', `Parent link "${pid}" -> "${nodeId}" creates a hierarchy cycle`)
+    }
+    seen.add(cursor)
+    cursor = nodesById.get(cursor)?.parentId ?? null
+  }
+  return pid
+}
+
+export function isDecisionOnlyNode(node) {
+  return Boolean(node && (node.decisionOnly === true || node.kind === 'decision'))
+}
+
+export function resolveNodeDecisionQuestion(node) {
+  if (!node) return ''
+  const dq = typeof node.decisionQuestion === 'string' ? node.decisionQuestion.trim() : ''
+  if (dq) return dq
+  const nd = typeof node.needsDecision === 'string' ? node.needsDecision.trim() : ''
+  if (nd) return nd
+  return ''
+}
+
+export function isDependencySatisfied(dep, dependentNode = null) {
+  if (!dep) return true
+  if (dep.status === 'accepted' || dep.waivedForDownstream) return true
+  // Top-level root direction approval unblocks direct child execution slices that depended on root decision
+  if (
+    dep.parentId === null &&
+    dep.decisionApproved === true &&
+    dep.status === 'running' &&
+    dependentNode &&
+    dependentNode.parentId === dep.id
+  ) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Recompute automatic dependency-lock status for all active (non-archived) nodes.
+ * - If any active dependsOn is not satisfied, node is locked ('blocked').
+ * - Once all dependsOn are satisfied, a dependency-locked node automatically unlocks back to its readyStatus.
+ */
+function recomputeDependencyLocks(nodesById, timestamp) {
+  const unlockedIds = []
+  for (const node of nodesById.values()) {
+    if (node.archivedReason) continue
+    const unmet = []
+    for (const depId of node.dependsOn ?? []) {
+      const dep = nodesById.get(depId)
+      if (!dep) continue
+      if (isDependencySatisfied(dep, node)) continue
+      unmet.push(depId)
+    }
+
+    node.unmetDependencies = unmet
+    if (unmet.length > 0) {
+      if (node.status !== 'blocked') {
+        node.readyStatus = node.status === 'accepted' ? 'debt' : node.status
+        node.status = 'blocked'
+        node.updatedAt = timestamp || node.updatedAt
+      }
+      node.lockedByDeps = true
+    } else if (node.lockedByDeps) {
+      node.lockedByDeps = false
+      if (node.status === 'blocked') {
+        const nextStatus = node.readyStatus && node.readyStatus !== 'blocked' ? node.readyStatus : 'debt'
+        node.status = nextStatus
+        node.unlockedAt = timestamp || nowIso()
+        node.updatedAt = node.unlockedAt
+        unlockedIds.push(node.id)
+      }
+    }
+  }
+  return unlockedIds
+}
+
+/**
+ * Replay all events deterministically into in-memory state.
+ */
+export function replayEvents(meta, events) {
+  const nodesById = new Map()
+  const openById = new Map()
+  const openAnchorsById = new Map()
+  const ruleRootOverridesById = new Map()
+  const deletedRuleRootIds = new Set()
+  const decisions = []
+  const decisionsById = new Map()
+  const inspections = []
+  const inspectionsById = new Map()
+  const idempotencyResults = new Map()
+  let revision = 0
+
+  for (const ev of events) {
+    if (!ev || typeof ev !== 'object') continue
+    revision = typeof ev.revision === 'number' ? ev.revision : revision + 1
+    const p = ev.payload ?? {}
+    const ts = ev.timestamp || nowIso()
+
+    if (ev.type === 'node.created') {
+      const legacyNeedsDecision = typeof p.needsDecision === 'string' ? p.needsDecision.trim() : ''
+      const initialQuestion = typeof p.decisionQuestion === 'string' && p.decisionQuestion.trim()
+        ? p.decisionQuestion
+        : (p.decisionQuestion === undefined && legacyNeedsDecision ? legacyNeedsDecision : '')
+      const node = {
+        id: p.id,
+        title: p.title,
+        summary: p.summary || '',
+        userQuote: p.userQuote || '',
+        parentId: p.parentId ?? null,
+        belongsTo: p.belongsTo ?? p.parentId ?? null,
+        dependsOn: Array.isArray(p.dependsOn) ? [...p.dependsOn] : [],
+        relatesTo: Array.isArray(p.relatesTo) ? [...p.relatesTo] : [],
+        originSession: p.originSession ?? null,
+        mergedQuotes: Array.isArray(p.mergedQuotes) ? [...p.mergedQuotes] : [],
+        externalRef: p.externalRef || null,
+        guildTicketId: p.guildTicketId || null,
+        kind: p.kind === 'decision' ? 'decision' : (p.kind || 'task'),
+        decisionOnly: Boolean(p.decisionOnly || p.kind === 'decision'),
+        status: p.status || 'debt',
+        readyStatus: p.status && p.status !== 'blocked' ? p.status : 'debt',
+        lockedByDeps: false,
+        unmetDependencies: [],
+        icon: p.icon || 'spark',
+        holder: p.holder ?? null,
+        holderLabel: p.holderLabel || '',
+        epoch: typeof p.epoch === 'number' ? p.epoch : 1,
+        needsDecision: p.needsDecision ?? null,
+        decisionQuestion: initialQuestion,
+        decisionOptions: Array.isArray(p.decisionOptions) ? p.decisionOptions.map(o => ({ ...o })) : [],
+        decisionApproved: Boolean(p.decisionApproved),
+        correctionOld: p.correctionOld || '',
+        correctionNew: p.correctionNew || '',
+        handoffPath: p.handoffPath ?? null,
+        handoffSummary: p.handoffSummary || '',
+        evidence: p.evidence || '',
+        reply: p.reply || '',
+        pinned: Boolean(p.pinned),
+        restricted: Boolean(p.restricted),
+        restrictionApproved: Boolean(p.restrictionApproved),
+        waivedForDownstream: false,
+        archivedReason: null,
+        archivedAt: null,
+        latestDecision: null,
+        lastDecision: null,
+        inspections: [],
+        createdAt: ts,
+        updatedAt: ts,
+      }
+      nodesById.set(node.id, node)
+      recomputeDependencyLocks(nodesById, ts)
+    } else if (ev.type === 'node.assigned') {
+      const node = nodesById.get(p.id)
+      if (node) {
+        node.holder = p.holder ?? node.holder
+        if (p.holderLabel !== undefined) node.holderLabel = p.holderLabel
+        if (p.needsDecision !== undefined) node.needsDecision = p.needsDecision
+        if (p.decisionQuestion !== undefined) {
+          node.decisionQuestion = p.decisionQuestion
+        } else if (typeof p.needsDecision === 'string' && p.needsDecision.trim()) {
+          node.decisionQuestion = p.needsDecision.trim()
+        }
+        if (Array.isArray(p.decisionOptions)) node.decisionOptions = p.decisionOptions.map(o => ({ ...o }))
+        if (p.status) {
+          node.status = p.status
+          if (p.status !== 'blocked') node.readyStatus = p.status
+          if (p.status === 'needs_decision') node.decisionApproved = false
+        }
+        node.epoch += 1
+        node.updatedAt = ts
+        recomputeDependencyLocks(nodesById, ts)
+      }
+    } else if (ev.type === 'node.updated') {
+      const node = nodesById.get(p.id)
+      if (node) {
+        if (p.title !== undefined) node.title = p.title
+        if (p.summary !== undefined) node.summary = p.summary
+        if (p.icon !== undefined) node.icon = p.icon
+        if (p.parentId !== undefined) node.parentId = p.parentId
+        if (p.belongsTo !== undefined) node.belongsTo = p.belongsTo
+        if (Array.isArray(p.dependsOn)) node.dependsOn = [...p.dependsOn]
+        if (Array.isArray(p.relatesTo)) node.relatesTo = [...p.relatesTo]
+        if (p.originSession !== undefined) node.originSession = p.originSession
+        if (Array.isArray(p.mergedQuotes)) node.mergedQuotes = [...p.mergedQuotes]
+        if (p.externalRef !== undefined) node.externalRef = p.externalRef
+        if (p.guildTicketId !== undefined) node.guildTicketId = p.guildTicketId
+        if (p.kind !== undefined) {
+          node.kind = p.kind === 'decision' ? 'decision' : (p.kind || 'task')
+          if (node.kind === 'decision') node.decisionOnly = true
+        }
+        if (p.decisionOnly !== undefined) node.decisionOnly = Boolean(p.decisionOnly)
+        if (p.needsDecision !== undefined) node.needsDecision = p.needsDecision
+        if (p.decisionQuestion !== undefined) {
+          node.decisionQuestion = p.decisionQuestion
+        } else if (typeof p.needsDecision === 'string' && p.needsDecision.trim()) {
+          node.decisionQuestion = p.needsDecision.trim()
+        }
+        if (Array.isArray(p.decisionOptions)) node.decisionOptions = p.decisionOptions.map(o => ({ ...o }))
+        if (p.correctionOld !== undefined) node.correctionOld = p.correctionOld
+        if (p.correctionNew !== undefined) node.correctionNew = p.correctionNew
+        if (p.pinned !== undefined) node.pinned = Boolean(p.pinned)
+        if (p.restricted !== undefined) node.restricted = Boolean(p.restricted)
+        if (p.restrictionApproved !== undefined) node.restrictionApproved = Boolean(p.restrictionApproved)
+        if (p.status !== undefined) {
+          node.status = p.status
+          if (p.status !== 'blocked') node.readyStatus = p.status
+          if (p.status === 'needs_decision') node.decisionApproved = false
+        }
+        node.epoch += 1
+        node.updatedAt = ts
+        recomputeDependencyLocks(nodesById, ts)
+      }
+    } else if (ev.type === 'node.finished') {
+      const node = nodesById.get(p.id)
+      if (node) {
+        node.status = p.status || 'accepted'
+        node.readyStatus = node.status
+        if (p.reply) node.reply = p.reply
+        if (p.evidence) node.evidence = p.evidence
+        if (p.handoffPath) node.handoffPath = p.handoffPath
+        if (p.summary) node.summary = p.summary
+        node.needsDecision = null
+        node.epoch += 1
+        node.updatedAt = ts
+        recomputeDependencyLocks(nodesById, ts)
+      }
+    } else if (ev.type === 'node.archived') {
+      const node = nodesById.get(p.id)
+      if (node) {
+        node.archivedReason = p.reason
+        node.archivedAt = ts
+        if (p.summary) node.summary = p.summary
+        if (p.waiveDownstream) node.waivedForDownstream = true
+        node.epoch += 1
+        node.updatedAt = ts
+        recomputeDependencyLocks(nodesById, ts)
+      }
+    } else if (ev.type === 'decision.recorded') {
+      const dec = {
+        id: p.decisionId,
+        nodeId: p.nodeId,
+        action: p.action,
+        choice: p.choice ?? p.action,
+        optionId: p.optionId ?? null,
+        optionLabel: p.optionLabel || '',
+        optionSummary: p.optionSummary || '',
+        effect: p.effect ?? null,
+        ruling: p.ruling,
+        actor: p.actor,
+        originalQuote: p.originalQuote || '',
+        evidence: p.evidence || '',
+        notifiedSessionId: p.notifiedSessionId ?? null,
+        notifyStatus: p.notifyStatus ?? null,
+        notifications: Array.isArray(p.notifications) ? p.notifications : [],
+        timestamp: ts,
+        revision,
+      }
+      decisions.push(dec)
+      decisionsById.set(dec.id, dec)
+      const node = nodesById.get(p.nodeId)
+      if (node) {
+        // NEVER overwrite node.userQuote! Append immutable decision ruling.
+        node.latestDecision = dec
+        node.lastDecision = dec
+        node.needsDecision = null
+        const approvedDefaultStatus = isDecisionOnlyNode(node) ? 'accepted' : 'running'
+        const effectiveEffect = p.effect || (
+          p.action === 'move_to_open' || p.action === 'to_open'
+            ? 'open'
+            : p.action === 'revise'
+              ? 'reject'
+              : 'approve'
+        )
+        if (p.action === 'approve_unrestricted' || p.action === 'allow_unrestricted') {
+          const targetStatus = p.targetStatus && NODE_STATUS_SET.has(p.targetStatus) ? p.targetStatus : approvedDefaultStatus
+          node.status = targetStatus
+          if (targetStatus !== 'blocked') node.readyStatus = targetStatus
+          node.restricted = false
+          node.restrictionApproved = true
+          node.decisionApproved = true
+          node.holderLabel = targetStatus === 'accepted'
+            ? '老板已拍板 · 已放行推进'
+            : '老板已拍板 · 待施工落地'
+          if (p.summary) node.summary = p.summary
+        } else if (p.action === 'keep_limit' || p.action === 'keep_restriction') {
+          const targetStatus = p.targetStatus && NODE_STATUS_SET.has(p.targetStatus) ? p.targetStatus : approvedDefaultStatus
+          node.status = targetStatus
+          if (targetStatus !== 'blocked') node.readyStatus = targetStatus
+          node.restrictionApproved = true
+          node.decisionApproved = true
+          node.holderLabel = targetStatus === 'accepted'
+            ? '老板已拍板 · 保留既有约束'
+            : '老板已拍板 · 按约束施工'
+          if (p.summary) node.summary = p.summary
+        } else if (effectiveEffect === 'open') {
+          node.archivedReason = 'cancelled'
+          node.archivedAt = ts
+          node.waivedForDownstream = true
+          node.decisionApproved = false
+          node.holderLabel = '已转入开放灵感池'
+          if (p.openItem) {
+            openById.set(p.openItem.id, p.openItem)
+          }
+        } else if (effectiveEffect === 'reject') {
+          const targetStatus = p.targetStatus && NODE_STATUS_SET.has(p.targetStatus) ? p.targetStatus : 'running'
+          node.status = targetStatus
+          if (targetStatus !== 'blocked') node.readyStatus = targetStatus
+          node.decisionApproved = false
+          node.holderLabel = p.optionLabel
+            ? `老板退回重拟 · ${p.optionLabel.slice(0, 14)}`
+            : '老板已退回重拟'
+          if (p.summary) node.summary = p.summary
+        } else if (effectiveEffect === 'defer') {
+          const targetStatus = p.targetStatus && NODE_STATUS_SET.has(p.targetStatus) ? p.targetStatus : 'blocked'
+          node.status = targetStatus
+          node.decisionApproved = false
+          node.holderLabel = p.optionLabel
+            ? `老板已暂缓 · ${p.optionLabel.slice(0, 14)}`
+            : '老板已暂缓阻塞'
+          if (p.summary) node.summary = p.summary
+        } else if (p.action === 'option' || p.action === 'approve') {
+          const targetStatus = p.targetStatus && NODE_STATUS_SET.has(p.targetStatus) ? p.targetStatus : approvedDefaultStatus
+          node.status = targetStatus
+          if (targetStatus !== 'blocked') node.readyStatus = targetStatus
+          node.restrictionApproved = true
+          node.decisionApproved = true
+          node.holderLabel = p.optionLabel
+            ? `老板已拍板 · ${p.optionLabel.slice(0, 18)}`
+            : (targetStatus === 'accepted' ? '老板已拍板 · 裁决通过' : '老板已拍板 · 待施工交付')
+          if (p.summary) node.summary = p.summary
+        } else if (p.action === 'custom') {
+          const targetStatus = p.targetStatus && NODE_STATUS_SET.has(p.targetStatus) ? p.targetStatus : approvedDefaultStatus
+          node.status = targetStatus
+          if (targetStatus !== 'blocked') node.readyStatus = targetStatus
+          node.restrictionApproved = true
+          node.decisionApproved = true
+          node.holderLabel = `老板已拍板 · ${p.ruling.slice(0, 18)}`
+          if (p.summary) node.summary = p.summary
+        }
+        node.epoch += 1
+        node.updatedAt = ts
+        recomputeDependencyLocks(nodesById, ts)
+      }
+    } else if (ev.type === 'decision.notified') {
+      const dec = decisionsById.get(p.decisionId)
+      if (dec) {
+        dec.notifiedSessionId = p.notifiedSessionId ?? null
+        dec.notifyStatus = p.notifyStatus ?? 'no_holder'
+        dec.notifications = Array.isArray(p.notifications) ? p.notifications : []
+        dec.notifiedAt = ts
+      }
+    } else if (ev.type === 'inspection.created') {
+      const insp = {
+        id: p.inspectionId,
+        nodeId: p.nodeId,
+        inspector: p.inspector,
+        inspectorSessionId: p.inspectorSessionId ?? null,
+        requestedBy: p.requestedBy,
+        scope: p.scope || '',
+        summary: p.summary || '',
+        verdict: p.verdict ?? null,
+        reportPath: p.reportPath || null,
+        status: INSPECTION_STATUS_SET.has(p.status) ? p.status : 'pending',
+        errorCode: p.errorCode ?? null,
+        errorMessage: p.errorMessage ?? null,
+        dispatchedAt: p.dispatchedAt ?? null,
+        completedAt: p.completedAt ?? null,
+        completedBy: p.completedBy ?? null,
+        timestamp: ts,
+        updatedAt: ts,
+      }
+      inspections.push(insp)
+      inspectionsById.set(insp.id, insp)
+      const node = nodesById.get(p.nodeId)
+      if (node) {
+        node.inspections.push(insp)
+        node.updatedAt = ts
+      }
+    } else if (ev.type === 'inspection.updated') {
+      const insp = inspectionsById.get(p.inspectionId)
+      if (insp) {
+        if (p.status && INSPECTION_STATUS_SET.has(p.status)) insp.status = p.status
+        if (p.inspectorSessionId !== undefined) insp.inspectorSessionId = p.inspectorSessionId
+        if (p.reportPath !== undefined) insp.reportPath = p.reportPath
+        if (p.summary !== undefined) insp.summary = p.summary
+        if (p.verdict !== undefined) insp.verdict = p.verdict
+        if (p.errorCode !== undefined) insp.errorCode = p.errorCode
+        if (p.errorMessage !== undefined) insp.errorMessage = p.errorMessage
+        if (p.dispatchedAt !== undefined) insp.dispatchedAt = p.dispatchedAt
+        if (p.completedAt !== undefined) insp.completedAt = p.completedAt
+        if (p.completedBy !== undefined) insp.completedBy = p.completedBy
+        insp.updatedAt = ts
+        const node = nodesById.get(insp.nodeId)
+        if (node) node.updatedAt = ts
+      }
+    } else if (ev.type === 'handoff.recorded') {
+      const node = nodesById.get(p.id)
+      if (node) {
+        node.handoffPath = p.handoffPath
+        node.handoffSummary = p.summary || ''
+        if (p.evidence) node.evidence = p.evidence
+        node.updatedAt = ts
+      }
+    } else if (ev.type === 'open.added') {
+      openById.set(p.id, {
+        id: p.id,
+        title: p.title,
+        text: p.text,
+        userQuote: p.userQuote || '',
+        anchorNodeId: p.anchorNodeId ?? null,
+        path: p.path || null,
+        source: p.source || 'ledger',
+        icon: p.icon || 'iceFire',
+        promotedNodeId: null,
+        createdAt: ts,
+      })
+    } else if (ev.type === 'open.promoted') {
+      const openItem = openById.get(p.openId)
+      if (openItem) {
+        openItem.promotedNodeId = p.nodeId
+      }
+    } else if (ev.type === 'open.anchored') {
+      openAnchorsById.set(p.openId, p.anchorNodeId ?? null)
+      const openItem = openById.get(p.openId)
+      if (openItem) {
+        openItem.anchorNodeId = p.anchorNodeId ?? null
+      }
+    } else if (ev.type === 'rule_root.upserted') {
+      const def = cloneRuleRootDef(p.ruleRoot || p)
+      if (def && def.id) {
+        deletedRuleRootIds.delete(def.id)
+        ruleRootOverridesById.set(def.id, {
+          ...def,
+          builtin: BUILTIN_RULE_ROOT_MAP.has(def.id),
+          updatedAt: ts,
+        })
+      }
+    } else if (ev.type === 'rule_root.deleted') {
+      const rid = String(p.ruleId ?? p.id ?? '').trim()
+      if (rid) {
+        if (BUILTIN_RULE_ROOT_MAP.has(rid)) {
+          const base = ruleRootOverridesById.get(rid) || cloneRuleRootDef(BUILTIN_RULE_ROOT_MAP.get(rid))
+          ruleRootOverridesById.set(rid, {
+            ...base,
+            enabled: false,
+            updatedAt: ts,
+          })
+        } else {
+          ruleRootOverridesById.delete(rid)
+          deletedRuleRootIds.add(rid)
+        }
+      }
+    } else if (ev.type === 'rule_root.reset') {
+      const rid = String(p.ruleId ?? p.id ?? '').trim()
+      if (rid) {
+        ruleRootOverridesById.delete(rid)
+        deletedRuleRootIds.delete(rid)
+      }
+    }
+
+    if (ev.idempotencyKey) {
+      idempotencyResults.set(ev.idempotencyKey, {
+        eventId: ev.eventId,
+        revision,
+        resultSummary: ev.resultSummary ?? null,
+      })
+    }
+  }
+
+  return {
+    meta,
+    revision,
+    nodesById,
+    openById,
+    openAnchorsById,
+    ruleRootOverridesById,
+    deletedRuleRootIds,
+    decisions,
+    decisionsById,
+    inspections,
+    inspectionsById,
+    idempotencyResults,
+    eventCount: events.length,
+  }
+}
+
+/**
+ * Scan workspace external open/ and catnest logs/inbox-*.md (bounded summaries, never full source).
+ */
+function scanFilesystemOpenAndInbox(meta, existingOpenById) {
+  const diskOpen = []
+  const inboxItems = []
+  const existingPaths = new Set(
+    Array.from(existingOpenById.values())
+      .map(o => o.path)
+      .filter(Boolean),
+  )
+
+  if (fs.existsSync(meta.openDir)) {
+    try {
+      const files = fs.readdirSync(meta.openDir)
+        .filter(f => f.endsWith('.md') && !f.startsWith('.'))
+        .sort()
+        .slice(0, 40)
+      for (const file of files) {
+        const absPath = path.join(meta.openDir, file)
+        const relPath = path.relative(meta.workspacePath, absPath)
+        if (existingPaths.has(relPath)) continue
+        const raw = fs.readFileSync(absPath, 'utf8')
+        const lines = raw.split('\n').map(l => l.trim()).filter(Boolean)
+        const heading = lines.find(l => l.startsWith('#'))?.replace(/^#+\s*/, '') || file.replace(/\.md$/, '')
+        const body = lines.filter(l => !l.startsWith('#')).join(' ').slice(0, MAX_OPEN_SNIPPET)
+        diskOpen.push({
+          id: `O-file-${createHash('sha1').update(relPath).digest('hex').slice(0, 8)}`,
+          title: heading.slice(0, 24),
+          text: body || heading,
+          userQuote: '',
+          anchorNodeId: null,
+          path: relPath,
+          source: meta.usesCatnestOpen ? 'catnest-open' : 'intent-tree-open',
+          icon: 'roadArch',
+          promotedNodeId: null,
+          createdAt: fs.statSync(absPath).mtime.toISOString(),
+        })
+      }
+    } catch {}
+  }
+
+  if (meta.catnestRoot) {
+    const logsDir = path.join(meta.catnestRoot, 'logs')
+    if (fs.existsSync(logsDir)) {
+      try {
+        const files = fs.readdirSync(logsDir)
+          .filter(f => /^inbox-.*\.md$/i.test(f))
+          .sort()
+          .reverse()
+          .slice(0, 10)
+        for (const file of files) {
+          const absPath = path.join(logsDir, file)
+          const relPath = path.relative(meta.workspacePath, absPath)
+          const raw = fs.readFileSync(absPath, 'utf8')
+          const preview = raw.replace(/\s+/g, ' ').trim().slice(0, MAX_OPEN_SNIPPET)
+          inboxItems.push({
+            file,
+            path: relPath,
+            preview,
+            updatedAt: fs.statSync(absPath).mtime.toISOString(),
+          })
+        }
+      } catch {}
+    }
+  }
+
+  return { diskOpen, inboxItems }
+}
+
+/**
+ * Read-only bounded listing of workspace canon/ (catnest compatible).
+ */
+export function readWorkspaceCanon(workspacePath) {
+  const meta = ensureWorkspaceLedger(workspacePath)
+  const canonRoot = meta.catnestRoot ? path.join(meta.catnestRoot, 'canon') : path.join(meta.workspacePath, 'canon')
+  if (!fs.existsSync(canonRoot)) {
+    return {
+      workspaceId: meta.workspaceId,
+      workspacePath: meta.workspacePath,
+      catnestRoot: meta.catnestRoot,
+      canonPath: path.relative(meta.workspacePath, canonRoot),
+      exists: false,
+      items: [],
+    }
+  }
+
+  const items = []
+  const walk = (dir) => {
+    if (items.length >= MAX_CANON_FILES) return
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
+    for (const ent of entries) {
+      if (items.length >= MAX_CANON_FILES) break
+      if (ent.name.startsWith('.')) continue
+      const full = path.join(dir, ent.name)
+      if (ent.isDirectory()) {
+        walk(full)
+      } else if (ent.isFile() && /\.(md|txt|json|yml|yaml)$/i.test(ent.name)) {
+        const rel = path.relative(meta.workspacePath, full)
+        let preview = ''
+        try {
+          preview = fs.readFileSync(full, 'utf8').slice(0, MAX_CANON_PREVIEW)
+        } catch {}
+        items.push({
+          path: rel,
+          name: ent.name,
+          preview,
+        })
+      }
+    }
+  }
+  walk(canonRoot)
+
+  return {
+    workspaceId: meta.workspaceId,
+    workspacePath: meta.workspacePath,
+    catnestRoot: meta.catnestRoot,
+    canonPath: path.relative(meta.workspacePath, canonRoot),
+    exists: true,
+    readOnly: true,
+    items,
+  }
+}
+
+/**
+ * Resolve effective rule-root definitions (built-ins + ledger overrides + custom rule roots).
+ */
+export function resolveEffectiveRuleRoots(state) {
+  const overrides = state?.ruleRootOverridesById instanceof Map ? state.ruleRootOverridesById : new Map()
+  const deleted = state?.deletedRuleRootIds instanceof Set ? state.deletedRuleRootIds : new Set()
+  const defs = []
+  const seen = new Set()
+
+  for (const builtin of BUILTIN_RULE_ROOTS) {
+    seen.add(builtin.id)
+    const override = overrides.get(builtin.id)
+    defs.push(override ? cloneRuleRootDef(override) : cloneRuleRootDef(builtin))
+  }
+  for (const [id, custom] of overrides.entries()) {
+    if (seen.has(id) || deleted.has(id)) continue
+    const cloned = cloneRuleRootDef(custom)
+    if (cloned) {
+      seen.add(id)
+      defs.push(cloned)
+    }
+  }
+  return defs
+}
+
+function buildHierarchyMaps(activeNodes) {
+  const byId = new Map(activeNodes.map(n => [n.id, n]))
+  const childrenByParent = new Map()
+  for (const n of activeNodes) childrenByParent.set(n.id, [])
+  for (const n of activeNodes) {
+    if (n.parentId && byId.has(n.parentId) && n.parentId !== n.id) {
+      childrenByParent.get(n.parentId).push(n)
+    }
+  }
+
+  const descendantsById = new Map()
+  const collectDesc = (id, seen = new Set([id])) => {
+    const out = []
+    for (const child of childrenByParent.get(id) ?? []) {
+      if (seen.has(child.id)) continue
+      seen.add(child.id)
+      out.push(child)
+      out.push(...collectDesc(child.id, seen))
+    }
+    return out
+  }
+  for (const n of activeNodes) {
+    descendantsById.set(n.id, collectDesc(n.id))
+  }
+
+  const rootNodes = activeNodes.filter(n => !n.parentId || !byId.has(n.parentId))
+  return { byId, childrenByParent, descendantsById, rootNodes }
+}
+
+function parseTimestampMs(iso) {
+  if (!iso || typeof iso !== 'string') return 0
+  const ms = Date.parse(iso)
+  return Number.isFinite(ms) ? ms : 0
+}
+
+function matchesRuleRoot(match, { targetNode, subtreeNodes, refCountOf, nowMs }) {
+  if (!match || typeof match !== 'object') return false
+  const scopeNodes = subtreeNodes || [targetNode]
+  const idSet = new Set(scopeNodes.map(n => n.id))
+
+  if (Array.isArray(match.excludeNodeIds) && match.excludeNodeIds.length > 0) {
+    if (match.excludeNodeIds.includes(targetNode.id)) return false
+  }
+  if (Array.isArray(match.nodeIds) && match.nodeIds.length > 0) {
+    const wanted = new Set(match.nodeIds)
+    const hit = Array.from(idSet).some(id => wanted.has(id))
+    if (!hit) return false
+  }
+  if (match.excludePinned) {
+    if (scopeNodes.some(n => Boolean(n.pinned))) return false
+  }
+  if (match.pinnedOnly) {
+    if (!scopeNodes.some(n => Boolean(n.pinned))) return false
+  }
+  if (Array.isArray(match.statuses) && match.statuses.length > 0) {
+    if (!match.statuses.includes(targetNode.status)) return false
+  }
+  if (Array.isArray(match.allStatuses) && match.allStatuses.length > 0) {
+    const allowed = new Set(match.allStatuses)
+    if (!scopeNodes.every(n => allowed.has(n.status))) return false
+  }
+  if (Array.isArray(match.anyStatuses) && match.anyStatuses.length > 0) {
+    const wanted = new Set(match.anyStatuses)
+    if (!scopeNodes.some(n => wanted.has(n.status))) return false
+  }
+  if (Array.isArray(match.excludeStatuses) && match.excludeStatuses.length > 0) {
+    const forbidden = new Set(match.excludeStatuses)
+    if (scopeNodes.some(n => forbidden.has(n.status))) return false
+  }
+  if (typeof match.minRefCount === 'number' && match.minRefCount > 0) {
+    const maxRef = Math.max(0, ...scopeNodes.map(n => refCountOf(n)))
+    if (maxRef < match.minRefCount) return false
+  }
+  if (typeof match.dormantDays === 'number' && match.dormantDays > 0) {
+    const latestMs = Math.max(0, ...scopeNodes.map(n => Math.max(parseTimestampMs(n.updatedAt), parseTimestampMs(n.createdAt))))
+    if (!latestMs) return false
+    const ageMs = nowMs - latestMs
+    if (ageMs < match.dormantDays * 86400000) return false
+  }
+  if (typeof match.titleContains === 'string' && match.titleContains.trim()) {
+    const needle = match.titleContains.trim().toLowerCase()
+    const hayHit = scopeNodes.some(n => (
+      `${n.title || ''} ${n.summary || ''}`.toLowerCase().includes(needle)
+    ))
+    if (!hayHit) return false
+  }
+  return true
+}
+
+/**
+ * Evaluate all rule roots non-exclusively against active nodes.
+ * Pure derived references — never mutates node status or physical parentId.
+ */
+export function evaluateRuleRoots(activeNodes, ruleRootDefs, { nowMs = Date.now(), refCountById = null } = {}) {
+  const { descendantsById, rootNodes } = buildHierarchyMaps(activeNodes)
+  const defs = Array.isArray(ruleRootDefs) && ruleRootDefs.length > 0
+    ? ruleRootDefs.map(cloneRuleRootDef).filter(Boolean)
+    : BUILTIN_RULE_ROOTS.map(cloneRuleRootDef)
+  const refCountOf = (n) => {
+    if (typeof n.refCount === 'number') return n.refCount
+    return refCountById ? (refCountById.get(n.id) ?? 0) : 0
+  }
+
+  const evaluated = []
+  const foldedRootIdSet = new Set()
+
+  for (const def of defs) {
+    const matchedRootIds = []
+    const matchedNodeIdSet = new Set()
+    const items = []
+
+    if (def.enabled) {
+      if (def.scope === 'roots') {
+        for (const root of rootNodes) {
+          const desc = descendantsById.get(root.id) ?? []
+          const subtree = [root, ...desc]
+          if (matchesRuleRoot(def.match, { targetNode: root, subtreeNodes: subtree, refCountOf, nowMs })) {
+            matchedRootIds.push(root.id)
+            for (const s of subtree) matchedNodeIdSet.add(s.id)
+            const acceptedCount = subtree.filter(s => s.status === 'accepted').length
+            const latestUpdatedAt = subtree
+              .map(s => String(s.updatedAt || s.createdAt || ''))
+              .sort()
+              .pop() || root.updatedAt || root.createdAt || ''
+            items.push({
+              id: root.id,
+              title: root.title,
+              status: root.status,
+              totalCount: subtree.length,
+              descendantCount: desc.length,
+              acceptedCount,
+              refCount: refCountOf(root),
+              updatedAt: latestUpdatedAt,
+              descendantIds: desc.map(d => d.id),
+            })
+            if (def.foldFromMain) {
+              foldedRootIdSet.add(root.id)
+            }
+          }
+        }
+      } else {
+        for (const node of activeNodes) {
+          if (matchesRuleRoot(def.match, { targetNode: node, subtreeNodes: [node], refCountOf, nowMs })) {
+            matchedNodeIdSet.add(node.id)
+            items.push({
+              id: node.id,
+              title: node.title,
+              status: node.status,
+              parentId: node.parentId ?? null,
+              totalCount: 1,
+              descendantCount: 0,
+              acceptedCount: node.status === 'accepted' ? 1 : 0,
+              refCount: refCountOf(node),
+              evidence: node.evidence || '',
+              updatedAt: node.updatedAt || node.createdAt || '',
+            })
+          }
+        }
+      }
+    }
+
+    items.sort((a, b) => {
+      if (def.id === 'rule:foundations' && b.refCount !== a.refCount) {
+        return b.refCount - a.refCount
+      }
+      return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+    })
+
+    evaluated.push({
+      ...def,
+      matchedRootIds,
+      matchedNodeIds: Array.from(matchedNodeIdSet),
+      totalTrees: def.scope === 'roots' ? matchedRootIds.length : 0,
+      totalNodes: matchedNodeIdSet.size,
+      items,
+    })
+  }
+
+  const foldedRootIds = Array.from(foldedRootIdSet)
+  const mainRootIds = rootNodes.filter(r => !foldedRootIdSet.has(r.id)).map(r => r.id)
+
+  return {
+    ruleRootDefs: defs,
+    ruleRoots: evaluated,
+    foldedRootIds,
+    mainRootIds,
+  }
+}
+
+export function buildSnapshot(state) {
+  const { meta, revision, nodesById, openById, openAnchorsById, decisions, inspections, eventCount } = state
+  const nodes = Array.from(nodesById.values())
+  const activeNodes = nodes.filter(n => !n.archivedReason)
+  const archivedNodes = nodes.filter(n => Boolean(n.archivedReason))
+
+  const { diskOpen, inboxItems } = scanFilesystemOpenAndInbox(meta, openById)
+  const patchedDiskOpen = diskOpen.map(o => (
+    openAnchorsById && openAnchorsById.has(o.id)
+      ? { ...o, anchorNodeId: openAnchorsById.get(o.id) }
+      : o
+  ))
+  const ledgerOpen = Array.from(openById.values()).filter(o => !o.promotedNodeId)
+  const open = [...ledgerOpen, ...patchedDiskOpen]
+
+  const counts = {
+    total: activeNodes.length,
+    debt: 0,
+    running: 0,
+    needs_decision: 0,
+    correction: 0,
+    blocked: 0,
+    accepted: 0,
+    open: open.length,
+    archived: archivedNodes.length,
+  }
+  for (const n of activeNodes) {
+    if (counts[n.status] !== undefined) counts[n.status] += 1
+  }
+
+  const childrenByParent = new Map()
+  for (const n of activeNodes) {
+    if (n.parentId && nodesById.has(n.parentId) && !nodesById.get(n.parentId).archivedReason) {
+      let bucket = childrenByParent.get(n.parentId)
+      if (!bucket) {
+        bucket = []
+        childrenByParent.set(n.parentId, bucket)
+      }
+      bucket.push(n)
+    }
+  }
+
+  const collectPendingDecisionChildren = (rootId) => {
+    const found = []
+    const queue = [...(childrenByParent.get(rootId) ?? [])]
+    const visited = new Set([rootId])
+    while (queue.length > 0) {
+      const child = queue.shift()
+      if (!child || visited.has(child.id)) continue
+      visited.add(child.id)
+      if (child.status === 'needs_decision') {
+        found.push({
+          id: child.id,
+          title: child.title,
+          decisionQuestion: resolveNodeDecisionQuestion(child),
+        })
+      }
+      const next = childrenByParent.get(child.id)
+      if (next && next.length > 0) {
+        queue.push(...next)
+      }
+    }
+    return found
+  }
+
+  const activeIdSet = new Set(activeNodes.map(n => n.id))
+  const refCountById = new Map()
+  for (const n of activeNodes) {
+    const referenced = new Set()
+    for (const depId of n.dependsOn ?? []) {
+      if (depId && depId !== n.id && activeIdSet.has(depId)) referenced.add(depId)
+    }
+    for (const relId of n.relatesTo ?? []) {
+      if (relId && relId !== n.id && activeIdSet.has(relId)) referenced.add(relId)
+    }
+    for (const targetId of referenced) {
+      refCountById.set(targetId, (refCountById.get(targetId) ?? 0) + 1)
+    }
+  }
+
+  const projectedActiveNodes = activeNodes.map(n => ({
+    ...n,
+    pinned: Boolean(n.pinned),
+    refCount: refCountById.get(n.id) ?? 0,
+    relatesTo: Array.isArray(n.relatesTo)
+      ? n.relatesTo.filter(rid => rid !== n.id && nodesById.has(rid) && !nodesById.get(rid).archivedReason)
+      : [],
+    originSession: n.originSession ?? null,
+    mergedQuotes: Array.isArray(n.mergedQuotes) ? [...n.mergedQuotes] : [],
+    decisionOnly: isDecisionOnlyNode(n),
+    decisionApproved: Boolean(n.decisionApproved),
+    lastDecision: n.lastDecision ?? n.latestDecision ?? null,
+    pendingDecisionChildren: collectPendingDecisionChildren(n.id),
+  }))
+
+  const ruleEval = evaluateRuleRoots(
+    projectedActiveNodes,
+    resolveEffectiveRuleRoots(state),
+    { refCountById },
+  )
+
+  const edges = []
+  const seenRelPairs = new Set()
+  for (const n of activeNodes) {
+    if (n.parentId && nodesById.has(n.parentId) && !nodesById.get(n.parentId).archivedReason) {
+      edges.push({
+        id: `own:${n.parentId}->${n.id}`,
+        from: n.parentId,
+        to: n.id,
+        kind: 'owner',
+        toDebt: n.status === 'debt',
+      })
+    }
+    for (const depId of n.dependsOn ?? []) {
+      const dep = nodesById.get(depId)
+      if (!dep || dep.archivedReason) continue
+      edges.push({
+        id: `dep:${depId}->${n.id}`,
+        from: depId,
+        to: n.id,
+        kind: 'dep',
+        satisfied: isDependencySatisfied(dep, n),
+      })
+    }
+    for (const relId of n.relatesTo ?? []) {
+      if (relId === n.id) continue
+      const target = nodesById.get(relId)
+      if (!target || target.archivedReason) continue
+      const pairKey = n.id < relId ? `${n.id}<->${relId}` : `${relId}<->${n.id}`
+      if (seenRelPairs.has(pairKey)) continue
+      seenRelPairs.add(pairKey)
+      edges.push({
+        id: `rel:${pairKey}`,
+        from: n.id,
+        to: relId,
+        kind: 'relates_to',
+      })
+    }
+  }
+  for (const o of open) {
+    if (o.anchorNodeId && nodesById.has(o.anchorNodeId) && !nodesById.get(o.anchorNodeId).archivedReason) {
+      edges.push({
+        id: `open:${o.anchorNodeId}->${o.id}`,
+        from: o.anchorNodeId,
+        to: o.id,
+        kind: 'tether',
+      })
+    }
+  }
+
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    detail: 'full',
+    workspaceId: meta.workspaceId,
+    workspaceName: meta.workspaceName,
+    workspacePath: meta.workspacePath,
+    storagePath: path.relative(meta.workspacePath, meta.intentTreeDir),
+    eventsFile: 'ledger.events.jsonl',
+    catnestCompat: {
+      detected: Boolean(meta.catnestRoot),
+      catnestRoot: meta.catnestRoot ? path.relative(meta.workspacePath, meta.catnestRoot) || '.' : null,
+      usesCatnestOpen: meta.usesCatnestOpen,
+      openDir: path.relative(meta.workspacePath, meta.openDir),
+    },
+    initialized: meta.initialized,
+    revision,
+    eventCount,
+    counts,
+    mainRootIds: ruleEval.mainRootIds,
+    foldedRootIds: ruleEval.foldedRootIds,
+    ruleRootDefs: ruleEval.ruleRootDefs,
+    ruleRoots: ruleEval.ruleRoots,
+    nodes: projectedActiveNodes,
+    archivedNodes,
+    edges,
+    open,
+    inbox: inboxItems,
+    decisions: decisions.slice(-50),
+    inspections: inspections.slice(-50),
+    updatedAt: nowIso(),
+  }
+}
+
+const HOT_PRIMARY_STATUS_SET = new Set(['running', 'needs_decision', 'correction', 'blocked'])
+
+function compactDebtNode(n, refCount) {
+  const out = {
+    id: n.id,
+    title: n.title,
+    summary: n.summary || '',
+    parentId: n.parentId ?? null,
+    belongsTo: n.belongsTo ?? n.parentId ?? null,
+    dependsOn: Array.isArray(n.dependsOn) ? n.dependsOn : [],
+    relatesTo: Array.isArray(n.relatesTo) ? n.relatesTo : [],
+    status: n.status,
+    epoch: n.epoch,
+    refCount,
+    updatedAt: n.updatedAt,
+    createdAt: n.createdAt,
+  }
+  if (n.userQuote) out.userQuote = n.userQuote
+  if (n.holder) out.holder = n.holder
+  if (n.holderLabel) out.holderLabel = n.holderLabel
+  if (n.evidence) out.evidence = n.evidence
+  if (n.handoffPath) out.handoffPath = n.handoffPath
+  if (n.decisionQuestion) out.decisionQuestion = n.decisionQuestion
+  if (Array.isArray(n.decisionOptions) && n.decisionOptions.length > 0) out.decisionOptions = n.decisionOptions
+  if (Array.isArray(n.unmetDependencies) && n.unmetDependencies.length > 0) out.unmetDependencies = n.unmetDependencies
+  if (Array.isArray(n.pendingDecisionChildren) && n.pendingDecisionChildren.length > 0) {
+    out.pendingDecisionChildren = n.pendingDecisionChildren
+  }
+  if (n.originSession) out.originSession = n.originSession
+  if (n.externalRef) out.externalRef = n.externalRef
+  if (n.guildTicketId) out.guildTicketId = n.guildTicketId
+  if (Array.isArray(n.mergedQuotes) && n.mergedQuotes.length > 0) out.mergedQuotes = n.mergedQuotes
+  return out
+}
+
+function compactAcceptedNode(n, refCount) {
+  return {
+    id: n.id,
+    title: n.title,
+    parentId: n.parentId ?? null,
+    belongsTo: n.belongsTo ?? n.parentId ?? null,
+    status: n.status,
+    evidence: n.evidence || '',
+    updatedAt: n.updatedAt,
+    createdAt: n.createdAt,
+    refCount,
+    compact: true,
+  }
+}
+
+function clipText(str, maxLen) {
+  if (!str || typeof str !== 'string') return ''
+  const clean = str.trim()
+  if (clean.length <= maxLen) return clean
+  return `${clean.slice(0, Math.max(1, maxLen - 1))}…`
+}
+
+function summarizeChildStats(node, childrenByParent, descendantsById) {
+  const direct = childrenByParent.get(node.id) ?? []
+  const desc = descendantsById.get(node.id) ?? []
+  const stats = {
+    total: desc.length,
+    direct: direct.length,
+    running: 0,
+    needs_decision: 0,
+    blocked: 0,
+    correction: 0,
+    debt: 0,
+    accepted: 0,
+    allChildrenAccepted: direct.length > 0 && desc.length > 0 && desc.every(d => d.status === 'accepted'),
+  }
+  for (const d of desc) {
+    if (stats[d.status] !== undefined) stats[d.status] += 1
+  }
+  return stats
+}
+
+function buildOneLineChild(node, childrenByParent, descendantsById, refCountOf) {
+  const stats = summarizeChildStats(node, childrenByParent, descendantsById)
+  const row = {
+    id: node.id,
+    title: node.title,
+    status: node.status,
+  }
+  if (stats.total > 0) {
+    row.childCount = stats.total
+    row.acceptedCount = stats.accepted
+    if (stats.allChildrenAccepted) row.allChildrenAccepted = true
+  }
+  if (node.status === 'needs_decision' || stats.needs_decision > 0) {
+    row.hasDecision = true
+  }
+  if (node.pinned) row.pinned = true
+  const rc = refCountOf(node)
+  if (rc > 0) row.refCount = rc
+  return row
+}
+
+function buildCompactRuleRootSummary(rule, { maxItems = 12 } = {}) {
+  const allItems = Array.isArray(rule.items) ? rule.items : []
+  const shown = allItems.slice(0, maxItems).map(it => {
+    const row = {
+      id: it.id,
+      title: it.title,
+      status: it.status,
+    }
+    if (it.totalCount > 1) row.totalCount = it.totalCount
+    if (it.refCount > 0) row.refCount = it.refCount
+    if (it.evidence) row.evidence = it.evidence
+    if (it.updatedAt) row.updatedAt = it.updatedAt
+    return row
+  })
+  const out = {
+    id: rule.id,
+    title: rule.title,
+    builtin: Boolean(rule.builtin),
+    enabled: rule.enabled !== false,
+    scope: rule.scope,
+    foldFromMain: Boolean(rule.foldFromMain),
+    totalTrees: rule.totalTrees ?? 0,
+    totalNodes: rule.totalNodes ?? 0,
+    items: shown,
+  }
+  if (allItems.length > shown.length) {
+    out.truncatedCount = allItems.length - shown.length
+  }
+  return out
+}
+
+function buildHorizonProjection(snapshot, opts = {}) {
+  const allNodes = Array.isArray(snapshot.nodes) ? snapshot.nodes : []
+  const { byId, childrenByParent, descendantsById, rootNodes } = buildHierarchyMaps(allNodes)
+  const includeChildren = normalizeHorizonChildrenMode(opts.includeChildren, 'focus')
+
+  // Recompute fallback refCount in case snapshot was loaded from an older snapshot.json on disk
+  const refCountById = new Map()
+  for (const n of allNodes) {
+    const referenced = new Set()
+    for (const depId of n.dependsOn ?? []) {
+      if (depId && depId !== n.id && byId.has(depId)) referenced.add(depId)
+    }
+    for (const relId of n.relatesTo ?? []) {
+      if (relId && relId !== n.id && byId.has(relId)) referenced.add(relId)
+    }
+    for (const targetId of referenced) {
+      refCountById.set(targetId, (refCountById.get(targetId) ?? 0) + 1)
+    }
+  }
+  const refCountOf = (n) => (typeof n.refCount === 'number' ? n.refCount : (refCountById.get(n.id) ?? 0))
+
+  // Ensure ruleRoots are evaluated even when projecting an older on-disk snapshot.json
+  const evaluated = Array.isArray(snapshot.ruleRoots)
+    ? {
+        ruleRoots: snapshot.ruleRoots,
+        foldedRootIds: Array.isArray(snapshot.foldedRootIds) ? snapshot.foldedRootIds : [],
+        mainRootIds: Array.isArray(snapshot.mainRootIds)
+          ? snapshot.mainRootIds
+          : rootNodes.map(r => r.id),
+      }
+    : evaluateRuleRoots(allNodes, snapshot.ruleRootDefs, { refCountById })
+
+  const findRootOf = (nodeId) => {
+    let cur = byId.get(nodeId)
+    const seen = new Set()
+    while (cur && cur.parentId && byId.has(cur.parentId) && !seen.has(cur.id)) {
+      seen.add(cur.id)
+      cur = byId.get(cur.parentId)
+    }
+    return cur ? cur.id : null
+  }
+
+  const rawFocusIds = []
+  if (opts.focusId) rawFocusIds.push(String(opts.focusId).trim())
+  if (Array.isArray(opts.focusIds)) {
+    for (const fid of opts.focusIds) {
+      const clean = String(fid ?? '').trim()
+      if (clean) rawFocusIds.push(clean)
+    }
+  }
+  const changedNodeIds = Array.isArray(opts.changedNodeIds)
+    ? [...new Set(opts.changedNodeIds.map(id => String(id ?? '').trim()).filter(id => byId.has(id)))]
+    : []
+
+  const focusNodeIdSet = new Set([...rawFocusIds, ...changedNodeIds].filter(id => byId.has(id)))
+  const focusRootIdSet = new Set()
+  for (const nid of focusNodeIdSet) {
+    const rid = findRootOf(nid)
+    if (rid) focusRootIdSet.add(rid)
+  }
+
+  const foldedRootSet = new Set(evaluated.foldedRootIds)
+  const visibleRootNodes = rootNodes.filter(r => !foldedRootSet.has(r.id) || focusRootIdSet.has(r.id))
+  const hasExplicitFocus = focusRootIdSet.size > 0
+
+  const roots = visibleRootNodes.map(root => {
+    const childStats = summarizeChildStats(root, childrenByParent, descendantsById)
+    const card = {
+      id: root.id,
+      title: root.title,
+      status: root.status,
+      summary: clipText(root.summary || '', 200),
+      epoch: root.epoch,
+      updatedAt: root.updatedAt,
+      childStats,
+    }
+    if (root.userQuote) card.userQuote = clipText(root.userQuote, 180)
+    if (root.pinned) card.pinned = true
+    const rc = refCountOf(root)
+    if (rc > 0) card.refCount = rc
+    if (Array.isArray(root.dependsOn) && root.dependsOn.length > 0) card.dependsOn = root.dependsOn
+    if (Array.isArray(root.relatesTo) && root.relatesTo.length > 0) card.relatesTo = root.relatesTo
+    if (root.decisionQuestion) card.decisionQuestion = root.decisionQuestion
+    if (Array.isArray(root.decisionOptions) && root.decisionOptions.length > 0) card.decisionOptions = root.decisionOptions
+    if (Array.isArray(root.pendingDecisionChildren) && root.pendingDecisionChildren.length > 0) {
+      card.pendingDecisionChildren = root.pendingDecisionChildren
+    }
+
+    const hasUrgent =
+      root.status === 'needs_decision' ||
+      root.status === 'blocked' ||
+      root.status === 'correction' ||
+      childStats.needs_decision > 0 ||
+      childStats.blocked > 0 ||
+      childStats.correction > 0
+
+    const shouldExpandL1 =
+      childStats.direct > 0 &&
+      !childStats.allChildrenAccepted &&
+      (
+        includeChildren === 'roots' ||
+        (includeChildren === 'focus' && (
+          focusRootIdSet.has(root.id) ||
+          hasUrgent ||
+          (!hasExplicitFocus && visibleRootNodes.length <= 3)
+        ))
+      )
+
+    if (shouldExpandL1) {
+      const directKids = childrenByParent.get(root.id) ?? []
+      card.children = directKids.map(ch => buildOneLineChild(ch, childrenByParent, descendantsById, refCountOf))
+    }
+
+    return card
+  })
+
+  // Surface 1-line accepted foundations referenced by active main-horizon nodes
+  const mainSubtreeNodes = []
+  for (const r of visibleRootNodes) {
+    mainSubtreeNodes.push(r, ...(descendantsById.get(r.id) ?? []))
+  }
+  const refAccMap = new Map()
+  for (const n of mainSubtreeNodes) {
+    if (n.status === 'accepted') continue
+    for (const refId of [...(n.dependsOn ?? []), ...(n.relatesTo ?? [])]) {
+      const target = byId.get(refId)
+      if (!target || target.status !== 'accepted') continue
+      let entry = refAccMap.get(target.id)
+      if (!entry) {
+        entry = {
+          id: target.id,
+          title: target.title,
+          evidence: target.evidence || '',
+          refCount: refCountOf(target),
+          referencedBy: [],
+        }
+        refAccMap.set(target.id, entry)
+      }
+      if (!entry.referencedBy.includes(n.id)) entry.referencedBy.push(n.id)
+    }
+  }
+  const referencedAccepted = Array.from(refAccMap.values())
+
+  // Compact ruleRoots: include all non-empty enabled rule roots + any custom rule roots
+  const compactRuleRoots = evaluated.ruleRoots
+    .filter(r => r.enabled && (r.totalNodes > 0 || !r.builtin))
+    .map(r => buildCompactRuleRootSummary(r, { maxItems: 12 }))
+
+  // Light open pool projection
+  const projectedOpen = (Array.isArray(snapshot.open) ? snapshot.open : []).map(o => {
+    const item = {
+      id: o.id,
+      title: o.title,
+      anchorNodeId: o.anchorNodeId ?? null,
+    }
+    if (o.path) item.path = o.path
+    return item
+  })
+
+  // Optional local focus neighborhood for write mutations or deep focusId
+  let focusNeighborhood
+  const neighborhoodIds = changedNodeIds.length > 0
+    ? changedNodeIds
+    : Array.from(focusNodeIdSet).filter(id => byId.get(id)?.parentId)
+  if (neighborhoodIds.length > 0) {
+    focusNeighborhood = neighborhoodIds.slice(0, 8).map(id => {
+      const n = byId.get(id)
+      const parent = n.parentId ? byId.get(n.parentId) : null
+      const directKids = childrenByParent.get(n.id) ?? []
+      return {
+        node: compactDebtNode(n, refCountOf(n)),
+        parent: parent ? { id: parent.id, title: parent.title, status: parent.status } : null,
+        children: directKids.map(ch => buildOneLineChild(ch, childrenByParent, descendantsById, refCountOf)),
+      }
+    })
+  }
+
+  return {
+    schemaVersion: snapshot.schemaVersion,
+    detail: 'horizon',
+    workspaceId: snapshot.workspaceId,
+    workspaceName: snapshot.workspaceName,
+    workspacePath: snapshot.workspacePath,
+    storagePath: snapshot.storagePath,
+    revision: snapshot.revision,
+    eventCount: snapshot.eventCount,
+    counts: snapshot.counts,
+    mainRootIds: evaluated.mainRootIds,
+    foldedRootIds: evaluated.foldedRootIds,
+    roots,
+    ruleRoots: compactRuleRoots,
+    referencedAccepted,
+    open: projectedOpen,
+    ...(focusNeighborhood ? { focusNeighborhood } : {}),
+    updatedAt: snapshot.updatedAt,
+    drilldownHint: 'Use action="read" with nodeId (and optional depth=1..2) to inspect a subtree, or ruleRootId to expand a rule root.',
+  }
+}
+
+/**
+ * Project a full workspace snapshot into 'full' (lossless), 'tiered' (flat hot/cold), or 'horizon' (L0 roots + focus L1 + ruleRoots).
+ * Does not mutate the input snapshot or on-disk snapshot.json.
+ */
+export function projectSnapshot(snapshot, rawDetail = 'full', opts = {}) {
+  const detail = normalizeSnapshotDetail(rawDetail, 'full')
+  if (!snapshot || typeof snapshot !== 'object') return snapshot
+  if (detail === 'full') {
+    return snapshot.detail === 'full' ? snapshot : { ...snapshot, detail: 'full' }
+  }
+  if (detail === 'horizon') {
+    return buildHorizonProjection(snapshot, opts)
+  }
+
+  const allNodes = Array.isArray(snapshot.nodes) ? snapshot.nodes : []
+  const nodesById = new Map(allNodes.map(n => [n.id, n]))
+
+  // Recompute fallback refCount in case snapshot was loaded from an older snapshot.json on disk
+  const refCountById = new Map()
+  for (const n of allNodes) {
+    const referenced = new Set()
+    for (const depId of n.dependsOn ?? []) {
+      if (depId && depId !== n.id && nodesById.has(depId)) referenced.add(depId)
+    }
+    for (const relId of n.relatesTo ?? []) {
+      if (relId && relId !== n.id && nodesById.has(relId)) referenced.add(relId)
+    }
+    for (const targetId of referenced) {
+      refCountById.set(targetId, (refCountById.get(targetId) ?? 0) + 1)
+    }
+  }
+
+  // Primary hot set: active non-accepted/non-debt statuses + explicitly pinned nodes
+  const primaryHotIds = new Set()
+  for (const n of allNodes) {
+    if (HOT_PRIMARY_STATUS_SET.has(n.status) || Boolean(n.pinned)) {
+      primaryHotIds.add(n.id)
+    }
+  }
+
+  // Splay promotion: any accepted (or other) node directly referenced by a hot node via relatesTo or dependsOn stays hot
+  const hotNodeIds = new Set(primaryHotIds)
+  for (const hotId of primaryHotIds) {
+    const hotNode = nodesById.get(hotId)
+    if (!hotNode) continue
+    for (const refId of [...(hotNode.relatesTo ?? []), ...(hotNode.dependsOn ?? [])]) {
+      if (refId && nodesById.has(refId)) {
+        hotNodeIds.add(refId)
+      }
+    }
+  }
+
+  let compactedAcceptedCount = 0
+  const projectedNodes = allNodes.map(n => {
+    const refCount = typeof n.refCount === 'number' ? n.refCount : (refCountById.get(n.id) ?? 0)
+    if (hotNodeIds.has(n.id)) {
+      return typeof n.refCount === 'number' ? n : { ...n, refCount }
+    }
+    if (n.status === 'accepted') {
+      compactedAcceptedCount += 1
+      return compactAcceptedNode(n, refCount)
+    }
+    if (n.status === 'debt') {
+      return compactDebtNode(n, refCount)
+    }
+    return typeof n.refCount === 'number' ? n : { ...n, refCount }
+  })
+
+  const projectedArchivedNodes = (Array.isArray(snapshot.archivedNodes) ? snapshot.archivedNodes : []).map(n => ({
+    id: n.id,
+    title: n.title,
+    archivedReason: n.archivedReason ?? null,
+    archivedAt: n.archivedAt ?? null,
+    compact: true,
+  }))
+
+  const projectedOpen = (Array.isArray(snapshot.open) ? snapshot.open : []).map(o => {
+    const item = {
+      id: o.id,
+      title: o.title,
+      text: clipText(o.text || '', 120),
+      anchorNodeId: o.anchorNodeId ?? null,
+      path: o.path ?? null,
+      source: o.source ?? 'ledger',
+      createdAt: o.createdAt,
+    }
+    if (o.userQuote) item.userQuote = clipText(o.userQuote, 120)
+    return item
+  })
+
+  const projectedDecisions = (Array.isArray(snapshot.decisions) ? snapshot.decisions : [])
+    .filter(d => hotNodeIds.has(d.nodeId))
+  const projectedInspections = (Array.isArray(snapshot.inspections) ? snapshot.inspections : [])
+    .filter(i => i.status === 'pending' || hotNodeIds.has(i.nodeId))
+
+  const compactRuleRoots = Array.isArray(snapshot.ruleRoots)
+    ? snapshot.ruleRoots.filter(r => r.enabled && (r.totalNodes > 0 || !r.builtin)).map(r => buildCompactRuleRootSummary(r))
+    : undefined
+
+  return {
+    ...snapshot,
+    detail: 'tiered',
+    hotNodeCount: hotNodeIds.size,
+    compactedAcceptedCount,
+    ...(compactRuleRoots ? { ruleRoots: compactRuleRoots } : {}),
+    nodes: projectedNodes,
+    archivedNodes: projectedArchivedNodes,
+    open: projectedOpen,
+    decisions: projectedDecisions,
+    inspections: projectedInspections,
+  }
+}
+
+/**
+ * Build a full-detail read entry for a target node with ancestors, backlinks, referencedAccepted, and optional depth subtree drilldown.
+ */
+export function buildNodeReadEntry(snapshot, nodeId, opts = {}) {
+  const cleanId = String(nodeId ?? '').trim()
+  const activeNodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : []
+  const archivedNodes = Array.isArray(snapshot?.archivedNodes) ? snapshot.archivedNodes : []
+  const activeById = new Map(activeNodes.map(n => [n.id, n]))
+  const archivedById = new Map(archivedNodes.map(n => [n.id, n]))
+  const node = activeById.get(cleanId) ?? archivedById.get(cleanId) ?? null
+  if (!node) return null
+
+  const lookupNode = (id) => activeById.get(id) ?? archivedById.get(id) ?? null
+
+  // 1. Ancestors: ordered from top-level root down to direct parent
+  const ancestors = []
+  const visitedAncestors = new Set([node.id])
+  let cursorId = node.parentId ?? null
+  while (cursorId && !visitedAncestors.has(cursorId)) {
+    visitedAncestors.add(cursorId)
+    const anc = lookupNode(cursorId)
+    if (!anc) break
+    ancestors.push({
+      id: anc.id,
+      title: anc.title,
+      status: anc.status,
+    })
+    cursorId = anc.parentId ?? null
+  }
+  ancestors.reverse()
+
+  // 2. Backlinks: other active (non-archived, including accepted) nodes referencing this node
+  const backlinks = []
+  for (const other of activeNodes) {
+    if (other.id === node.id) continue
+    if (Array.isArray(other.dependsOn) && other.dependsOn.includes(node.id)) {
+      backlinks.push({
+        id: other.id,
+        title: other.title,
+        status: other.status,
+        edgeKind: 'depends_on',
+      })
+    }
+    if (Array.isArray(other.relatesTo) && other.relatesTo.includes(node.id)) {
+      backlinks.push({
+        id: other.id,
+        title: other.title,
+        status: other.status,
+        edgeKind: 'relates_to',
+      })
+    }
+  }
+
+  // 3. Referenced accepted foundation nodes (via dependsOn or relatesTo)
+  const referencedAccepted = []
+  const seenAccepted = new Set()
+  for (const refId of [...(node.dependsOn ?? []), ...(node.relatesTo ?? [])]) {
+    if (!refId || refId === node.id || seenAccepted.has(refId)) continue
+    const target = activeById.get(refId)
+    if (!target || target.status !== 'accepted') continue
+    seenAccepted.add(refId)
+    referencedAccepted.push({
+      id: target.id,
+      title: target.title,
+      userQuote: target.userQuote || '',
+      summary: target.summary || '',
+      reply: target.reply || '',
+      evidence: target.evidence || '',
+      updatedAt: target.updatedAt,
+    })
+  }
+
+  const depth = Math.max(0, Math.min(3, Number.isInteger(opts.depth) ? opts.depth : (Number(opts.depth) || 0)))
+  const includeCompletedChildren = Boolean(opts.includeCompletedChildren)
+  const entry = {
+    node,
+    ancestors,
+    backlinks,
+    referencedAccepted,
+  }
+
+  if (depth >= 1 && activeById.has(node.id)) {
+    const { childrenByParent, descendantsById } = buildHierarchyMaps(activeNodes)
+    const refCountOf = (n) => (typeof n.refCount === 'number' ? n.refCount : 0)
+    const buildChildrenTree = (parentId, remainingDepth) => {
+      const directKids = childrenByParent.get(parentId) ?? []
+      return directKids.map(ch => {
+        const row = buildOneLineChild(ch, childrenByParent, descendantsById, refCountOf)
+        if (ch.summary) row.summary = clipText(ch.summary, 140)
+        if (remainingDepth > 1) {
+          const chStats = summarizeChildStats(ch, childrenByParent, descendantsById)
+          if (chStats.direct > 0 && (!chStats.allChildrenAccepted || includeCompletedChildren)) {
+            row.children = buildChildrenTree(ch.id, remainingDepth - 1)
+          }
+        }
+        return row
+      })
+    }
+    entry.childStats = summarizeChildStats(node, childrenByParent, descendantsById)
+    entry.children = buildChildrenTree(node.id, depth)
+  }
+
+  return entry
+}
+
+/**
+ * Expand a rule root by ID to inspect all matched trees/nodes with concise summaries.
+ */
+export function buildRuleRootReadEntry(snapshot, ruleRootId) {
+  const cleanId = String(ruleRootId ?? '').trim()
+  if (!cleanId) return null
+  const activeNodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : []
+  const byId = new Map(activeNodes.map(n => [n.id, n]))
+  const rules = Array.isArray(snapshot?.ruleRoots)
+    ? snapshot.ruleRoots
+    : evaluateRuleRoots(activeNodes, snapshot?.ruleRootDefs).ruleRoots
+  const rule = rules.find(r => r.id === cleanId)
+  if (!rule) return null
+
+  return {
+    id: rule.id,
+    title: rule.title,
+    description: rule.description || '',
+    builtin: Boolean(rule.builtin),
+    enabled: rule.enabled !== false,
+    scope: rule.scope,
+    foldFromMain: Boolean(rule.foldFromMain),
+    match: rule.match,
+    totalTrees: rule.totalTrees ?? 0,
+    totalNodes: rule.totalNodes ?? 0,
+    items: (rule.items ?? []).map(it => {
+      const full = byId.get(it.id)
+      return {
+        ...it,
+        summary: full ? clipText(full.summary || '', 180) : '',
+        evidence: full?.evidence || it.evidence || '',
+        reply: full ? clipText(full.reply || '', 160) : '',
+      }
+    }),
+  }
+}
+
+export function loadWorkspaceSnapshot(workspacePath) {
+  const meta = ensureWorkspaceLedger(workspacePath)
+  const events = readEvents(meta.eventsFile)
+  const state = replayEvents(meta, events)
+  const snapshot = buildSnapshot(state)
+  // Auto-rebuild snapshot.json if missing or out of sync with event log
+  let needsWrite = !fs.existsSync(meta.snapshotFile)
+  if (!needsWrite) {
+    try {
+      const existing = JSON.parse(fs.readFileSync(meta.snapshotFile, 'utf8'))
+      if (existing?.revision !== snapshot.revision || existing?.schemaVersion !== SCHEMA_VERSION) {
+        needsWrite = true
+      }
+    } catch {
+      needsWrite = true
+    }
+  }
+  if (needsWrite) {
+    try {
+      atomicWriteJson(meta.snapshotFile, snapshot)
+    } catch {}
+  }
+  return snapshot
+}
+
+/**
+ * Execute an atomic, locked, optimistic-concurrency guarded mutation on the workspace ledger.
+ */
+export async function mutateWorkspaceLedger(workspacePath, options, mutator) {
+  const meta = ensureWorkspaceLedger(workspacePath)
+  return withFileLock(meta.lockFile, async () => {
+    const events = readEvents(meta.eventsFile)
+    const state = replayEvents(meta, events)
+
+    const idempotencyKey = options?.idempotencyKey ? String(options.idempotencyKey).trim() : ''
+    if (idempotencyKey && state.idempotencyResults.has(idempotencyKey)) {
+      const prev = state.idempotencyResults.get(idempotencyKey)
+      const snapshot = buildSnapshot(state)
+      return {
+        idempotent: true,
+        revision: snapshot.revision,
+        result: prev.resultSummary,
+        snapshot,
+      }
+    }
+
+    if (options?.expectedRevision !== undefined && options?.expectedRevision !== null && options?.expectedRevision !== '') {
+      const expected = Number(options.expectedRevision)
+      if (!Number.isInteger(expected) || expected !== state.revision) {
+        throw new IntentTreeError(
+          'STALE_REVISION',
+          `账本版本已变更（当前 rev ${state.revision}，提交预期 rev ${options.expectedRevision}），请刷新后再试`,
+          {
+            currentRevision: state.revision,
+            expectedRevision: expected,
+          },
+        )
+      }
+    }
+
+    const planned = await mutator(state, meta)
+    const eventsToAppend = Array.isArray(planned.events) ? planned.events : [planned.event].filter(Boolean)
+    let currentRev = state.revision
+
+    for (let i = 0; i < eventsToAppend.length; i++) {
+      currentRev += 1
+      const ev = {
+        eventId: makeShortId('E'),
+        revision: currentRev,
+        timestamp: nowIso(),
+        actor: options?.actor || 'user',
+        ...(i === 0 && idempotencyKey ? { idempotencyKey } : {}),
+        ...(i === eventsToAppend.length - 1 && planned.resultSummary ? { resultSummary: planned.resultSummary } : {}),
+        ...eventsToAppend[i],
+      }
+      appendEvent(meta.eventsFile, ev)
+      events.push(ev)
+    }
+
+    const nextState = replayEvents(meta, events)
+    const snapshot = buildSnapshot(nextState)
+    atomicWriteJson(meta.snapshotFile, snapshot)
+
+    return {
+      idempotent: false,
+      revision: snapshot.revision,
+      result: planned.resultSummary ?? null,
+      snapshot,
+    }
+  })
+}
+
+export function assertExpectedEpoch(node, expectedEpoch) {
+  if (expectedEpoch === undefined || expectedEpoch === null || expectedEpoch === '') return
+  const expected = Number(expectedEpoch)
+  if (!Number.isInteger(expected) || expected !== node.epoch) {
+    throw new IntentTreeError(
+      'STALE_EPOCH',
+      `节点「${node.title}」代次已变更（当前 epoch ${node.epoch}，预期 ${expectedEpoch}），请刷新后再试`,
+      { nodeId: node.id, currentEpoch: node.epoch, expectedEpoch: expected },
+    )
+  }
+}
+
+export function assertNodeExists(state, id) {
+  const cleanId = String(id ?? '').trim()
+  if (!cleanId) throw new IntentTreeError('INVALID_INPUT', 'node id is required')
+  const node = state.nodesById.get(cleanId)
+  if (!node) throw new IntentTreeError('UNKNOWN_NODE', `Node "${cleanId}" not found in this workspace`)
+  return node
+}
+
+export function validateCreatePayload(state, args) {
+  const id = args.id ? String(args.id).trim() : makeShortId('N')
+  if (state.nodesById.has(id)) {
+    throw new IntentTreeError('INVALID_INPUT', `Node ID "${id}" already exists`)
+  }
+  const title = normalizeText(args.title, { maxLen: 40, field: 'title', required: true })
+  const summary = normalizeText(args.summary ?? '', { maxLen: 400, field: 'summary' })
+  const userQuote = normalizeText(args.userQuote ?? args.quote ?? '', { maxLen: 300, field: 'userQuote' })
+  const parentId = validateParent(state.nodesById, id, args.parentId)
+  const belongsTo = args.belongsTo !== undefined ? validateParent(state.nodesById, id, args.belongsTo) : parentId
+  const dependsOn = args.dependsOn ? validateDependsOn(state.nodesById, id, args.dependsOn) : []
+  const relatesTo = args.relatesTo ? validateRelatesTo(state.nodesById, id, args.relatesTo) : []
+  const originSession = args.originSession !== undefined && args.originSession !== null && String(args.originSession).trim()
+    ? normalizeText(args.originSession, { maxLen: 120 })
+    : null
+  const status = normalizeNodeStatus(args.status, 'debt')
+  const rawQuestion = args.decisionQuestion !== undefined
+    ? args.decisionQuestion
+    : (args.question !== undefined ? args.question : (args.needsDecision !== undefined ? args.needsDecision : ''))
+  const decisionQuestion = rawQuestion ? normalizeText(rawQuestion, { maxLen: 240, field: 'decisionQuestion' }) : ''
+  const decisionOptions = normalizeDecisionOptions(args.decisionOptions)
+  const needsDecision = status === 'needs_decision'
+    ? (decisionQuestion || normalizeText(summary || title, { maxLen: 240 }) || title)
+    : (args.needsDecision ? normalizeText(args.needsDecision, { maxLen: 240 }) : null)
+
+  const kind = args.kind === 'decision' ? 'decision' : (args.kind ? normalizeText(args.kind, { maxLen: 32 }) : 'task')
+  const decisionOnly = Boolean(args.decisionOnly || kind === 'decision')
+
+  return {
+    id,
+    title,
+    summary,
+    userQuote,
+    parentId,
+    belongsTo,
+    dependsOn,
+    relatesTo,
+    originSession,
+    externalRef: args.externalRef ? normalizeText(args.externalRef, { maxLen: 160 }) : null,
+    guildTicketId: args.guildTicketId ? normalizeText(args.guildTicketId, { maxLen: 80 }) : null,
+    kind,
+    decisionOnly,
+    status,
+    icon: args.icon ? String(args.icon).trim() : 'spark',
+    holder: args.holder ? String(args.holder).trim() : null,
+    holderLabel: args.holderLabel ? normalizeText(args.holderLabel, { maxLen: 60 }) : '',
+    needsDecision,
+    decisionQuestion,
+    decisionOptions,
+    correctionOld: args.correctionOld ? normalizeText(args.correctionOld, { maxLen: 240 }) : '',
+    correctionNew: args.correctionNew ? normalizeText(args.correctionNew, { maxLen: 240 }) : '',
+    pinned: Boolean(args.pinned),
+    restricted: Boolean(args.restricted),
+    restrictionApproved: Boolean(args.restrictionApproved),
+  }
+}
+
+function isPathInside(parentDir, childPath) {
+  const rel = path.relative(parentDir, childPath)
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+}
+
+function isBinaryEvidenceExt(filePath) {
+  return /\.(png|jpe?g|webp|gif|bmp|ico|pdf|mp4|webm|ogg|mp3|wav)$/i.test(filePath)
+}
+
+function stripLineAnchor(raw) {
+  let clean = String(raw ?? '').trim().replace(/^['"`(]+|['"`),;]+$/g, '')
+  if (!clean) return ''
+  // Strip markdown anchor #L12-L34 or file:line:col suffix
+  clean = clean.replace(/#L\d+(?:-L?\d+)?$/i, '')
+  clean = clean.replace(/:\d+(?::\d+)?$/, '')
+  return clean.trim()
+}
+
+function getAllowedEvidenceRoots(meta) {
+  const roots = [meta.workspacePath]
+  try {
+    roots.push(fs.realpathSync(os.tmpdir()))
+  } catch {
+    roots.push(path.resolve(os.tmpdir()))
+  }
+  const brainDir = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain')
+  if (fs.existsSync(brainDir)) {
+    try { roots.push(fs.realpathSync(brainDir)) } catch { roots.push(brainDir) }
+  }
+  return roots
+}
+
+export function resolveVerifiedFileEvidence(meta, rawCandidate) {
+  const candidate = stripLineAnchor(rawCandidate)
+  if (!candidate || candidate.includes('\n')) return null
+
+  let absPath
+  if (path.isAbsolute(candidate)) {
+    const resolved = path.resolve(candidate)
+    if (!fs.existsSync(resolved)) return null
+    let realPath
+    try { realPath = fs.realpathSync(resolved) } catch { return null }
+    const allowedRoots = getAllowedEvidenceRoots(meta)
+    const inAllowed = allowedRoots.some(root => realPath === root || isPathInside(root, realPath))
+    if (!inAllowed) return null
+    absPath = realPath
+  } else {
+    const resolved = path.resolve(meta.workspacePath, candidate)
+    if (!isPathInside(meta.workspacePath, resolved)) return null
+    if (!fs.existsSync(resolved)) return null
+    let realPath
+    try { realPath = fs.realpathSync(resolved) } catch { return null }
+    if (!isPathInside(meta.workspacePath, realPath)) return null
+    absPath = realPath
+  }
+
+  let stat
+  try { stat = fs.statSync(absPath) } catch { return null }
+  if (!stat.isFile() || stat.size <= 0) return null
+
+  if (!isBinaryEvidenceExt(absPath)) {
+    try {
+      const sample = fs.readFileSync(absPath, 'utf8')
+      if (!sample.trim()) return null
+    } catch {
+      return null
+    }
+  }
+
+  return isPathInside(meta.workspacePath, absPath)
+    ? path.relative(meta.workspacePath, absPath)
+    : absPath
+}
+
+export function verifyInspectionReportFile(meta, rawReportPath) {
+  const candidate = String(rawReportPath ?? '').trim()
+  if (!candidate || candidate.includes('\n')) {
+    throw new IntentTreeError(
+      'INSPECTION_REPORT_MISSING',
+      'complete_inspect(completed) requires a valid non-empty reportPath on disk',
+      { reportPath: rawReportPath ?? null },
+    )
+  }
+
+  const resolved = path.isAbsolute(candidate)
+    ? path.resolve(candidate)
+    : path.resolve(meta.workspacePath, candidate)
+
+  if (!isPathInside(meta.workspacePath, resolved)) {
+    throw new IntentTreeError(
+      'INSPECTION_REPORT_MISSING',
+      `督察报告路径必须位于当前工作区内：${candidate}`,
+      { reportPath: candidate },
+    )
+  }
+  if (!fs.existsSync(resolved)) {
+    throw new IntentTreeError(
+      'INSPECTION_REPORT_MISSING',
+      `督察报告文件在磁盘上不存在，禁止推进为 completed：${candidate}`,
+      { reportPath: candidate },
+    )
+  }
+
+  const realPath = fs.realpathSync(resolved)
+  if (!isPathInside(meta.workspacePath, realPath)) {
+    throw new IntentTreeError(
+      'INSPECTION_REPORT_MISSING',
+      `督察报告符号链接越界工作区：${candidate}`,
+      { reportPath: candidate },
+    )
+  }
+  const stat = fs.statSync(realPath)
+  if (!stat.isFile() || stat.size <= 0) {
+    throw new IntentTreeError(
+      'INSPECTION_REPORT_MISSING',
+      `督察报告文件为空或不是常规文件，禁止推进为 completed：${candidate}`,
+      { reportPath: candidate },
+    )
+  }
+  const text = fs.readFileSync(realPath, 'utf8')
+  if (!text.trim()) {
+    throw new IntentTreeError(
+      'INSPECTION_REPORT_MISSING',
+      `督察报告内容为空白，禁止推进为 completed：${candidate}`,
+      { reportPath: candidate },
+    )
+  }
+
+  return {
+    absPath: realPath,
+    relPath: path.relative(meta.workspacePath, realPath),
+    size: stat.size,
+  }
+}
+
+export function verifyFinishEvidence(state, node, args, meta) {
+  const verified = []
+
+  // 1. Check explicit inspectionId or INSP-... token inside evidence
+  const inspectionIds = new Set()
+  if (args.inspectionId && String(args.inspectionId).trim()) {
+    inspectionIds.add(String(args.inspectionId).trim())
+  }
+  const rawEvidenceText = String(args.evidence ?? '')
+  for (const m of rawEvidenceText.matchAll(/\b(INSP-[a-zA-Z0-9_-]+)\b/g)) {
+    inspectionIds.add(m[1])
+  }
+
+  for (const inspId of inspectionIds) {
+    const insp = state.inspectionsById?.get(inspId)
+      ?? (node.inspections ?? []).find(i => i.id === inspId)
+    if (!insp || insp.nodeId !== node.id || insp.status !== 'completed' || !insp.reportPath) {
+      continue
+    }
+    try {
+      const checked = verifyInspectionReportFile(meta, insp.reportPath)
+      verified.push({ kind: 'inspection', inspectionId: insp.id, reportPath: checked.relPath })
+    } catch {}
+  }
+
+  // 2. Check concrete file paths in evidence / evidencePaths / handoffPath / node.handoffPath
+  const pathCandidates = []
+  if (Array.isArray(args.evidencePaths)) {
+    for (const p of args.evidencePaths) {
+      if (typeof p === 'string' && p.trim()) pathCandidates.push(p.trim())
+    }
+  }
+  if (rawEvidenceText.trim()) {
+    for (const seg of rawEvidenceText.split(/[\n,;]+/)) {
+      const trimmed = seg.trim()
+      if (!trimmed) continue
+      pathCandidates.push(trimmed)
+      // Also inspect individual whitespace tokens so phrases like "see reports/a.md" still resolve real files
+      for (const tok of trimmed.split(/\s+/)) {
+        if (tok && tok !== trimmed) pathCandidates.push(tok)
+      }
+    }
+  }
+  const explicitHandoff = args.handoffPath ?? args.path ?? ''
+  if (String(explicitHandoff).trim()) {
+    pathCandidates.push(String(explicitHandoff).trim())
+  }
+  if (node.handoffPath && String(node.handoffPath).trim()) {
+    pathCandidates.push(String(node.handoffPath).trim())
+  }
+
+  const seenPaths = new Set()
+  for (const cand of pathCandidates) {
+    const resolved = resolveVerifiedFileEvidence(meta, cand)
+    if (resolved && !seenPaths.has(resolved)) {
+      seenPaths.add(resolved)
+      verified.push({ kind: 'file', path: resolved })
+    }
+  }
+
+  if (verified.length === 0) {
+    throw new IntentTreeError(
+      'EVIDENCE_REQUIRED',
+      `节点「${node.title}」验收完工（finish）必须提供至少一条真实可定位的外部证据（工作区内已存在且非空的文件/截图/测试输出路径，或关联一条已 completed 的独立督察单 inspectionId），拒绝空证据或纯口头结论`,
+      {
+        nodeId: node.id,
+        providedEvidence: rawEvidenceText || null,
+        providedInspectionId: args.inspectionId || null,
+      },
+    )
+  }
+
+  return verified
+}
+
+export function validateFinishInvariants(state, node, args, meta = state.meta) {
+  const actor = String(args.actor || '').trim()
+  const actorRole = args.actorRole || 'agent'
+  const isBoss = actorRole === 'boss' || actorRole === 'user'
+
+  // Invariant 1: Only current holder (or boss/user) may finish when a holder is assigned
+  if (node.holder && !isBoss && actor && node.holder !== actor) {
+    throw new IntentTreeError(
+      'NOT_HOLDER',
+      `节点「${node.title}」当前持票人为 ${node.holder}，不允许 ${actor} 代为交卷`,
+      { nodeId: node.id, holder: node.holder, actor },
+    )
+  }
+
+  const reply = normalizeText(args.reply ?? '', { maxLen: 500 })
+  const evidence = normalizeText(args.evidence ?? '', { maxLen: 300 })
+  const handoffPath = args.handoffPath ?? args.path ? normalizeText(args.handoffPath ?? args.path, { maxLen: 240 }) : ''
+  const inspectionId = args.inspectionId ? String(args.inspectionId).trim() : ''
+  if (!reply && !evidence && !handoffPath && !inspectionId && !Array.isArray(args.evidencePaths)) {
+    throw new IntentTreeError('EVIDENCE_REQUIRED', 'finish requires verifiable external evidence (existing file path or completed inspectionId)')
+  }
+
+  // Invariant 2: Unfinished direct children or unmet hard dependsOn reject finish(accepted)
+  const unfinishedChildren = Array.from(state.nodesById.values())
+    .filter(c => c.parentId === node.id && !c.archivedReason && c.status !== 'accepted')
+    .map(c => c.id)
+  if (unfinishedChildren.length > 0) {
+    throw new IntentTreeError(
+      'UNFINISHED_CHILDREN',
+      `节点「${node.title}」仍有未完工子项（${unfinishedChildren.join(', ')}），拒绝标为已验收`,
+      { nodeId: node.id, unfinishedChildren },
+    )
+  }
+
+  const unmetDeps = (node.dependsOn ?? []).filter(depId => {
+    const dep = state.nodesById.get(depId)
+    return dep && !isDependencySatisfied(dep, node)
+  })
+  if (unmetDeps.length > 0) {
+    throw new IntentTreeError(
+      'DEPENDENCY_UNMET',
+      `节点「${node.title}」前置依赖尚未验收（${unmetDeps.join(', ')}），拒绝标为已验收`,
+      { nodeId: node.id, unmetDeps },
+    )
+  }
+
+  // Invariant 3: Unresolved needs_decision, [UNCLOSED], or unapproved restrictions reject finish(accepted)
+  if (node.status === 'needs_decision' || (node.needsDecision && !node.latestDecision)) {
+    throw new IntentTreeError(
+      'UNRESOLVED_DECISION',
+      `节点「${node.title}」存在未裁决的老板拍板项，拒绝标为已验收`,
+      { nodeId: node.id },
+    )
+  }
+
+  if (/\[UNCLOSED\]/i.test(reply) || /\[UNCLOSED\]/i.test(evidence)) {
+    throw new IntentTreeError(
+      'UNRESOLVED_DECISION',
+      `交卷内容包含 [UNCLOSED] 未闭合项，请先上传拍板而不要宣告完成`,
+      { nodeId: node.id },
+    )
+  }
+
+  const hasUnauthorizedRestrictions = Boolean(args.hasUnauthorizedRestrictions) || (node.restricted && !node.restrictionApproved)
+  if (hasUnauthorizedRestrictions && !isBoss) {
+    throw new IntentTreeError(
+      'UNDECLARED_RESTRICTIONS',
+      `节点「${node.title}」包含未经老板授权的限制/特判，请先上传拍板`,
+      { nodeId: node.id },
+    )
+  }
+
+  // Invariant 4: External verifiable evidence check (no empty or purely verbal claims)
+  const verifiedEvidence = verifyFinishEvidence(state, node, args, meta)
+  const normalizedEvidence = evidence
+    || (verifiedEvidence[0]?.kind === 'inspection'
+      ? `${verifiedEvidence[0].inspectionId} (${verifiedEvidence[0].reportPath})`
+      : verifiedEvidence[0]?.path || '')
+
+  return { reply, evidence: normalizedEvidence, handoffPath, verifiedEvidence }
+}
+
+export function validateDecidePermission(args) {
+  const role = String(args.actorRole || 'agent').toLowerCase()
+  if (role !== 'user' && role !== 'boss') {
+    throw new IntentTreeError(
+      'FORBIDDEN_DECIDE',
+      '拍板裁决（decide）仅限老板在 Web UI 或显式用户身份下执行，AI 不得代老板拍板',
+    )
+  }
+  if (args.optionId !== undefined && args.optionId !== null && String(args.optionId).trim() !== '') {
+    return 'option'
+  }
+  const action = String(args.choice || args.decideAction || args.decisionAction || 'custom').trim()
+  if (!DECIDE_ACTION_SET.has(action)) {
+    throw new IntentTreeError('INVALID_INPUT', `Unsupported decide choice/action "${action}"`)
+  }
+  return action
+}
+
+export function validateInspectPermission(node, args) {
+  const inspector = normalizeText(args.inspector || 'inspector-cat', { maxLen: 80, field: 'inspector', required: true })
+  const requestedBy = normalizeText(args.actor || 'user', { maxLen: 80 })
+  // Prohibit self-inspection: inspector cannot be the node's own holder or the requesting worker/lead
+  if (node.holder && inspector === node.holder) {
+    throw new IntentTreeError(
+      'FORBIDDEN_SELF_INSPECT',
+      `督察猫必须独立只读：禁止节点持票人「${node.holder}」自审`,
+      { nodeId: node.id, inspector, holder: node.holder },
+    )
+  }
+  if (args.actorRole === 'agent' && requestedBy && inspector === requestedBy) {
+    throw new IntentTreeError(
+      'FORBIDDEN_SELF_INSPECT',
+      `督察猫必须独立只读：禁止主控或执行者「${requestedBy}」兼任自己的 inspector`,
+      { nodeId: node.id, inspector, requestedBy },
+    )
+  }
+  return { inspector, requestedBy }
+}
+
+export function writeOpenIdeaFile(meta, { id, title, text, userQuote, source }) {
+  const safeSlug = title.replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, '-').replace(/-+/g, '-').slice(0, 24) || id
+  const fileName = `${id.toLowerCase()}-${safeSlug}.md`
+  const absPath = path.join(meta.openDir, fileName)
+  const lines = [
+    `# ${title}`,
+    '',
+    `- id: \`${id}\``,
+    `- source: ${source || 'user'}`,
+    `- createdAt: ${nowIso()}`,
+    '',
+    text || title,
+  ]
+  if (userQuote) {
+    lines.push('', `> ${userQuote}`)
+  }
+  fs.writeFileSync(absPath, `${lines.join('\n')}\n`, 'utf8')
+  return path.relative(meta.workspacePath, absPath)
+}
+
+export function resolveInspectionReportPath(meta, { inspectionId, nodeId }) {
+  const fileName = `${String(inspectionId).toLowerCase()}-${String(nodeId).toLowerCase()}.md`
+  const absPath = path.join(meta.reportsDir, fileName)
+  return path.relative(meta.workspacePath, absPath)
+}
+
+export function validateArchiveReason(reason) {
+  const clean = String(reason || 'cancelled').trim()
+  if (!ARCHIVE_REASON_SET.has(clean)) {
+    throw new IntentTreeError('INVALID_INPUT', `Unsupported archive reason: "${clean}" (expected cancelled | failed | merged)`)
+  }
+  return clean
+}
+
+export function generateDemoSeedEvents() {
+  return [
+    {
+      type: 'node.created',
+      payload: {
+        id: 'N-root',
+        title: '花铃小院 · P1.7 收口',
+        summary: 'P1.7 体验收口总目标：收拢战斗反馈、选卡铲子手感与实机整体验证，欠账与远期灵感保持分层。',
+        userQuote: '把体验毛刺收干净，别让细节把节奏拖垮。',
+        parentId: null,
+        belongsTo: null,
+        dependsOn: [],
+        status: 'running',
+        icon: 'bellCrown',
+        holder: 'lead-session',
+        holderLabel: '总控统筹',
+      },
+    },
+    {
+      type: 'node.created',
+      payload: {
+        id: 'N-icedmg',
+        title: '冰花伤害=1',
+        summary: '冰花命中稳定结算 1 点基础伤害并叠加温降，45 项不变量全绿，实机手感已确认验收。',
+        userQuote: '寒冰不是纯辅助，冰花也要有明确的基础伤害感。',
+        parentId: 'N-root',
+        dependsOn: [],
+        status: 'accepted',
+        icon: 'snowflake',
+        holder: 'combat-worker',
+        holderLabel: '战斗 worker · 已实机核验',
+        handoffPath: 'bellgarden/src/garden.js',
+      },
+    },
+    {
+      type: 'node.created',
+      payload: {
+        id: 'N-cardbar',
+        title: '选卡去挡条',
+        summary: '左侧竖排横向卡槽与 16:10 选关图卡墙均已去挡条，1280×800 实拍零遮挡通过。',
+        userQuote: '选卡界面干净点，别让多余挡条盖住小院草坪。',
+        parentId: 'N-root',
+        dependsOn: [],
+        status: 'accepted',
+        icon: 'cards',
+        holder: 'ui-worker',
+        holderLabel: 'UI worker · 已实拍审图',
+        handoffPath: 'bellgarden/src/page.html',
+      },
+    },
+    {
+      type: 'node.created',
+      payload: {
+        id: 'N-28cap',
+        title: '28槽上限?',
+        summary: '执行者拟保留 28 槽势能保护上限以防极端卡顿，但此前方向倾向自由衰减——等你拍板放开还是限制。',
+        userQuote: '先看自然衰减效果，不要悄悄写死一个奇怪的数字上限。',
+        parentId: 'N-root',
+        dependsOn: [],
+        kind: 'decision',
+        decisionOnly: true,
+        status: 'needs_decision',
+        icon: 'scaleDecision',
+        holder: 'worker-04b2',
+        holderLabel: '执行者请求老板拍板',
+        needsDecision: '势能槽位超过 28 个时，改用自然衰减还是保留 28 槽硬上限？',
+        decisionQuestion: '势能槽位超过 28 个时，改用自然衰减还是保留 28 槽硬上限？',
+        decisionOptions: [
+          {
+            id: 'natural-decay',
+            label: '改用自然衰减（不设硬上限）',
+            summary: '贴合原话方向，避免突兀的数字硬顶；后续由实机帧率观测兜底。',
+            recommended: true,
+            effect: 'approve',
+          },
+          {
+            id: 'keep-28-cap',
+            label: '保留 28 槽性能保护上限',
+            summary: '优先保证极端同屏场景不掉帧，接受存在显式上限边界并放行联调。',
+            recommended: false,
+            effect: 'approve',
+          },
+          {
+            id: 'benchmark-first',
+            label: '退回先补 28+ 槽压测对照',
+            summary: '暂不放行下游联调，先让执行者补一组帧率对比数据后再拍板。',
+            recommended: false,
+            effect: 'reject',
+          },
+        ],
+        restricted: true,
+        restrictionApproved: false,
+      },
+    },
+    {
+      type: 'node.created',
+      payload: {
+        id: 'N-temp',
+        title: '物理温度场',
+        summary: '早期文档写着「寒冰纯降温无伤」，已在实战复盘中推翻，现统一按物理温度场 + 冰花伤害=1 口径推进。',
+        userQuote: '别把寒冰当孤立减速 debuff，它背后是一套统一温度规则。',
+        parentId: 'N-icedmg',
+        dependsOn: [],
+        status: 'correction',
+        icon: 'thermoWave',
+        holder: 'inspector-cat',
+        holderLabel: '督察猫标注事实更正',
+        correctionOld: '旧前提：寒冰纯降温减速，不参与基础伤害结算',
+        correctionNew: '新事实：统一物理温度场模型，冰花基础伤害=1 且与火焰耦合',
+      },
+    },
+    {
+      type: 'node.created',
+      payload: {
+        id: 'N-shovel',
+        title: '铲子点选',
+        summary: '正在收尾铲子不锁格命中判定与悬停高亮反馈，完成后立即汇入下游实机整体验证。',
+        userQuote: '格点模式铲植物别强行吸附错格，点哪棵铲哪棵才顺手。',
+        parentId: 'N-cardbar',
+        dependsOn: [],
+        status: 'running',
+        icon: 'shovel',
+        holder: 'ui-worker-62e7',
+        holderLabel: '交互 worker 施工中',
+      },
+    },
+    {
+      type: 'node.created',
+      payload: {
+        id: 'N-verify',
+        title: '实机整体验证',
+        summary: '当前被「28槽上限?」硬前置锁住。老板拍板 28 槽口径后立即解锁进入真机联调。',
+        userQuote: '所有手感改动必须跑真机看画面，不能光靠单测说通过。',
+        parentId: 'N-shovel',
+        dependsOn: ['N-28cap'],
+        status: 'debt',
+        icon: 'shieldVerify',
+        holder: null,
+        holderLabel: '待前置放行后启动',
+      },
+    },
+    {
+      type: 'node.created',
+      payload: {
+        id: 'N-pole',
+        title: '撑杆僵尸',
+        summary: '暂未开工的后续欠账槽：待 P1.7 实机验完后，复用管线抽取原生撑杆僵尸骨骼动画。',
+        userQuote: '等这波收口稳了，再去抽原生撑杆骨骼慢打磨。',
+        parentId: 'N-verify',
+        dependsOn: [],
+        status: 'debt',
+        icon: 'poleVault',
+        holder: null,
+        holderLabel: 'Phase 2 欠账槽',
+      },
+    },
+    {
+      type: 'node.created',
+      payload: {
+        id: 'N-ash',
+        title: '灰烬动画',
+        summary: '暂未开工的后续欠账槽：补全全系焦炭眨眼化灰过渡帧与爆炸残留烟尘层次。',
+        userQuote: '焦炭化灰的节奏要脆，别拖泥带水。',
+        parentId: 'N-verify',
+        dependsOn: [],
+        status: 'debt',
+        icon: 'ashSpark',
+        holder: null,
+        holderLabel: 'Phase 2 欠账槽',
+      },
+    },
+    {
+      type: 'node.created',
+      payload: {
+        id: 'N-bgm',
+        title: '一代音乐包',
+        summary: '暂未开工的后续欠账槽：基于双轨同步大潮路由，逐首编配与听审对照音轨。',
+        userQuote: '音乐路由先通着，曲包慢工出细活。',
+        parentId: 'N-verify',
+        dependsOn: [],
+        status: 'debt',
+        icon: 'musicNote',
+        holder: null,
+        holderLabel: 'Phase 2 欠账槽',
+      },
+    },
+    {
+      type: 'open.added',
+      payload: {
+        id: 'O-icefire',
+        title: '冰火淬火爆伤',
+        text: '轻飘在物理温度场旁的设计火花：极寒目标遭烈焰击中是否触发「淬火」瞬爆？保持开放态，不压成硬任务。',
+        userQuote: '先别急着定死数值，留着看温度场玩起来之后有没有自然火花。',
+        anchorNodeId: 'N-temp',
+        source: 'seed',
+        icon: 'iceFire',
+      },
+    },
+    {
+      type: 'open.added',
+      payload: {
+        id: 'O-ch3road',
+        title: '第三章王国大道',
+        text: '漂浮在远期视野旁的灵感气泡：尝试王国大道式弯折路径与高台视野，当前不进正式工期。',
+        userQuote: '多路径折线先别硬塞进直线引擎，想清楚氛围再说。',
+        anchorNodeId: 'N-bgm',
+        source: 'seed',
+        icon: 'roadArch',
+      },
+    },
+  ]
+}
