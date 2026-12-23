@@ -4367,3 +4367,33 @@ test('29. Browser Event Bus Bridge: window.__DSH_INTENT_TREE_LINKS__, dsh:intent
   assert.ok(revealedArch, 'archived completed root must now render on canvas')
   assert.match(revealedArch.props.className, /\bis-selected\b/, 'archived completed root must become selected')
 })
+
+test('30. P0 Canvas & Compositor Perf Guards: Zero backdrop-filter, Zero Idle Repaint Animations, rAF Pan/Zoom Coalescing & Memoized World Layers', () => {
+  const clientCode = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+
+  // 1. No GPU-heavy backdrop-filter layers in world/overlays
+  assert.equal(/backdrop-filter\s*:/i.test(clientCode), false, 'client.js must not use backdrop-filter')
+
+  // 2. No idle 60fps CPU-repainting animations:
+  //    - dshItBreatheBlue must NOT animate box-shadow
+  const breatheMatch = clientCode.match(/@keyframes\s+dshItBreatheBlue\s*\{[\s\S]*?\n\}/)
+  assert.ok(breatheMatch, 'dshItBreatheBlue keyframes should exist')
+  assert.equal(/box-shadow/i.test(breatheMatch[0]), false, 'dshItBreatheBlue must be compositor-only (no box-shadow)')
+  //    - SVG dash flow only runs on focused dep edges, never globally idle
+  assert.equal(/(?:^|\n)\s*\.dsh-it-edge-dep\s*\{[^}]*dshItDashFlow/s.test(clientCode), false, '.dsh-it-edge-dep must not animate dshItDashFlow when idle')
+  assert.match(clientCode, /\.dsh-it-edge-group\.is-focused\s+\.dsh-it-edge-dep\s*\{[^}]*dshItDashFlow/s)
+  //    - No idle infinite spin on root rings or floating bob on open clouds
+  assert.equal(/\.dsh-it-root-ring\s*\{[^}]*dshItSpin/s.test(clientCode), false, '.dsh-it-root-ring must not continuously spin when idle')
+  assert.equal(/data-it-visual="open"\][^{]*\{[^}]*dshItFloat/s.test(clientCode), false, 'open clouds must not continuously bob when idle')
+  //    - Respect prefers-reduced-motion
+  assert.match(clientCode, /@media\s*\(prefers-reduced-motion:\s*reduce\)/)
+
+  // 3. Structural perf invariants: rAF viewport coalescing, cached viewportRectRef, memoized edgeCurves/edgesLayer/nodesLayer, shallow sessionTitlesCacheRef
+  assert.match(clientCode, /const\s+viewportRectRef\s*=\s*useRef/)
+  assert.match(clientCode, /const\s+scheduleViewport\s*=\s*useCallback/)
+  assert.match(clientCode, /const\s+edgeCurves\s*=\s*useMemo/)
+  assert.match(clientCode, /const\s+edgesLayer\s*=\s*useMemo/)
+  assert.match(clientCode, /const\s+nodesLayer\s*=\s*useMemo/)
+  assert.match(clientCode, /const\s+sessionTitlesCacheRef\s*=\s*useRef/)
+  assert.equal(/JSON\.stringify\s*\(\s*Object\.keys\(byId\)\.sort\(\)/.test(clientCode), false, 'must not stringify+sort all session titles on every store tick')
+})

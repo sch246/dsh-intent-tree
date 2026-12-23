@@ -271,7 +271,6 @@ window.__ModuleLoader__.load({
   z-index: 35;
   background: var(--it-chrome-bg);
   border-bottom: 1px solid var(--it-chrome-border);
-  backdrop-filter: blur(12px);
   padding: 8px 11px 8px;
   flex-shrink: 0;
 }
@@ -459,7 +458,6 @@ window.__ModuleLoader__.load({
   background: var(--it-tooltip-bg);
   border: 1px solid var(--it-tooltip-border);
   box-shadow: var(--it-tooltip-shadow);
-  backdrop-filter: blur(14px);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -788,11 +786,15 @@ window.__ModuleLoader__.load({
   stroke: var(--it-edge-dep-locked);
   stroke-width: 2.2;
   stroke-dasharray: 6 5;
-  animation: dshItDashFlow 1.25s linear infinite;
 }
 .dsh-it-edge-dep.unlocked {
   stroke: var(--it-edge-dep-open);
   stroke-dasharray: 7 4;
+}
+.dsh-it-edge-group.is-focused .dsh-it-edge-dep {
+  animation: dshItDashFlow 1.25s linear infinite;
+}
+.dsh-it-edge-group.is-focused .dsh-it-edge-dep.unlocked {
   animation: dshItDashFlow 0.85s linear infinite;
 }
 .dsh-it-edge-dep.is-cross {
@@ -909,7 +911,6 @@ window.__ModuleLoader__.load({
   border-radius: 50%;
   border: 1.5px dashed var(--it-accent-gold);
   opacity: 0.56;
-  animation: dshItSpin 34s linear infinite;
   pointer-events: none;
 }
 .dsh-it-node[data-it-visual="accepted"] .dsh-it-root-ring { border-color: var(--it-accepted-rim); opacity: 0.72; }
@@ -938,7 +939,6 @@ window.__ModuleLoader__.load({
 }
 .dsh-it-node.is-live-running .dsh-it-medallion {
   box-shadow: 0 0 20px var(--it-running-glow), 0 4px 12px rgba(0, 0, 0, 0.24);
-  animation: dshItBreatheBlue 2.8s ease-in-out infinite;
 }
 .dsh-it-running-orbit {
   position: absolute;
@@ -947,6 +947,7 @@ window.__ModuleLoader__.load({
   border: 2px solid transparent;
   border-top-color: var(--it-running-rim);
   border-right-color: rgba(96, 198, 255, 0.35);
+  will-change: transform;
   animation: dshItSpin 2.6s linear infinite;
   pointer-events: none;
 }
@@ -1075,14 +1076,7 @@ window.__ModuleLoader__.load({
   border-color: rgba(110, 231, 183, 0.48);
 }
 
-/* Open Floating Cloud */
-.dsh-it-node[data-it-visual="open"] {
-  animation: dshItFloat 4.8s ease-in-out infinite;
-}
-.dsh-it-node[data-it-visual="open"]:hover,
-.dsh-it-node[data-it-visual="open"].is-selected {
-  animation-play-state: paused;
-}
+/* Open Floating Cloud (static at idle; zero backdrop-filter & zero idle animation churn) */
 .dsh-it-open-cloud {
   display: inline-flex;
   align-items: center;
@@ -1092,7 +1086,6 @@ window.__ModuleLoader__.load({
   border-radius: 999px;
   background: var(--it-open-bg);
   border: 1.3px dashed var(--it-open-border);
-  backdrop-filter: blur(8px);
   color: var(--it-open-text);
   font-size: 11px;
   font-weight: 500;
@@ -1204,6 +1197,7 @@ window.__ModuleLoader__.load({
   background: #38bdf8;
   box-shadow: 0 0 6px rgba(56, 189, 248, 0.9);
   flex: none;
+  will-change: transform, opacity;
   animation: dshItBreatheBlue 1.8s ease-in-out infinite;
 }
 .dsh-it-live-dot.on-pill {
@@ -1287,7 +1281,6 @@ window.__ModuleLoader__.load({
   -webkit-box-orient: vertical;
   overflow: hidden;
   word-break: break-word;
-  backdrop-filter: blur(6px);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
 }
 .dsh-it-label-expand {
@@ -1309,7 +1302,6 @@ window.__ModuleLoader__.load({
   max-width: 172px;
   overflow: hidden;
   word-break: break-word;
-  backdrop-filter: blur(8px);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
   pointer-events: none;
   z-index: 8;
@@ -1431,7 +1423,6 @@ window.__ModuleLoader__.load({
   background: var(--it-tooltip-bg);
   border: 1px solid var(--it-tooltip-border);
   box-shadow: var(--it-tooltip-shadow);
-  backdrop-filter: blur(12px);
   transition: right 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
 }
 .dsh-it-zoom-bar.drawer-open {
@@ -1484,7 +1475,6 @@ window.__ModuleLoader__.load({
   background: var(--it-tooltip-bg);
   border: 1px solid var(--it-tooltip-border);
   box-shadow: var(--it-tooltip-shadow);
-  backdrop-filter: blur(12px);
   pointer-events: none;
 }
 .dsh-it-hb-top {
@@ -1617,7 +1607,6 @@ window.__ModuleLoader__.load({
   border: 1px solid var(--it-drawer-border);
   border-radius: 15px;
   box-shadow: var(--it-drawer-shadow);
-  backdrop-filter: blur(18px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2533,13 +2522,17 @@ window.__ModuleLoader__.load({
 @keyframes dshItDashFlow { from { stroke-dashoffset: 22; } to { stroke-dashoffset: 0; } }
 @keyframes dshItSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 @keyframes dshItRadarPulse { 0% { transform: scale(1); opacity: 0.82; } 100% { transform: scale(1.62); opacity: 0; } }
-@keyframes dshItBreatheBlue { 0%, 100% { box-shadow: 0 0 14px var(--it-running-glow), 0 4px 12px rgba(0,0,0,0.24); } 50% { box-shadow: 0 0 24px var(--it-running-glow), 0 4px 12px rgba(0,0,0,0.24); } }
+@keyframes dshItBreatheBlue { 0%, 100% { transform: scale(1); opacity: 0.96; } 50% { transform: scale(1.28); opacity: 0.48; } }
 @keyframes dshItBreatheViolet { 0%, 100% { transform: scale(1); opacity: 0.35; } 50% { transform: scale(1.16); opacity: 0.78; } }
 @keyframes dshItBounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2.5px); } }
 @keyframes dshItCtaFloat { 0%, 100% { transform: translateX(50%) translateY(0); } 50% { transform: translateX(50%) translateY(-2.5px); } }
-@keyframes dshItFloat { 0%, 100% { transform: translate(-50%, -50%) translateY(0px); } 50% { transform: translate(-50%, -50%) translateY(-3.5px); } }
 @keyframes dshItCatSweep { 0% { transform: scale(0.75) rotate(0deg); opacity: 1; } 70% { transform: scale(1.45) rotate(180deg); opacity: 0.85; } 100% { transform: scale(1.85) rotate(240deg); opacity: 0; } }
 @keyframes dshItUnlockWave { 0% { transform: scale(0.8); opacity: 0.95; } 100% { transform: scale(2.15); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .dsh-it-running-orbit, .dsh-it-live-dot, .dsh-it-pulse-ring, .dsh-it-violet-pulse, .dsh-it-edge-dep {
+    animation: none !important;
+  }
+}
 `
 
     /* ======================================================================
@@ -4761,15 +4754,29 @@ window.__ModuleLoader__.load({
         () => (clientRunningKey ? clientRunningKey.split('\u0001').filter(Boolean) : []),
         [clientRunningKey],
       )
-      const clientSessionTitlesKey = useSessionsSafe((state) => {
-        const titles = readSessionTitlesFromClientState(state)
-        const keys = Object.keys(titles).sort()
-        return keys.length > 0 ? JSON.stringify(titles) : ''
-      }) || ''
-      const clientSessionTitles = useMemo(() => {
-        if (!clientSessionTitlesKey) return {}
-        try { return JSON.parse(clientSessionTitlesKey) } catch { return {} }
-      }, [clientSessionTitlesKey])
+      const sessionTitlesCacheRef = useRef({ byId: null, titles: {}, version: 0 })
+      const clientSessionTitles = useSessionsSafe((state) => {
+        const cache = sessionTitlesCacheRef.current
+        const byId = state?.byId || null
+        if (byId && byId === cache.byId) return cache.titles
+        const next = readSessionTitlesFromClientState(state)
+        const prev = cache.titles
+        const prevKeys = Object.keys(prev)
+        const nextKeys = Object.keys(next)
+        let same = prevKeys.length === nextKeys.length
+        if (same) {
+          for (let i = 0; i < nextKeys.length; i++) {
+            const k = nextKeys[i]
+            if (prev[k] !== next[k]) {
+              same = false
+              break
+            }
+          }
+        }
+        cache.byId = byId
+        if (!same) cache.titles = next
+        return cache.titles
+      }) || sessionTitlesCacheRef.current.titles
       const [sseLiveRunningIds, setSseLiveRunningIds] = useState(null)
 
       const [theme, setTheme] = useState('garden')
@@ -4815,9 +4822,12 @@ window.__ModuleLoader__.load({
 
       const rootRef = useRef(null)
       const viewportRef = useRef(null)
+      const viewportRectRef = useRef(null)
       const moreMenuRef = useRef(null)
       const viewportStateRef = useRef(viewport)
       viewportStateRef.current = viewport
+      const viewportRafRef = useRef(null)
+      const pendingViewportRef = useRef(null)
       const dragRef = useRef(null)
       const animTimerRef = useRef(null)
       const initialFitKeyRef = useRef('')
@@ -4858,6 +4868,11 @@ window.__ModuleLoader__.load({
           scale: Number(clamp(next.scale, MIN_SCALE, MAX_SCALE).toFixed(3)),
         }
         clearTimeout(animTimerRef.current)
+        if (viewportRafRef.current != null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(viewportRafRef.current)
+          viewportRafRef.current = null
+        }
+        pendingViewportRef.current = null
         if (animate) {
           setViewportAnimating(true)
           animTimerRef.current = setTimeout(() => setViewportAnimating(false), 380)
@@ -4866,6 +4881,42 @@ window.__ModuleLoader__.load({
         }
         viewportStateRef.current = clamped
         setViewport(clamped)
+      }, [])
+
+      // Coalesce rapid wheel & drag pointermove events to at most 1 React commit per animation frame
+      const scheduleViewport = useCallback((next) => {
+        const clamped = {
+          tx: Math.round(next.tx),
+          ty: Math.round(next.ty),
+          scale: Number(clamp(next.scale, MIN_SCALE, MAX_SCALE).toFixed(3)),
+        }
+        clearTimeout(animTimerRef.current)
+        viewportStateRef.current = clamped
+        pendingViewportRef.current = clamped
+        if (typeof requestAnimationFrame !== 'function') {
+          pendingViewportRef.current = null
+          setViewportAnimating(false)
+          setViewport(clamped)
+          return
+        }
+        if (viewportRafRef.current != null) return
+        viewportRafRef.current = requestAnimationFrame(() => {
+          viewportRafRef.current = null
+          const latest = pendingViewportRef.current
+          pendingViewportRef.current = null
+          if (!latest) return
+          setViewportAnimating(false)
+          setViewport((prev) => (
+            prev.tx === latest.tx && prev.ty === latest.ty && prev.scale === latest.scale ? prev : latest
+          ))
+        })
+      }, [])
+
+      useEffect(() => () => {
+        if (viewportRafRef.current != null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(viewportRafRef.current)
+          viewportRafRef.current = null
+        }
       }, [])
 
       useEffect(() => {
@@ -4878,10 +4929,11 @@ window.__ModuleLoader__.load({
       // Measure actual canvas viewport size (zero layout thrash because drawer is absolute overlay!)
       useEffect(() => {
         const el = viewportRef.current
-        if (!el || typeof ResizeObserver === 'undefined') return
+        if (!el) return
         const update = () => {
           const rect = el.getBoundingClientRect()
           if (rect.width > 0 && rect.height > 0) {
+            viewportRectRef.current = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
             setViewportSize(prev => (
               Math.abs(prev.width - rect.width) > 2 || Math.abs(prev.height - rect.height) > 2
                 ? { width: Math.round(rect.width), height: Math.round(rect.height) }
@@ -4890,6 +4942,7 @@ window.__ModuleLoader__.load({
           }
         }
         update()
+        if (typeof ResizeObserver === 'undefined') return
         const ro = new ResizeObserver(update)
         ro.observe(el)
         return () => ro.disconnect()
@@ -5365,9 +5418,10 @@ window.__ModuleLoader__.load({
       const toggleLayoutDirection = useCallback(() => {
         switchLayoutDirection(layoutDirection === 'lr' ? 'tb' : 'lr')
       }, [layoutDirection, switchLayoutDirection])
-      const visibleNodes = canvasView.viewSnapshot?.nodes ?? []
-      const visibleEdges = canvasView.viewSnapshot?.edges ?? []
-      const visibleOpenItems = canvasView.viewSnapshot?.open ?? []
+      const emptyListRef = useRef([])
+      const visibleNodes = canvasView.viewSnapshot?.nodes ?? emptyListRef.current
+      const visibleEdges = canvasView.viewSnapshot?.edges ?? emptyListRef.current
+      const visibleOpenItems = canvasView.viewSnapshot?.open ?? emptyListRef.current
       const descendantStats = canvasView.descendantStats
       const effectiveCollapsedIds = canvasView.effectiveCollapsedIds
       const autoCollapsedIds = canvasView.autoCollapsedIds
@@ -5647,7 +5701,7 @@ window.__ModuleLoader__.load({
         }
       }, [layoutDirection, snapshot, nodes.length, openItems.length, viewportSize.width, viewportSize.height, layout.bounds, layout.activeBounds, applyViewport, focusActive])
 
-      // Non-passive native wheel listener on canvas: smooth cursor-anchored zoom + trackpad pan
+      // Non-passive native wheel listener on canvas: smooth cursor-anchored zoom + trackpad pan (rAF coalesced, zero per-tick reflow)
       useEffect(() => {
         const el = viewportRef.current
         if (!el) return
@@ -5656,18 +5710,27 @@ window.__ModuleLoader__.load({
           if (ev.target?.closest?.('.dsh-it-drawer, .dsh-it-modal')) return
           ev.preventDefault()
 
-          const rect = el.getBoundingClientRect()
-          const mx = ev.clientX - rect.left
-          const my = ev.clientY - rect.top
+          let rect = viewportRectRef.current
+          if (!rect || rect.width <= 0 || rect.height <= 0) {
+            const measured = el.getBoundingClientRect()
+            if (measured && measured.width > 0 && measured.height > 0) {
+              rect = { left: measured.left, top: measured.top, width: measured.width, height: measured.height }
+              viewportRectRef.current = rect
+            } else {
+              rect = measured
+            }
+          }
+          const mx = ev.clientX - (rect?.left || 0)
+          const my = ev.clientY - (rect?.top || 0)
           const cur = viewportStateRef.current
 
           // Trackpad two-finger diagonal/horizontal pan (when not pinching/Ctrl-zooming)
           if (!ev.ctrlKey && !ev.metaKey && Math.abs(ev.deltaX) > 2) {
-            applyViewport({
+            scheduleViewport({
               tx: cur.tx - ev.deltaX,
               ty: cur.ty - ev.deltaY,
               scale: cur.scale,
-            }, false)
+            })
             return
           }
 
@@ -5675,11 +5738,28 @@ window.__ModuleLoader__.load({
           const delta = ev.deltaMode === 1 ? ev.deltaY * 18 : ev.deltaY
           const intensity = ev.ctrlKey || ev.metaKey ? 0.0042 : 0.0018
           const factor = Math.exp(-clamp(delta, -240, 240) * intensity)
-          zoomByFactor(factor, mx, my, false)
+          const nextScale = clamp(cur.scale * factor, MIN_SCALE, MAX_SCALE)
+          if (Math.abs(nextScale - cur.scale) < 0.0005) return
+          const worldX = (mx - cur.tx) / cur.scale
+          const worldY = (my - cur.ty) / cur.scale
+          scheduleViewport({
+            tx: mx - worldX * nextScale,
+            ty: my - worldY * nextScale,
+            scale: nextScale,
+          })
         }
         el.addEventListener('wheel', onWheel, { passive: false })
         return () => el.removeEventListener('wheel', onWheel)
-      }, [applyViewport, zoomByFactor])
+      }, [scheduleViewport])
+
+      const handleCanvasPointerEnter = useCallback(() => {
+        const el = viewportRef.current
+        if (!el) return
+        const rect = el.getBoundingClientRect()
+        if (rect && rect.width > 0 && rect.height > 0) {
+          viewportRectRef.current = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+        }
+      }, [])
 
       // Canvas Pointer Drag Pan & Blank-Canvas Click-to-Deselect (All Screen Widths!)
       const handleCanvasPointerDown = (ev) => {
@@ -5711,13 +5791,11 @@ window.__ModuleLoader__.load({
           setViewportAnimating(false)
         }
         if (drag.moved) {
-          const next = {
+          scheduleViewport({
             tx: drag.startTx + dx,
             ty: drag.startTy + dy,
             scale: viewportStateRef.current.scale,
-          }
-          viewportStateRef.current = next
-          setViewport(next)
+          })
         }
       }
 
@@ -7600,6 +7678,350 @@ window.__ModuleLoader__.load({
       const gridStep = Math.max(12, Math.round(28 * viewport.scale * 10) / 10)
       const zoomPct = Math.round(viewport.scale * 100)
       const displayWorkspacePath = targetWorkspacePath || workspacePath || ''
+
+      // Pre-compute Bezier curves only when visibleEdges or layout change (invariant across pan, zoom & hover!)
+      const edgeCurves = useMemo(() => {
+        const out = []
+        for (const e of visibleEdges) {
+          const curve = buildCurvePath(e, layout)
+          if (curve) out.push({ edge: e, curve })
+        }
+        return out
+      }, [visibleEdges, layout])
+
+      // Memoize SVG edges & DOM nodes layers so pan/zoom viewport transforms NEVER re-render the tree!
+      const edgesLayer = useMemo(() => h('svg', {
+        className: 'dsh-it-edges',
+        width: layout.worldW,
+        height: layout.worldH,
+        viewBox: `0 0 ${layout.worldW} ${layout.worldH}`,
+      },
+        h('defs', null,
+          h('marker', { id: 'dshItArrowLocked', viewBox: '0 0 10 10', refX: 7.5, refY: 5, markerWidth: 6.5, markerHeight: 6.5, orient: 'auto-start-reverse' },
+            h('path', { d: 'M 1 1.5 L 8.5 5 L 1 8.5 L 2.8 5 Z', fill: arrowLocked }),
+          ),
+          h('marker', { id: 'dshItArrowOpen', viewBox: '0 0 10 10', refX: 7.5, refY: 5, markerWidth: 6.5, markerHeight: 6.5, orient: 'auto-start-reverse' },
+            h('path', { d: 'M 1 1.5 L 8.5 5 L 1 8.5 L 2.8 5 Z', fill: arrowOpen }),
+          ),
+        ),
+        ...edgeCurves.map(({ edge: e, curve }) => {
+          const isFocused = causalFocus ? causalFocus.edgeIds.has(e.id) : false
+          const isDimmed = causalFocus
+            ? !isFocused
+            : Boolean(filterStatus || searchMatches)
+          let cls = `dsh-it-edge-path dsh-it-edge-${e.kind}`
+          let markerEnd
+          let glowColor = theme === 'garden' ? '#c49440' : '#f3d58d'
+          if (e.kind === 'owner' && e.toDebt) cls += ' to-debt'
+          if (e.kind === 'relates_to') {
+            glowColor = theme === 'garden' ? '#7e70b6' : '#a89ae4'
+          }
+          if (e.kind === 'dep') {
+            if (curve.isCross) cls += ' is-cross'
+            if (e.satisfied) {
+              cls += ' unlocked'
+              markerEnd = 'url(#dshItArrowOpen)'
+              glowColor = arrowOpen
+            } else {
+              markerEnd = 'url(#dshItArrowLocked)'
+              glowColor = arrowLocked
+            }
+          }
+          return h('g', {
+            key: e.id,
+            className: `dsh-it-edge-group${isDimmed ? ' is-dimmed' : ''}${isFocused ? ' is-focused' : ''}`,
+          },
+            h('path', { className: 'dsh-it-edge-glow', d: curve.d, stroke: glowColor }),
+            h('path', { className: cls, d: curve.d, markerEnd }),
+          )
+        }),
+      ), [edgeCurves, layout.worldW, layout.worldH, arrowLocked, arrowOpen, causalFocus, filterStatus, searchMatches, theme])
+
+      const nodesLayer = useMemo(() => h('div', { className: 'dsh-it-nodes' },
+        ...visibleNodes.map(n => {
+          const pos = layout.positions[n.id]
+          if (!pos) return null
+          const isArchiveRoot = Boolean(n.isRuleRoot || n.status === 'archive_root')
+          const vStatus = isArchiveRoot ? 'archive_root' : (layout.visualStatus[n.id] || n.status)
+          const isRoot = isArchiveRoot || Boolean(layout.isRootMap[n.id])
+          const isSelected = selectedId === n.id
+          const matchesFilter = filterStatus
+            ? (isArchiveRoot ? (n.id === 'rule:completed' && filterStatus === 'accepted') : n.status === filterStatus)
+            : true
+          const matchesSearch = searchMatches ? searchMatches.set.has(n.id) : true
+          const hasPassiveFilter = Boolean(filterStatus || searchMatches)
+          const isFocused = causalFocus
+            ? causalFocus.nodeIds.has(n.id)
+            : (hasPassiveFilter ? (matchesFilter && matchesSearch) : false)
+          const isDimmed = causalFocus
+            ? !causalFocus.nodeIds.has(n.id)
+            : (hasPassiveFilter ? !(matchesFilter && matchesSearch) : false)
+
+          if (isArchiveRoot) {
+            const isArchiveCollapsed = Boolean(n.archiveCollapsed)
+            const pillGlyph = n.id === 'rule:completed' ? '✓' : '📦'
+            const archivePillText = `${isArchiveCollapsed ? '▸' : '▾'} ${pillGlyph} ${n.archiveTotalTrees}`
+            return h('div', {
+              key: n.id,
+              className: `dsh-it-node is-root is-archive-root${isDimmed ? ' is-dimmed' : ''}${isFocused ? ' is-focused' : ''}${isSelected ? ' is-selected' : ''}`,
+              'data-it-visual': 'archive_root',
+              'data-it-root': 'true',
+              'data-node-id': n.id,
+              'data-rule-root-id': n.id,
+              'data-node-status': 'archive_root',
+              'data-collapsed': isArchiveCollapsed ? 'true' : undefined,
+              'data-archive-expanded': isArchiveCollapsed ? 'false' : 'true',
+              style: { left: `${pos[0]}px`, top: `${pos[1]}px` },
+              tabIndex: 0,
+              role: 'button',
+              'aria-expanded': !isArchiveCollapsed,
+              'aria-label': `${n.title} · 归档根（${n.archiveTotalTrees} 棵根树 / ${n.archiveTotalNodes} 节点）`,
+              onPointerDown: (ev) => ev.stopPropagation(),
+              onMouseLeave: () => setHoveredId(prev => (prev === n.id ? null : prev)),
+              onClick: (ev) => {
+                ev.stopPropagation()
+                setHoveredId(null)
+                setMoreMenuOpen(false)
+                toggleRuleExpandedOnCanvas(n.id)
+                setSelectedId(n.id)
+              },
+              onKeyDown: (ev) => {
+                if (ev.key === 'Enter' || ev.key === ' ') {
+                  ev.preventDefault()
+                  toggleRuleExpandedOnCanvas(n.id)
+                  setSelectedId(n.id)
+                }
+              },
+            },
+              h('div', {
+                className: 'dsh-it-medallion-wrap',
+                onMouseEnter: () => { if (!dragRef.current?.moved) setHoveredId(n.id) },
+              },
+                h('div', { className: 'dsh-it-archive-ring' }),
+                h('span', { className: 'dsh-it-archive-badge' }, n.id === 'rule:completed' ? '归档' : '规则'),
+                h('div', { className: 'dsh-it-medallion' },
+                  h(Glyph, { name: resolveNodeGlyph(n, false), size: 22 }),
+                ),
+              ),
+              h('div', { className: 'dsh-it-label-stack' },
+                h('div', {
+                  className: 'dsh-it-label-slot',
+                  onMouseEnter: () => { if (!dragRef.current?.moved) setHoveredId(n.id) },
+                },
+                  h('div', { className: 'dsh-it-label', title: n.title }, n.title),
+                  h('div', { className: 'dsh-it-label-expand', 'aria-hidden': 'true' }, n.title),
+                ),
+                h('button', {
+                  type: 'button',
+                  className: `dsh-it-collapse-btn${isArchiveCollapsed ? ' is-collapsed' : ''}${n.id === 'rule:completed' ? ' is-all-done' : ''}`,
+                  'data-testid': `btn-toggle-archive-root-${n.id}`,
+                  'aria-expanded': !isArchiveCollapsed,
+                  title: isArchiveCollapsed
+                    ? `展开「${n.title}」归档根（共 ${n.archiveTotalTrees} 棵根树 / ${n.archiveTotalNodes} 节点）`
+                    : `收起「${n.title}」归档根`,
+                  onPointerDown: (ev) => ev.stopPropagation(),
+                  onMouseEnter: (ev) => {
+                    ev.stopPropagation()
+                    setHoveredId(prev => (prev === n.id ? null : prev))
+                  },
+                  onClick: (ev) => {
+                    ev.stopPropagation()
+                    ev.preventDefault()
+                    toggleRuleExpandedOnCanvas(n.id)
+                  },
+                }, archivePillText),
+              ),
+            )
+          }
+
+          const fxKey = fxMap[n.id]
+          const pendingChildCount = Array.isArray(n.pendingDecisionChildren) ? n.pendingDecisionChildren.length : 0
+          const stat = descendantStats[n.id]
+          const hasChildren = Boolean(stat?.hasChildren)
+          const isCollapsed = hasChildren && effectiveCollapsedIds.has(n.id)
+          const isAutoCollapsed = hasChildren && autoCollapsedIds.has(n.id)
+          const collapseLabel = hasChildren
+            ? (isCollapsed
+                ? `▸ ✓ ${stat.accepted}/${stat.total}`
+                : `▾ ${stat.accepted}/${stat.total}`)
+            : ''
+          const nodeBindings = sessionBindings.byNodeId[n.id] || []
+          const liveRunningBindings = n.status !== 'accepted'
+            ? nodeBindings.filter(b => b.isRunning)
+            : []
+          const hasLiveRunningSession = liveRunningBindings.length > 0
+
+          return h('div', {
+            key: n.id,
+            className: `dsh-it-node${isRoot ? ' is-root' : ''}${hasLiveRunningSession ? ' is-live-running' : ''}${isDimmed ? ' is-dimmed' : ''}${isFocused ? ' is-focused' : ''}${isSelected ? ' is-selected' : ''}`,
+            'data-it-visual': vStatus,
+            'data-it-root': isRoot ? 'true' : undefined,
+            'data-node-id': n.id,
+            'data-node-status': n.status,
+            'data-live-running': hasLiveRunningSession ? 'true' : undefined,
+            'data-collapsed': isCollapsed ? 'true' : undefined,
+            style: { left: `${pos[0]}px`, top: `${pos[1]}px` },
+            tabIndex: 0,
+            role: 'button',
+            'aria-label': `${n.title} · ${(STATUS_META[vStatus] || STATUS_META.debt).label}`,
+            onPointerDown: (ev) => ev.stopPropagation(),
+            onMouseLeave: () => setHoveredId(prev => (prev === n.id ? null : prev)),
+            onClick: (ev) => {
+              ev.stopPropagation()
+              setHoveredId(null)
+              setMoreMenuOpen(false)
+              setSelectedId(n.id)
+            },
+            onKeyDown: (ev) => {
+              if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); setSelectedId(n.id) }
+            },
+          },
+            h('div', {
+              className: 'dsh-it-medallion-wrap',
+              onMouseEnter: () => { if (!dragRef.current?.moved) setHoveredId(n.id) },
+            },
+              isRoot && h('div', { className: 'dsh-it-root-ring' }),
+              pendingChildCount > 0 && h('span', { className: 'dsh-it-micro-pill child-decision' }, `子项待拍板 (${pendingChildCount})`),
+              vStatus === 'accepted' && h('span', { className: 'dsh-it-seal dsh-it-seal-check' }, h(Glyph, { name: 'checkMini', size: 10 })),
+              hasLiveRunningSession && h(React.Fragment, null,
+                h('div', { className: 'dsh-it-running-orbit', 'data-testid': `running-orbit-${n.id}` }),
+                pendingChildCount === 0 && h('button', {
+                  type: 'button',
+                  className: 'dsh-it-micro-pill live-run',
+                  'data-testid': `btn-live-session-${n.id}`,
+                  title: `跳转到正在运行的会话 ${liveRunningBindings[0].sessionId}`,
+                  onPointerDown: (ev) => ev.stopPropagation(),
+                  onClick: (ev) => {
+                    ev.stopPropagation()
+                    ev.preventDefault()
+                    jumpToSession(liveRunningBindings[0].sessionId, n.id)
+                  },
+                },
+                  h('i', { className: 'dsh-it-live-dot on-pill' }),
+                  liveRunningBindings.length > 1 ? `${liveRunningBindings.length} 会话 ↗` : '运行中 ↗',
+                ),
+              ),
+              vStatus === 'running' && !hasLiveRunningSession && pendingChildCount === 0 && (
+                n.decisionApproved
+                  ? h('span', { className: 'dsh-it-micro-pill approved-run' }, '已拍板·推进中')
+                  : h('span', { className: 'dsh-it-micro-pill worker-calm' }, '推进中')
+              ),
+              vStatus === 'needs_decision' && pendingChildCount === 0 && !hasLiveRunningSession && h(React.Fragment, null,
+                h('div', { className: 'dsh-it-pulse-ring' }),
+                h('div', { className: 'dsh-it-pulse-ring delay' }),
+                h('span', { className: 'dsh-it-seal dsh-it-seal-alert' }, '!'),
+                h('span', { className: 'dsh-it-micro-pill boss-cta' }, '等你拍板'),
+              ),
+              vStatus === 'needs_decision' && pendingChildCount === 0 && hasLiveRunningSession && h(React.Fragment, null,
+                h('div', { className: 'dsh-it-pulse-ring' }),
+                h('span', { className: 'dsh-it-seal dsh-it-seal-alert' }, '!'),
+              ),
+              vStatus === 'correction' && h(React.Fragment, null,
+                h('div', { className: 'dsh-it-violet-pulse' }),
+                h('span', { className: 'dsh-it-seal dsh-it-seal-corr' }, '⇄'),
+              ),
+              vStatus === 'blocked' && h('span', { className: 'dsh-it-seal dsh-it-seal-lock' }, h(Glyph, { name: 'lockMini', size: 10 })),
+              (n.inspections?.length ?? 0) > 0 && (() => {
+                const lastI = n.inspections[n.inspections.length - 1]
+                const tip = `督察猫${formatInspectionStatus(lastI?.status)}`
+                return h('span', { className: 'dsh-it-cat-pip', title: tip }, h(Glyph, { name: 'pawMini', size: 10 }))
+              })(),
+              fxKey && fxKey.startsWith('unlock-') && h('div', { key: fxKey, className: 'dsh-it-fx-unlock' }),
+              fxKey && fxKey.startsWith('cat-') && h('div', { key: fxKey, className: 'dsh-it-fx-cat' }),
+              h('div', { className: 'dsh-it-medallion' },
+                h(Glyph, { name: resolveNodeGlyph(n, false), size: isRoot ? 23 : 20 }),
+              ),
+            ),
+            h('div', { className: 'dsh-it-label-stack' },
+              h('div', {
+                className: 'dsh-it-label-slot',
+                onMouseEnter: () => { if (!dragRef.current?.moved) setHoveredId(n.id) },
+              },
+                h('div', { className: 'dsh-it-label', title: n.title }, n.title),
+                h('div', { className: 'dsh-it-label-expand', 'aria-hidden': 'true' }, n.title),
+              ),
+              hasChildren && h('button', {
+                type: 'button',
+                className: `dsh-it-collapse-btn${isCollapsed ? ' is-collapsed' : ''}${stat.accepted === stat.total && stat.total > 0 ? ' is-all-done' : ''}`,
+                'data-testid': `btn-collapse-node-${n.id}`,
+                'aria-expanded': !isCollapsed,
+                title: isAutoCollapsed
+                  ? `子任务已全部完成（${stat.accepted}/${stat.total}）并自动收起，点击展开细看`
+                  : (isCollapsed
+                      ? `展开子树（已完成 ${stat.accepted}/${stat.total}，仅画布视图折叠）`
+                      : `收起子树（已完成 ${stat.accepted}/${stat.total}，不改动账本）`),
+                onPointerDown: (ev) => ev.stopPropagation(),
+                onMouseEnter: (ev) => {
+                  ev.stopPropagation()
+                  setHoveredId(prev => (prev === n.id ? null : prev))
+                },
+                onClick: (ev) => {
+                  ev.stopPropagation()
+                  ev.preventDefault()
+                  toggleCollapseNode(n.id)
+                },
+              }, collapseLabel),
+            ),
+          )
+        }),
+
+        ...visibleOpenItems.map(o => {
+          const pos = layout.positions[o.id]
+          if (!pos) return null
+          const isSelected = selectedId === o.id
+          const matchesFilter = filterStatus ? filterStatus === 'open' : true
+          const matchesSearch = searchMatches ? searchMatches.set.has(o.id) : true
+          const hasPassiveFilter = Boolean(filterStatus || searchMatches)
+          const isFocused = causalFocus
+            ? causalFocus.nodeIds.has(o.id)
+            : (hasPassiveFilter ? (matchesFilter && matchesSearch) : false)
+          const isDimmed = causalFocus
+            ? !causalFocus.nodeIds.has(o.id)
+            : (hasPassiveFilter ? !(matchesFilter && matchesSearch) : false)
+
+          return h('div', {
+            key: o.id,
+            className: `dsh-it-node${isDimmed ? ' is-dimmed' : ''}${isFocused ? ' is-focused' : ''}${isSelected ? ' is-selected' : ''}`,
+            'data-it-visual': 'open',
+            'data-open-id': o.id,
+            style: { left: `${pos[0]}px`, top: `${pos[1]}px` },
+            tabIndex: 0,
+            role: 'button',
+            'aria-label': `${o.title} · 开放灵感`,
+            onPointerDown: (ev) => ev.stopPropagation(),
+            onMouseEnter: () => { if (!dragRef.current?.moved) setHoveredId(o.id) },
+            onMouseLeave: () => setHoveredId(prev => (prev === o.id ? null : prev)),
+            onClick: (ev) => {
+              ev.stopPropagation()
+              setHoveredId(null)
+              setMoreMenuOpen(false)
+              setSelectedId(o.id)
+            },
+          },
+            h('div', { className: 'dsh-it-open-cloud' },
+              h(Glyph, { name: resolveNodeGlyph(o, true), size: 13 }),
+              h('span', null, o.title),
+              h('span', { className: 'dsh-it-open-tag' }, '灵感'),
+            ),
+          )
+        }),
+      ), [
+        visibleNodes,
+        visibleOpenItems,
+        layout,
+        selectedId,
+        filterStatus,
+        searchMatches,
+        causalFocus,
+        fxMap,
+        descendantStats,
+        effectiveCollapsedIds,
+        autoCollapsedIds,
+        sessionBindings,
+        toggleRuleExpandedOnCanvas,
+        jumpToSession,
+        toggleCollapseNode,
+      ])
       const matchedWorkspaceEntry = workspaces.find(w => w.path === displayWorkspacePath)
       const displayWorkspaceName =
         (snapshot?.workspacePath && (!displayWorkspacePath || snapshot.workspacePath === displayWorkspacePath)
@@ -7915,6 +8337,7 @@ window.__ModuleLoader__.load({
             ref: viewportRef,
             className: `dsh-it-viewport${isDragging ? ' is-dragging' : ''}`,
             'data-testid': 'intent-tree-canvas',
+            onPointerEnter: handleCanvasPointerEnter,
             onPointerDown: handleCanvasPointerDown,
             onPointerMove: handleCanvasPointerMove,
             onPointerUp: handleCanvasPointerUp,
@@ -7974,326 +8397,9 @@ window.__ModuleLoader__.load({
                     },
                   }, layout.openCaption.text),
 
-                  // SVG Edges Layer
-                  h('svg', {
-                    className: 'dsh-it-edges',
-                    width: layout.worldW,
-                    height: layout.worldH,
-                    viewBox: `0 0 ${layout.worldW} ${layout.worldH}`,
-                  },
-                    h('defs', null,
-                      h('marker', { id: 'dshItArrowLocked', viewBox: '0 0 10 10', refX: 7.5, refY: 5, markerWidth: 6.5, markerHeight: 6.5, orient: 'auto-start-reverse' },
-                        h('path', { d: 'M 1 1.5 L 8.5 5 L 1 8.5 L 2.8 5 Z', fill: arrowLocked }),
-                      ),
-                      h('marker', { id: 'dshItArrowOpen', viewBox: '0 0 10 10', refX: 7.5, refY: 5, markerWidth: 6.5, markerHeight: 6.5, orient: 'auto-start-reverse' },
-                        h('path', { d: 'M 1 1.5 L 8.5 5 L 1 8.5 L 2.8 5 Z', fill: arrowOpen }),
-                      ),
-                    ),
-                    ...visibleEdges.map(e => {
-                      const curve = buildCurvePath(e, layout)
-                      if (!curve) return null
-                      const isFocused = causalFocus ? causalFocus.edgeIds.has(e.id) : false
-                      const isDimmed = causalFocus
-                        ? !isFocused
-                        : Boolean(filterStatus || searchMatches)
-                      let cls = `dsh-it-edge-path dsh-it-edge-${e.kind}`
-                      let markerEnd
-                      let glowColor = theme === 'garden' ? '#c49440' : '#f3d58d'
-                      if (e.kind === 'owner' && e.toDebt) cls += ' to-debt'
-                      if (e.kind === 'relates_to') {
-                        glowColor = theme === 'garden' ? '#7e70b6' : '#a89ae4'
-                      }
-                      if (e.kind === 'dep') {
-                        if (curve.isCross) cls += ' is-cross'
-                        if (e.satisfied) {
-                          cls += ' unlocked'
-                          markerEnd = 'url(#dshItArrowOpen)'
-                          glowColor = arrowOpen
-                        } else {
-                          markerEnd = 'url(#dshItArrowLocked)'
-                          glowColor = arrowLocked
-                        }
-                      }
-                      return h('g', {
-                        key: e.id,
-                        className: `dsh-it-edge-group${isDimmed ? ' is-dimmed' : ''}${isFocused ? ' is-focused' : ''}`,
-                      },
-                        h('path', { className: 'dsh-it-edge-glow', d: curve.d, stroke: glowColor }),
-                        h('path', { className: cls, d: curve.d, markerEnd }),
-                      )
-                    }),
-                  ),
-
-                  // Interactive Nodes + Open Clouds Layer
-                  h('div', { className: 'dsh-it-nodes' },
-                    ...visibleNodes.map(n => {
-                      const pos = layout.positions[n.id]
-                      if (!pos) return null
-                      const isArchiveRoot = Boolean(n.isRuleRoot || n.status === 'archive_root')
-                      const vStatus = isArchiveRoot ? 'archive_root' : (layout.visualStatus[n.id] || n.status)
-                      const isRoot = isArchiveRoot || Boolean(layout.isRootMap[n.id])
-                      const isSelected = selectedId === n.id
-                      const matchesFilter = filterStatus
-                        ? (isArchiveRoot ? (n.id === 'rule:completed' && filterStatus === 'accepted') : n.status === filterStatus)
-                        : true
-                      const matchesSearch = searchMatches ? searchMatches.set.has(n.id) : true
-                      const hasPassiveFilter = Boolean(filterStatus || searchMatches)
-                      const isFocused = causalFocus
-                        ? causalFocus.nodeIds.has(n.id)
-                        : (hasPassiveFilter ? (matchesFilter && matchesSearch) : false)
-                      const isDimmed = causalFocus
-                        ? !causalFocus.nodeIds.has(n.id)
-                        : (hasPassiveFilter ? !(matchesFilter && matchesSearch) : false)
-
-                      if (isArchiveRoot) {
-                        const isArchiveCollapsed = Boolean(n.archiveCollapsed)
-                        const pillGlyph = n.id === 'rule:completed' ? '✓' : '📦'
-                        const archivePillText = `${isArchiveCollapsed ? '▸' : '▾'} ${pillGlyph} ${n.archiveTotalTrees}`
-                        return h('div', {
-                          key: n.id,
-                          className: `dsh-it-node is-root is-archive-root${isDimmed ? ' is-dimmed' : ''}${isFocused ? ' is-focused' : ''}${isSelected ? ' is-selected' : ''}`,
-                          'data-it-visual': 'archive_root',
-                          'data-it-root': 'true',
-                          'data-node-id': n.id,
-                          'data-rule-root-id': n.id,
-                          'data-node-status': 'archive_root',
-                          'data-collapsed': isArchiveCollapsed ? 'true' : undefined,
-                          'data-archive-expanded': isArchiveCollapsed ? 'false' : 'true',
-                          style: { left: `${pos[0]}px`, top: `${pos[1]}px` },
-                          tabIndex: 0,
-                          role: 'button',
-                          'aria-expanded': !isArchiveCollapsed,
-                          'aria-label': `${n.title} · 归档根（${n.archiveTotalTrees} 棵根树 / ${n.archiveTotalNodes} 节点）`,
-                          onPointerDown: (ev) => ev.stopPropagation(),
-                          onMouseLeave: () => setHoveredId(prev => (prev === n.id ? null : prev)),
-                          onClick: (ev) => {
-                            ev.stopPropagation()
-                            setHoveredId(null)
-                            setMoreMenuOpen(false)
-                            toggleRuleExpandedOnCanvas(n.id)
-                            setSelectedId(n.id)
-                          },
-                          onKeyDown: (ev) => {
-                            if (ev.key === 'Enter' || ev.key === ' ') {
-                              ev.preventDefault()
-                              toggleRuleExpandedOnCanvas(n.id)
-                              setSelectedId(n.id)
-                            }
-                          },
-                        },
-                          h('div', {
-                            className: 'dsh-it-medallion-wrap',
-                            onMouseEnter: () => { if (!isDragging) setHoveredId(n.id) },
-                          },
-                            h('div', { className: 'dsh-it-archive-ring' }),
-                            h('span', { className: 'dsh-it-archive-badge' }, n.id === 'rule:completed' ? '归档' : '规则'),
-                            h('div', { className: 'dsh-it-medallion' },
-                              h(Glyph, { name: resolveNodeGlyph(n, false), size: 22 }),
-                            ),
-                          ),
-                          h('div', { className: 'dsh-it-label-stack' },
-                            h('div', {
-                              className: 'dsh-it-label-slot',
-                              onMouseEnter: () => { if (!isDragging) setHoveredId(n.id) },
-                            },
-                              h('div', { className: 'dsh-it-label', title: n.title }, n.title),
-                              h('div', { className: 'dsh-it-label-expand', 'aria-hidden': 'true' }, n.title),
-                            ),
-                            h('button', {
-                              type: 'button',
-                              className: `dsh-it-collapse-btn${isArchiveCollapsed ? ' is-collapsed' : ''}${n.id === 'rule:completed' ? ' is-all-done' : ''}`,
-                              'data-testid': `btn-toggle-archive-root-${n.id}`,
-                              'aria-expanded': !isArchiveCollapsed,
-                              title: isArchiveCollapsed
-                                ? `展开「${n.title}」归档根（共 ${n.archiveTotalTrees} 棵根树 / ${n.archiveTotalNodes} 节点）`
-                                : `收起「${n.title}」归档根`,
-                              onPointerDown: (ev) => ev.stopPropagation(),
-                              onMouseEnter: (ev) => {
-                                ev.stopPropagation()
-                                setHoveredId(prev => (prev === n.id ? null : prev))
-                              },
-                              onClick: (ev) => {
-                                ev.stopPropagation()
-                                ev.preventDefault()
-                                toggleRuleExpandedOnCanvas(n.id)
-                              },
-                            }, archivePillText),
-                          ),
-                        )
-                      }
-
-                      const fxKey = fxMap[n.id]
-                      const pendingChildCount = Array.isArray(n.pendingDecisionChildren) ? n.pendingDecisionChildren.length : 0
-                      const stat = descendantStats[n.id]
-                      const hasChildren = Boolean(stat?.hasChildren)
-                      const isCollapsed = hasChildren && effectiveCollapsedIds.has(n.id)
-                      const isAutoCollapsed = hasChildren && autoCollapsedIds.has(n.id)
-                      const collapseLabel = hasChildren
-                        ? (isCollapsed
-                            ? `▸ ✓ ${stat.accepted}/${stat.total}`
-                            : `▾ ${stat.accepted}/${stat.total}`)
-                        : ''
-                      const nodeBindings = sessionBindings.byNodeId[n.id] || []
-                      const liveRunningBindings = n.status !== 'accepted'
-                        ? nodeBindings.filter(b => b.isRunning)
-                        : []
-                      const hasLiveRunningSession = liveRunningBindings.length > 0
-
-                      return h('div', {
-                        key: n.id,
-                        className: `dsh-it-node${isRoot ? ' is-root' : ''}${hasLiveRunningSession ? ' is-live-running' : ''}${isDimmed ? ' is-dimmed' : ''}${isFocused ? ' is-focused' : ''}${isSelected ? ' is-selected' : ''}`,
-                        'data-it-visual': vStatus,
-                        'data-it-root': isRoot ? 'true' : undefined,
-                        'data-node-id': n.id,
-                        'data-node-status': n.status,
-                        'data-live-running': hasLiveRunningSession ? 'true' : undefined,
-                        'data-collapsed': isCollapsed ? 'true' : undefined,
-                        style: { left: `${pos[0]}px`, top: `${pos[1]}px` },
-                        tabIndex: 0,
-                        role: 'button',
-                        'aria-label': `${n.title} · ${(STATUS_META[vStatus] || STATUS_META.debt).label}`,
-                        onPointerDown: (ev) => ev.stopPropagation(),
-                        onMouseLeave: () => setHoveredId(prev => (prev === n.id ? null : prev)),
-                        onClick: (ev) => {
-                          ev.stopPropagation()
-                          setHoveredId(null)
-                          setMoreMenuOpen(false)
-                          setSelectedId(n.id)
-                        },
-                        onKeyDown: (ev) => {
-                          if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); setSelectedId(n.id) }
-                        },
-                      },
-                        h('div', {
-                          className: 'dsh-it-medallion-wrap',
-                          onMouseEnter: () => { if (!isDragging) setHoveredId(n.id) },
-                        },
-                          isRoot && h('div', { className: 'dsh-it-root-ring' }),
-                          pendingChildCount > 0 && h('span', { className: 'dsh-it-micro-pill child-decision' }, `子项待拍板 (${pendingChildCount})`),
-                          vStatus === 'accepted' && h('span', { className: 'dsh-it-seal dsh-it-seal-check' }, h(Glyph, { name: 'checkMini', size: 10 })),
-                          hasLiveRunningSession && h(React.Fragment, null,
-                            h('div', { className: 'dsh-it-running-orbit', 'data-testid': `running-orbit-${n.id}` }),
-                            pendingChildCount === 0 && h('button', {
-                              type: 'button',
-                              className: 'dsh-it-micro-pill live-run',
-                              'data-testid': `btn-live-session-${n.id}`,
-                              title: `跳转到正在运行的会话 ${liveRunningBindings[0].sessionId}`,
-                              onPointerDown: (ev) => ev.stopPropagation(),
-                              onClick: (ev) => {
-                                ev.stopPropagation()
-                                ev.preventDefault()
-                                jumpToSession(liveRunningBindings[0].sessionId, n.id)
-                              },
-                            },
-                              h('i', { className: 'dsh-it-live-dot on-pill' }),
-                              liveRunningBindings.length > 1 ? `${liveRunningBindings.length} 会话 ↗` : '运行中 ↗',
-                            ),
-                          ),
-                          vStatus === 'running' && !hasLiveRunningSession && pendingChildCount === 0 && (
-                            n.decisionApproved
-                              ? h('span', { className: 'dsh-it-micro-pill approved-run' }, '已拍板·推进中')
-                              : h('span', { className: 'dsh-it-micro-pill worker-calm' }, '推进中')
-                          ),
-                          vStatus === 'needs_decision' && pendingChildCount === 0 && !hasLiveRunningSession && h(React.Fragment, null,
-                            h('div', { className: 'dsh-it-pulse-ring' }),
-                            h('div', { className: 'dsh-it-pulse-ring delay' }),
-                            h('span', { className: 'dsh-it-seal dsh-it-seal-alert' }, '!'),
-                            h('span', { className: 'dsh-it-micro-pill boss-cta' }, '等你拍板'),
-                          ),
-                          vStatus === 'needs_decision' && pendingChildCount === 0 && hasLiveRunningSession && h(React.Fragment, null,
-                            h('div', { className: 'dsh-it-pulse-ring' }),
-                            h('span', { className: 'dsh-it-seal dsh-it-seal-alert' }, '!'),
-                          ),
-                          vStatus === 'correction' && h(React.Fragment, null,
-                            h('div', { className: 'dsh-it-violet-pulse' }),
-                            h('span', { className: 'dsh-it-seal dsh-it-seal-corr' }, '⇄'),
-                          ),
-                          vStatus === 'blocked' && h('span', { className: 'dsh-it-seal dsh-it-seal-lock' }, h(Glyph, { name: 'lockMini', size: 10 })),
-                          (n.inspections?.length ?? 0) > 0 && (() => {
-                            const lastI = n.inspections[n.inspections.length - 1]
-                            const tip = `督察猫${formatInspectionStatus(lastI?.status)}`
-                            return h('span', { className: 'dsh-it-cat-pip', title: tip }, h(Glyph, { name: 'pawMini', size: 10 }))
-                          })(),
-                          fxKey && fxKey.startsWith('unlock-') && h('div', { key: fxKey, className: 'dsh-it-fx-unlock' }),
-                          fxKey && fxKey.startsWith('cat-') && h('div', { key: fxKey, className: 'dsh-it-fx-cat' }),
-                          h('div', { className: 'dsh-it-medallion' },
-                            h(Glyph, { name: resolveNodeGlyph(n, false), size: isRoot ? 23 : 20 }),
-                          ),
-                        ),
-                        h('div', { className: 'dsh-it-label-stack' },
-                          h('div', {
-                            className: 'dsh-it-label-slot',
-                            onMouseEnter: () => { if (!isDragging) setHoveredId(n.id) },
-                          },
-                            h('div', { className: 'dsh-it-label', title: n.title }, n.title),
-                            h('div', { className: 'dsh-it-label-expand', 'aria-hidden': 'true' }, n.title),
-                          ),
-                          hasChildren && h('button', {
-                            type: 'button',
-                            className: `dsh-it-collapse-btn${isCollapsed ? ' is-collapsed' : ''}${stat.accepted === stat.total && stat.total > 0 ? ' is-all-done' : ''}`,
-                            'data-testid': `btn-collapse-node-${n.id}`,
-                            'aria-expanded': !isCollapsed,
-                            title: isAutoCollapsed
-                              ? `子任务已全部完成（${stat.accepted}/${stat.total}）并自动收起，点击展开细看`
-                              : (isCollapsed
-                                  ? `展开子树（已完成 ${stat.accepted}/${stat.total}，仅画布视图折叠）`
-                                  : `收起子树（已完成 ${stat.accepted}/${stat.total}，不改动账本）`),
-                            onPointerDown: (ev) => ev.stopPropagation(),
-                            onMouseEnter: (ev) => {
-                              ev.stopPropagation()
-                              setHoveredId(prev => (prev === n.id ? null : prev))
-                            },
-                            onClick: (ev) => {
-                              ev.stopPropagation()
-                              ev.preventDefault()
-                              toggleCollapseNode(n.id)
-                            },
-                          }, collapseLabel),
-                        ),
-                      )
-                    }),
-
-                    ...visibleOpenItems.map(o => {
-                      const pos = layout.positions[o.id]
-                      if (!pos) return null
-                      const isSelected = selectedId === o.id
-                      const matchesFilter = filterStatus ? filterStatus === 'open' : true
-                      const matchesSearch = searchMatches ? searchMatches.set.has(o.id) : true
-                      const hasPassiveFilter = Boolean(filterStatus || searchMatches)
-                      const isFocused = causalFocus
-                        ? causalFocus.nodeIds.has(o.id)
-                        : (hasPassiveFilter ? (matchesFilter && matchesSearch) : false)
-                      const isDimmed = causalFocus
-                        ? !causalFocus.nodeIds.has(o.id)
-                        : (hasPassiveFilter ? !(matchesFilter && matchesSearch) : false)
-
-                      return h('div', {
-                        key: o.id,
-                        className: `dsh-it-node${isDimmed ? ' is-dimmed' : ''}${isFocused ? ' is-focused' : ''}${isSelected ? ' is-selected' : ''}`,
-                        'data-it-visual': 'open',
-                        'data-open-id': o.id,
-                        style: { left: `${pos[0]}px`, top: `${pos[1]}px` },
-                        tabIndex: 0,
-                        role: 'button',
-                        'aria-label': `${o.title} · 开放灵感`,
-                        onPointerDown: (ev) => ev.stopPropagation(),
-                        onMouseEnter: () => { if (!isDragging) setHoveredId(o.id) },
-                        onMouseLeave: () => setHoveredId(prev => (prev === o.id ? null : prev)),
-                        onClick: (ev) => {
-                          ev.stopPropagation()
-                          setHoveredId(null)
-                          setMoreMenuOpen(false)
-                          setSelectedId(o.id)
-                        },
-                      },
-                        h('div', { className: 'dsh-it-open-cloud' },
-                          h(Glyph, { name: resolveNodeGlyph(o, true), size: 13 }),
-                          h('span', null, o.title),
-                          h('span', { className: 'dsh-it-open-tag' }, '灵感'),
-                        ),
-                      )
-                    }),
-                  ),
+                  // Memoized SVG Edges Layer & Interactive Nodes Layer (invariant across pan/zoom!)
+                  edgesLayer,
+                  nodesLayer,
                 ),
 
             // Viewport-Space Unscaled Hover Tooltip
