@@ -20,7 +20,8 @@
     "client.js",
     "src/**/*.js",
     "cordis.patch.yml",
-    "icon.svg"
+    "icon.svg",
+    "skills/"
   ],
   "dsh": {
     "bundle": {
