@@ -69,9 +69,10 @@ export function resolveDshHome(opts = {}) {
   if (ctx) {
     let fromCtx = null
     if (typeof ctx.get === 'function') {
-      try { fromCtx = ctx.get('dshHome') } catch {}
+      fromCtx = ctx.get('dshHome', false)
+    } else if (typeof ctx.dshHome === 'string') {
+      fromCtx = ctx.dshHome
     }
-    if (!fromCtx && typeof ctx.dshHome === 'string') fromCtx = ctx.dshHome
     if (typeof fromCtx === 'string' && fromCtx.trim()) {
       return path.resolve(fromCtx.trim())
     }
@@ -371,21 +372,75 @@ async function withFileLock(lockFile, fn) {
   }
 }
 
-function readEvents(eventsFile) {
-  if (!fs.existsSync(eventsFile)) return []
-  const raw = fs.readFileSync(eventsFile, 'utf8')
-  if (!raw.trim()) return []
+function readEventsWithRecovery(eventsFile) {
+  if (!fs.existsSync(eventsFile)) {
+    return { events: [], tornLine: null, needsNewline: false }
+  }
+  const buf = fs.readFileSync(eventsFile)
+  if (buf.length === 0) {
+    return { events: [], tornLine: null, needsNewline: false }
+  }
+
+  // Split buffer into lines while preserving exact UTF-8 byte offsets for safe truncation.
+  const lines = []
+  let start = 0
+  while (start < buf.length) {
+    const nlIdx = buf.indexOf(0x0a, start)
+    const end = nlIdx === -1 ? buf.length : nlIdx
+    lines.push({
+      lineNo: lines.length + 1,
+      byteStart: start,
+      byteEnd: end,
+      text: buf.subarray(start, end).toString('utf8'),
+    })
+    if (nlIdx === -1) break
+    start = nlIdx + 1
+  }
+
+  let lastNonEmptyIdx = -1
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].text.trim()) {
+      lastNonEmptyIdx = i
+      break
+    }
+  }
+  if (lastNonEmptyIdx === -1) {
+    return { events: [], tornLine: null, needsNewline: false }
+  }
+
   const events = []
-  for (const line of raw.split('\n')) {
-    const trimmed = line.trim()
+  let tornLine = null
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].text.trim()
     if (!trimmed) continue
     try {
       events.push(JSON.parse(trimmed))
-    } catch {
-      // Ignore torn trailing line if any; valid JSON lines remain intact
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (i === lastNonEmptyIdx) {
+        // Tolerate only a torn trailing line (e.g. crash mid-append); earlier corruption must fail loudly.
+        tornLine = {
+          line: lines[i].lineNo,
+          byteStart: lines[i].byteStart,
+          rawPreview: trimmed.slice(0, 120),
+          message: msg,
+        }
+        break
+      }
+      throw new IntentTreeError(
+        'LEDGER_CORRUPT',
+        `Corrupt event log line ${lines[i].lineNo} in ${eventsFile}: ${msg}`,
+        { eventsFile, line: lines[i].lineNo },
+      )
     }
   }
-  return events
+
+  const needsNewline = !tornLine && buf[buf.length - 1] !== 0x0a
+  return { events, tornLine, needsNewline }
+}
+
+function readEvents(eventsFile) {
+  return readEventsWithRecovery(eventsFile).events
 }
 
 function appendEvent(eventsFile, event) {
@@ -2473,7 +2528,7 @@ export function loadWorkspaceSnapshot(workspacePath, opts = {}) {
 export async function mutateWorkspaceLedger(workspacePath, options, mutator) {
   const meta = ensureWorkspaceLedger(workspacePath, { dshHome: options?.dshHome, ctx: options?.ctx })
   return withFileLock(meta.lockFile, async () => {
-    const events = readEvents(meta.eventsFile)
+    const { events, tornLine, needsNewline } = readEventsWithRecovery(meta.eventsFile)
     const state = replayEvents(meta, events)
 
     const idempotencyKey = options?.idempotencyKey ? String(options.idempotencyKey).trim() : ''
@@ -2505,6 +2560,20 @@ export async function mutateWorkspaceLedger(workspacePath, options, mutator) {
     const planned = await mutator(state, meta)
     const eventsToAppend = Array.isArray(planned.events) ? planned.events : [planned.event].filter(Boolean)
     let currentRev = state.revision
+
+    if (eventsToAppend.length > 0) {
+      if (tornLine) {
+        const warnMsg = `[dsh-workspace-intent-tree] Truncating torn trailing ledger line ${tornLine.line} in ${meta.eventsFile} (${tornLine.message}): ${tornLine.rawPreview}`
+        if (options?.ctx?.logger?.warn) {
+          options.ctx.logger.warn(warnMsg)
+        } else {
+          console.warn(warnMsg)
+        }
+        fs.truncateSync(meta.eventsFile, tornLine.byteStart)
+      } else if (needsNewline) {
+        fs.appendFileSync(meta.eventsFile, '\n', 'utf8')
+      }
+    }
 
     for (let i = 0; i < eventsToAppend.length; i++) {
       currentRev += 1

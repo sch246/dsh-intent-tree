@@ -64,17 +64,8 @@ function shortId(prefix) {
 
 function getService(ctx, name) {
   if (!ctx) return undefined
-  if (typeof ctx.get === 'function') {
-    try {
-      const val = ctx.get(name)
-      if (val !== undefined) return val
-    } catch {}
-  }
-  try {
-    return ctx[name]
-  } catch {
-    return undefined
-  }
+  if (typeof ctx.get === 'function') return ctx.get(name, false)
+  return ctx[name]
 }
 
 function buildInspectorBrief({ workspacePath, inspectionId, node, scope, reportPath, absReportPath, requestedBy }) {
@@ -308,9 +299,16 @@ export class IntentTreeService {
         bySessionId: bindings.bySessionId,
         byNodeId: bindings.byNodeId,
       }
-    } catch {
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      this.ctx?.logger?.warn?.(`[dsh-workspace-intent-tree] Failed to load session links for ${canonicalWs}: ${message}`)
       return {
-        ok: true,
+        ok: false,
+        error: {
+          code: err?.code ?? 'SNAPSHOT_LOAD_FAILED',
+          message,
+          ...(err?.details ? { details: err.details } : {}),
+        },
         workspace: canonicalWs,
         revision: 0,
         runningSessionIds,
@@ -1139,6 +1137,7 @@ export class IntentTreeService {
     const discovered = this.discoverFederatedWorkspaces(globalSnapshot)
 
     const workspaces = []
+    const errors = []
     for (const item of discovered) {
       try {
         const snapshot = loadWorkspaceSnapshot(item.workspace, opts)
@@ -1178,8 +1177,16 @@ export class IntentTreeService {
           defaultExpanded,
           lastActivityAt,
         })
-      } catch {
-        // Skip unreadable or broken workspace cleanly
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        const name = path.basename(item.workspace) || item.name || item.workspace
+        this.ctx?.logger?.warn?.(`[dsh-workspace-intent-tree] Failed to load federated workspace ${item.workspace}: ${message}`)
+        errors.push({
+          workspace: item.workspace,
+          name,
+          code: err?.code ?? 'WORKSPACE_LOAD_FAILED',
+          message,
+        })
       }
     }
 
@@ -1206,6 +1213,7 @@ export class IntentTreeService {
       workspaces,
       crossLinks,
       viewState,
+      ...(errors.length > 0 ? { errors } : {}),
     }
 
     if (normalizedDetail === 'horizon') {
@@ -1244,6 +1252,7 @@ export class IntentTreeService {
         horizon: fed.horizon,
         viewState: fed.viewState,
         crossLinks: fed.crossLinks,
+        ...(Array.isArray(fed.errors) && fed.errors.length > 0 ? { errors: fed.errors } : {}),
       }
     }
 

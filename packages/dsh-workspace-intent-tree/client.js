@@ -4814,9 +4814,14 @@ window.__ModuleLoader__.load({
     async function apiSaveViewState(payload) {
       try {
         return await apiPost('/api/dsh-intent-tree.view', payload)
-      } catch {
-        // Silently ignore 404/network error so pre-restart servers never break or flash errors
-        return null
+      } catch (err) {
+        const isNotFound = err?.status === 404 || err?.code === 'HTTP_404' || err?.code === 'NOT_FOUND'
+        if (isNotFound) {
+          // Pre-restart fallback: ignore missing /view route on older Host builds only.
+          return null
+        }
+        console.warn('[dsh-workspace-intent-tree] Failed to save view state:', err)
+        throw err
       }
     }
 
@@ -5010,9 +5015,14 @@ window.__ModuleLoader__.load({
       writeStorageFn(GLOBAL_VIEW_STORAGE_KEY, normalized)
       try {
         return await apiPostFn('/api/dsh-intent-tree.global-view', normalized)
-      } catch {
-        // Pre-restart fallback: keep localStorage persistence quietly
-        return null
+      } catch (err) {
+        const isNotFound = err?.status === 404 || err?.code === 'HTTP_404' || err?.code === 'NOT_FOUND'
+        if (isNotFound) {
+          // Pre-restart fallback: keep localStorage persistence when /global-view route does not exist yet.
+          return null
+        }
+        console.warn('[dsh-workspace-intent-tree] Failed to save global view state:', err)
+        throw err
       }
     }
 
@@ -6530,6 +6540,12 @@ window.__ModuleLoader__.load({
             globalLoadedOnceRef.current = true
             setGlobalViewState(normalizeGlobalViewState(data.viewState))
           }
+          if (Array.isArray(data?.errors) && data.errors.length > 0) {
+            const summary = data.errors
+              .map(e => `${e?.name || e?.workspace || '未知工作区'}（${e?.code || 'ERROR'}）`)
+              .join('、')
+            setErrorBanner(`部分工作区账本读取失败（已跳过）：${summary}`)
+          }
           setSyncStatus('live')
           return data
         } catch (err) {
@@ -6549,7 +6565,9 @@ window.__ModuleLoader__.load({
         const next = normalizeGlobalViewState(nextRaw)
         globalViewStateRef.current = next
         setGlobalViewState(next)
-        void apiSaveGlobalViewState(next)
+        void apiSaveGlobalViewState(next).catch((err) => {
+          setErrorBanner(err?.message || String(err))
+        })
         return next
       }, [])
 
@@ -6917,15 +6935,19 @@ window.__ModuleLoader__.load({
         if (viewSaveTimerRef.current) clearTimeout(viewSaveTimerRef.current)
         viewSaveTimerRef.current = setTimeout(async () => {
           viewSaveTimerRef.current = null
-          const saved = await apiSaveViewState({
-            workspace: ws,
-            sessionId: boundSessionId || undefined,
-            expandedRuleRootIds: expRulesArr,
-            collapsedNodeIds: collapsedArr,
-            expandedOverrideNodeIds: expOvArr,
-          })
-          if (saved?.viewState?.updatedAt) {
-            lastSyncedViewUpdatedAtRef.current = saved.viewState.updatedAt
+          try {
+            const saved = await apiSaveViewState({
+              workspace: ws,
+              sessionId: boundSessionId || undefined,
+              expandedRuleRootIds: expRulesArr,
+              collapsedNodeIds: collapsedArr,
+              expandedOverrideNodeIds: expOvArr,
+            })
+            if (saved?.viewState?.updatedAt) {
+              lastSyncedViewUpdatedAtRef.current = saved.viewState.updatedAt
+            }
+          } catch (err) {
+            setErrorBanner(err?.message || String(err))
           }
         }, 120)
       }, [wsExpandedRulesStorageKey, wsCollapseStorageKey, wsExpandedStorageKey, snapshot?.workspacePath, workspacePath, boundSessionId])

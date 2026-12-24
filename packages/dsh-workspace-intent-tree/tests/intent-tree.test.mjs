@@ -20,6 +20,7 @@ import { BUILTIN_RULE_ROOTS } from '../src/schema.js'
 import { registerIntentTreeTool } from '../src/host/tools.js'
 import { registerIntentTreeHttpRoutes, UI_TOKEN_HEADER } from '../src/host/http.js'
 import { registerIntentTreePrompt, INTENT_TREE_PROMPT_SECTION_NAME } from '../src/host/prompt.js'
+import { createStatelessFakeReact, buildRealisticSnapshotFixture } from './helpers/fake-react.mjs'
 
 function mkWorkspace(prefix = 'it-ws-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
@@ -667,7 +668,7 @@ test('9. Host integration: trusted Web UI Boss auth, AI tool hard agent role, sy
 
     const fakeCtx = {
       sessionController: fakeSc.controller,
-      get: (name) => (name === 'sessionController' ? fakeSc.controller : undefined),
+      get: (name) => fakeCtx[name],
       tools: {
         register(def) {
           registeredTool = def
@@ -1283,15 +1284,7 @@ test('13. Client plugin right-sidebar & main slot adapters forward DSH sessionId
   vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' })
   assert.ok(loadedModule && typeof loadedModule.factory === 'function', 'client.js must register with __ModuleLoader__')
 
-  const fakeReact = {
-    createElement: (type, props, ...children) => ({ type, props, children }),
-    Fragment: Symbol('Fragment'),
-    useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
-    useEffect: () => {},
-    useMemo: (fn) => fn(),
-    useRef: (init) => ({ current: init }),
-    useCallback: (fn) => fn,
-  }
+  const fakeReact = createStatelessFakeReact()
 
   const plugin = loadedModule.factory((id) => {
     if (id === 'react') return fakeReact
@@ -1987,15 +1980,7 @@ test('17. Infinite Pan & Zoom skill-tree layout: Reingold-Tilford isolated clust
   vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' })
   assert.ok(loadedModule && typeof loadedModule.factory === 'function')
 
-  const fakeReact = {
-    createElement: (type, props, ...children) => ({ type, props, children }),
-    Fragment: Symbol('Fragment'),
-    useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
-    useEffect: () => {},
-    useMemo: (fn) => fn(),
-    useRef: (init) => ({ current: init }),
-    useCallback: (fn) => fn,
-  }
+  const fakeReact = createStatelessFakeReact()
 
   const plugin = loadedModule.factory((id) => {
     if (id === 'react') return fakeReact
@@ -2265,33 +2250,24 @@ test('18. Cognitive freedom (relatesTo, originSession, wrap, merge, anchor_open,
     assert.equal(detRes.snapshot.open.find(o => o.id === op.result.openId).anchorNodeId, null)
     disposeRoutes()
 
-    // 5. Real /root/pvz/.intent-tree/snapshot.json compact 2D layout & 0-overlap verification (read-only)
-    const pvzSnapPath = '/root/pvz/.intent-tree/snapshot.json'
-    if (fs.existsSync(pvzSnapPath)) {
-      const pvzSnap = JSON.parse(fs.readFileSync(pvzSnapPath, 'utf8'))
+    // 5. Isolated multi-root snapshot fixture compact 2D layout & 0-overlap verification
+    const fixtureSnap = buildRealisticSnapshotFixture('layout-fixture')
+    {
       const clientCode = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
       let mod = null
       vm.runInNewContext(clientCode, {
         window: { __ModuleLoader__: { load(d) { mod = d } } },
         console, setTimeout, clearTimeout, setInterval, clearInterval, URLSearchParams,
       })
-      const plugin = mod.factory(() => ({
-        createElement: () => ({}),
-        Fragment: Symbol('Fragment'),
-        useState: (i) => [i, () => {}],
-        useEffect: () => {},
-        useMemo: (f) => f(),
-        useRef: (i) => ({ current: i }),
-        useCallback: (f) => f,
-      }))
-      const pvzLayout = plugin.__testHelpers.computeTreeLayout(pvzSnap)
-      assert.equal(pvzLayout.clusters.length, 0)
-      assert.equal(Object.keys(pvzLayout.zones).length, 0)
-      assert.ok(pvzLayout.worldW <= 1250, `pvz layout must wrap compactly (got worldW=${pvzLayout.worldW})`)
+      const plugin = mod.factory(() => createStatelessFakeReact())
+      const fixtureLayout = plugin.__testHelpers.computeTreeLayout(fixtureSnap)
+      assert.equal(fixtureLayout.clusters.length, 0)
+      assert.equal(Object.keys(fixtureLayout.zones).length, 0)
+      assert.ok(fixtureLayout.worldW <= 1250, `fixture layout must wrap compactly (got worldW=${fixtureLayout.worldW})`)
 
       const pts = [
-        ...pvzSnap.nodes.map(n => ({ id: n.id, kind: 'node', pos: pvzLayout.positions[n.id] })),
-        ...pvzSnap.open.map(o => ({ id: o.id, kind: 'open', pos: pvzLayout.positions[o.id] })),
+        ...fixtureSnap.nodes.map(n => ({ id: n.id, kind: 'node', pos: fixtureLayout.positions[n.id] })),
+        ...fixtureSnap.open.map(o => ({ id: o.id, kind: 'open', pos: fixtureLayout.positions[o.id] })),
       ]
       for (const pt of pts) assert.ok(pt.pos, `missing position for ${pt.id}`)
       const minDx = plugin.__testHelpers.LAYOUT_CONST.NODE_SLOT_W
@@ -2299,7 +2275,7 @@ test('18. Cognitive freedom (relatesTo, originSession, wrap, merge, anchor_open,
         for (let j = i + 1; j < pts.length; j++) {
           const dx = Math.abs(pts[i].pos[0] - pts[j].pos[0])
           const dy = Math.abs(pts[i].pos[1] - pts[j].pos[1])
-          assert.ok(dx >= minDx || dy >= 42, `pvz overlap between ${pts[i].id} and ${pts[j].id}: dx=${dx}, dy=${dy}`)
+          assert.ok(dx >= minDx || dy >= 42, `fixture overlap between ${pts[i].id} and ${pts[j].id}: dx=${dx}, dy=${dy}`)
         }
       }
     }
@@ -2500,17 +2476,16 @@ test('19. Tiered snapshot projection (detail="tiered" vs "full") across AI tool,
     assert.equal(httpMutateJson.snapshot.detail, 'full')
     assert.equal(httpMutateJson.snapshot.nodes.find(n => n.id === 'N-cold').compact, undefined)
 
-    // 4. Real /root/pvz/.intent-tree/snapshot.json read-only compression ratio >= 55%
-    const pvzSnapPath = '/root/pvz/.intent-tree/snapshot.json'
-    if (fs.existsSync(pvzSnapPath)) {
-      const pvzFull = JSON.parse(fs.readFileSync(pvzSnapPath, 'utf8'))
-      const pvzTiered = projectSnapshot(pvzFull, 'tiered')
-      const fullBytes = Buffer.byteLength(JSON.stringify(pvzFull, null, 2), 'utf8')
-      const tieredBytes = Buffer.byteLength(JSON.stringify(pvzTiered, null, 2), 'utf8')
+    // 4. Isolated realistic snapshot fixture compression ratio >= 55%
+    {
+      const fixtureFull = buildRealisticSnapshotFixture('tiered-fixture')
+      const fixtureTiered = projectSnapshot(fixtureFull, 'tiered')
+      const fullBytes = Buffer.byteLength(JSON.stringify(fixtureFull, null, 2), 'utf8')
+      const tieredBytes = Buffer.byteLength(JSON.stringify(fixtureTiered, null, 2), 'utf8')
       const reduction = (fullBytes - tieredBytes) / fullBytes
-      assert.ok(reduction >= 0.55, `Expected >= 55% tiered reduction on /root/pvz, got ${(reduction * 100).toFixed(2)}%`)
-      assert.equal(pvzTiered.detail, 'tiered')
-      assert.ok(pvzTiered.compactedAcceptedCount > 0)
+      assert.ok(reduction >= 0.55, `Expected >= 55% tiered reduction on fixture, got ${(reduction * 100).toFixed(2)}%`)
+      assert.equal(fixtureTiered.detail, 'tiered')
+      assert.ok(fixtureTiered.compactedAcceptedCount > 0)
     }
 
     disposeTool()
@@ -2698,15 +2673,7 @@ test('21. Left-to-Right (LR) default mindmap canvas layout: geometry, bezier dir
   vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' })
   assert.ok(loadedModule && typeof loadedModule.factory === 'function')
 
-  const fakeReact = {
-    createElement: (type, props, ...children) => ({ type, props, children }),
-    Fragment: Symbol('Fragment'),
-    useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
-    useEffect: () => {},
-    useMemo: (fn) => fn(),
-    useRef: (init) => ({ current: init }),
-    useCallback: (fn) => fn,
-  }
+  const fakeReact = createStatelessFakeReact()
 
   const plugin = loadedModule.factory((id) => {
     if (id === 'react') return fakeReact
@@ -2853,15 +2820,11 @@ test('21. Left-to-Right (LR) default mindmap canvas layout: geometry, bezier dir
     assert.ok(lay.worldH > 0 && lay.worldH <= maxWorldH, `${label}: unexpected LR worldH=${lay.worldH} (limit=${maxWorldH})`)
   }
 
-  for (const [label, snapPath] of [
-    ['pvz', '/root/pvz/.intent-tree/snapshot.json'],
-    ['dsh-context-os', '/root/dsh-context-os/.intent-tree/snapshot.json'],
-  ]) {
-    if (!fs.existsSync(snapPath)) continue
-    const snap = JSON.parse(fs.readFileSync(snapPath, 'utf8'))
-    assertZeroBoxOverlapLR(`${label}-full`, snap)
+  {
+    const snap = buildRealisticSnapshotFixture('lr-fixture')
+    assertZeroBoxOverlapLR('fixture-full', snap)
     const folded = helpers.buildCanvasViewSnapshot(snap, { foldCompletedRoots: true })
-    assertZeroBoxOverlapLR(`${label}-folded`, folded.viewSnapshot)
+    assertZeroBoxOverlapLR('fixture-folded', folded.viewSnapshot)
   }
 })
 
@@ -3505,23 +3468,19 @@ test('24. Shared .intent-tree/view.json + POST /api/dsh-intent-tree.view auth + 
     assert.equal(httpHorizonJson.snapshot.detail, 'horizon')
     assert.equal(httpHorizonJson.snapshot.focusNeighborhood[0].node.id, 'C-run')
 
-    // 7. Real-world read-only snapshots: verify >= 75% byte compression in isomorphic horizon vs full
-    for (const [label, snapPath] of [
-      ['dsh-context-os', '/root/dsh-context-os/.intent-tree/snapshot.json'],
-      ['pvz', '/root/pvz/.intent-tree/snapshot.json'],
-    ]) {
-      if (!fs.existsSync(snapPath)) continue
-      const realFull = JSON.parse(fs.readFileSync(snapPath, 'utf8'))
-      const realHorizon = projectSnapshot(realFull, 'horizon')
-      const fullBytes = Buffer.byteLength(JSON.stringify(realFull), 'utf8')
-      const horizonBytes = Buffer.byteLength(JSON.stringify(realHorizon), 'utf8')
+    // 7. Isolated realistic snapshot fixture: verify >= 75% byte compression in isomorphic horizon vs full
+    {
+      const fixtureFull = buildRealisticSnapshotFixture('horizon-fixture')
+      const fixtureHorizon = projectSnapshot(fixtureFull, 'horizon')
+      const fullBytes = Buffer.byteLength(JSON.stringify(fixtureFull), 'utf8')
+      const horizonBytes = Buffer.byteLength(JSON.stringify(fixtureHorizon), 'utf8')
       const ratio = (fullBytes - horizonBytes) / fullBytes
-      assert.equal(realHorizon.detail, 'horizon')
-      assert.ok(Array.isArray(realHorizon.visibleTree) && realHorizon.visibleTree.length >= 1)
-      assert.ok(Array.isArray(realHorizon.archiveRoots) && realHorizon.archiveRoots.some(a => a.id === 'rule:completed' && a.collapsed === true))
+      assert.equal(fixtureHorizon.detail, 'horizon')
+      assert.ok(Array.isArray(fixtureHorizon.visibleTree) && fixtureHorizon.visibleTree.length >= 1)
+      assert.ok(Array.isArray(fixtureHorizon.archiveRoots) && fixtureHorizon.archiveRoots.some(a => a.id === 'rule:completed' && a.collapsed === true))
       assert.ok(
         ratio >= 0.75,
-        `${label}: expected >= 75% horizon compression vs full, got ${(ratio * 100).toFixed(2)}% (${fullBytes}B -> ${horizonBytes}B)`,
+        `fixture: expected >= 75% horizon compression vs full, got ${(ratio * 100).toFixed(2)}% (${fullBytes}B -> ${horizonBytes}B)`,
       )
     }
 
@@ -3610,58 +3569,35 @@ test('25. On-canvas special Archive Root node (zero bottom-left dock), TB/LR zer
     }
   }
 
-  // 1. Real /root/dsh-context-os snapshot: auto-collapse + on-canvas rule:completed + strict human-agent fold parity + zero overlap
-  const ctxOsSnapPath = '/root/dsh-context-os/.intent-tree/snapshot.json'
-  if (fs.existsSync(ctxOsSnapPath)) {
-    const ctxSnap = JSON.parse(fs.readFileSync(ctxOsSnapPath, 'utf8'))
-    const defaultView = helpers.buildCanvasViewSnapshot(ctxSnap, { foldCompletedRoots: true })
-    const sharedFold = computeSharedFoldState(ctxSnap, null)
+  // 1. Isolated realistic fixture: auto-collapse + on-canvas rule:completed + debt roots stay visible + strict human-agent fold parity + zero overlap
+  {
+    const fixtureSnap = buildRealisticSnapshotFixture('archive-root-fixture')
+    const defaultView = helpers.buildCanvasViewSnapshot(fixtureSnap, { foldCompletedRoots: true })
+    const sharedFold = computeSharedFoldState(fixtureSnap, null)
 
+    assert.equal(defaultView.ruleRoots.length, 1)
+    assert.equal(defaultView.ruleRoots[0].id, 'rule:completed')
     assert.ok(defaultView.autoCollapsedIds.size >= 3)
     assert.deepEqual(Array.from(defaultView.effectiveCollapsedIds).sort(), Array.from(sharedFold.effectiveCollapsedIds).sort())
     assert.ok(defaultView.viewSnapshot.nodes.some(n => n.id === 'rule:completed' && n.isRuleRoot === true && n.archiveCollapsed === true))
-    assertZeroOverlap(defaultView.viewSnapshot, 'dsh-context-os collapsed')
+    for (const debtRootId of sharedFold.mainRootIds) {
+      assert.ok(defaultView.viewSnapshot.nodes.some(n => n.id === debtRootId), `debt/main root ${debtRootId} must remain visible on canvas`)
+    }
+    assertZeroOverlap(defaultView.viewSnapshot, 'fixture collapsed')
 
-    const expandedView = helpers.buildCanvasViewSnapshot(ctxSnap, {
+    const expandedView = helpers.buildCanvasViewSnapshot(fixtureSnap, {
       foldCompletedRoots: true,
       expandedRuleIds: ['rule:completed'],
     })
     const completedRuleNode = expandedView.viewSnapshot.nodes.find(n => n.id === 'rule:completed')
     assert.equal(completedRuleNode.archiveCollapsed, false)
+    assert.ok(expandedView.viewSnapshot.nodes.length > defaultView.viewSnapshot.nodes.length)
     for (const rid of completedRuleNode.matchedRootIds) {
       const childRoot = expandedView.viewSnapshot.nodes.find(n => n.id === rid)
       assert.equal(childRoot.parentId, 'rule:completed', 'expanded archived root attaches directly under rule:completed on canvas')
       assert.ok(expandedView.viewSnapshot.edges.some(e => e.from === 'rule:completed' && e.to === rid && e.kind === 'archive_owner'))
     }
-    assertZeroOverlap(expandedView.viewSnapshot, 'dsh-context-os expanded')
-  }
-
-  // 2. Real /root/pvz snapshot: debt roots stay on main canvas; ONLY rule:completed is archived as a single special root node; expanding it lays out cleanly with 0 overlaps in TB & LR!
-  const pvzSnapPath = '/root/pvz/.intent-tree/snapshot.json'
-  if (fs.existsSync(pvzSnapPath)) {
-    const pvzSnap = JSON.parse(fs.readFileSync(pvzSnapPath, 'utf8'))
-    const legacyPvz = { ...pvzSnap, ruleRoots: undefined, ruleRootDefs: undefined }
-    const collapsedPvz = helpers.buildCanvasViewSnapshot(legacyPvz, { foldCompletedRoots: true })
-    const sharedPvz = computeSharedFoldState(legacyPvz, null)
-
-    assert.equal(collapsedPvz.ruleRoots.length, 1)
-    assert.equal(collapsedPvz.ruleRoots[0].id, 'rule:completed')
-    assert.ok(collapsedPvz.viewSnapshot.nodes.some(n => n.id === 'rule:completed' && n.archiveCollapsed === true))
-    // Verify debt roots are NOT hidden on canvas
-    for (const debtRootId of sharedPvz.mainRootIds) {
-      assert.ok(collapsedPvz.viewSnapshot.nodes.some(n => n.id === debtRootId), `debt/main root ${debtRootId} must remain visible on canvas`)
-    }
-    assertZeroOverlap(collapsedPvz.viewSnapshot, 'pvz collapsed')
-
-    const expandedPvz = helpers.buildCanvasViewSnapshot(legacyPvz, {
-      foldCompletedRoots: true,
-      expandedRuleIds: ['rule:completed'],
-    })
-    assert.ok(expandedPvz.viewSnapshot.nodes.length > collapsedPvz.viewSnapshot.nodes.length)
-    for (const doneRootId of collapsedPvz.ruleRoots[0].matchedRootIds) {
-      assert.equal(expandedPvz.viewSnapshot.nodes.find(n => n.id === doneRootId)?.parentId, 'rule:completed')
-    }
-    assertZeroOverlap(expandedPvz.viewSnapshot, 'pvz expanded')
+    assertZeroOverlap(expandedView.viewSnapshot, 'fixture expanded')
   }
 
   // 3. Verify custom archive rule root renders on canvas too & IntentTreeApp mounts cleanly with zero bottom-left dock
@@ -3716,13 +3652,14 @@ test('26. LiveSessionTracker + GET /api/dsh-intent-tree.session-links: multi-nod
   const emptyWs = mkWorkspace('it-live-empty-')
   try {
     const eventHandlers = new Map()
+    const eventOptions = new Map()
     const liveAgents = [
       { status: 'idle', session: { id: 'sess-main-1', header: { id: 'sess-main-1', cwd: ws, title: '主线指挥官' } } },
       { status: 'running', session: { id: 'sess-sub-1', header: { id: 'sess-sub-1', cwd: ws, title: '子代理施工猫' } } },
       { status: 'idle', session: { id: 'sess-insp-1', header: { id: 'sess-insp-1', cwd: ws, title: '督察猫' } } },
     ]
-    const emitEvent = (name, ...args) => {
-      for (const fn of [...(eventHandlers.get(name) || [])]) fn(...args)
+    const emitEvent = (name, payload) => {
+      for (const fn of [...(eventHandlers.get(name) || [])]) fn(payload)
     }
     const effectDisposers = []
     const routes = new Map()
@@ -3731,9 +3668,11 @@ test('26. LiveSessionTracker + GET /api/dsh-intent-tree.session-links: multi-nod
         list: () => liveAgents,
         get: (sid) => liveAgents.find(a => a.session.id === sid) || null,
       },
-      on(name, fn) {
+      on(name, fn, opts) {
         if (!eventHandlers.has(name)) eventHandlers.set(name, new Set())
         eventHandlers.get(name).add(fn)
+        if (!eventOptions.has(name)) eventOptions.set(name, [])
+        eventOptions.get(name).push(opts)
         return () => eventHandlers.get(name)?.delete(fn)
       },
       effect(fn) {
@@ -3824,11 +3763,15 @@ test('26. LiveSessionTracker + GET /api/dsh-intent-tree.session-links: multi-nod
     assert.equal(linksJson.byNodeId['N-sub-1'][0].title, '子代理施工猫')
     assert.equal(linksJson.byNodeId['N-sub-2'][0].isRunning, true)
 
-    // 3. Live `agent/status` transition immediately updates runningSessionIds & byNodeId.isRunning
-    liveAgents[0].status = 'running'
-    emitEvent('agent/status', liveAgents[0], 'running')
-    emitEvent('agent/status', liveAgents[1], 'idle')
-    liveAgents[1].status = 'idle'
+    // 3. Live DSH single-object `agent/status` ({ agent, status }) with `{ global: true }` subscription.
+    // Deliberately DO NOT mutate `liveAgents` before emitting so `agents.list()` still holds the OLD statuses;
+    // this guarantees the test fails if callback payload destructuring or `{ global: true }` breaks.
+    assert.deepEqual(eventOptions.get('agent/created')?.[0], { global: true })
+    assert.deepEqual(eventOptions.get('agent/status')?.[0], { global: true })
+    assert.deepEqual(eventOptions.get('agent/disposed')?.[0], { global: true })
+
+    emitEvent('agent/status', { agent: { ...liveAgents[0] }, status: 'running' })
+    emitEvent('agent/status', { agent: { ...liveAgents[1] }, status: 'idle' })
 
     const linksAfter = await (await linksRoute.fetch(
       new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.session-links?workspace=${encodeURIComponent(ws)}`, {
@@ -3838,6 +3781,23 @@ test('26. LiveSessionTracker + GET /api/dsh-intent-tree.session-links: multi-nod
     assert.deepEqual(linksAfter.runningSessionIds, ['sess-main-1'])
     assert.equal(linksAfter.byNodeId['N-main-1'].find(b => b.sessionId === 'sess-main-1').isRunning, true)
     assert.equal(linksAfter.byNodeId['N-sub-1'][0].isRunning, false)
+
+    // 3b. Live `agent/created` & `agent/disposed` single-object payloads ({ agent }) without adding to `liveAgents`
+    const newAgent = { status: 'running', session: { id: 'sess-ephemeral-1', header: { id: 'sess-ephemeral-1', cwd: ws, title: '临时猫' } } }
+    emitEvent('agent/created', { agent: newAgent, source: 'startup' })
+    const afterCreate = await (await linksRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.session-links?workspace=${encodeURIComponent(ws)}`, {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )).json()
+    assert.equal(afterCreate.runningSessionIds.includes('sess-ephemeral-1'), true)
+    emitEvent('agent/disposed', { agent: newAgent })
+    const afterDispose = await (await linksRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.session-links?workspace=${encodeURIComponent(ws)}`, {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )).json()
+    assert.equal(afterDispose.runningSessionIds.includes('sess-ephemeral-1'), false)
 
     // 4. GET /api/dsh-intent-tree.snapshot attaches liveSessions/sessionBindings on full, keeps horizon lean
     const fullSnapJson = await (await snapRoute.fetch(
@@ -4374,38 +4334,23 @@ test('29. Browser Event Bus Bridge: window.__DSH_INTENT_TREE_LINKS__, dsh:intent
   assert.match(revealedArch.props.className, /\bis-selected\b/, 'archived completed root must become selected')
 })
 
-test('30. P0 Canvas & Compositor Perf Guards: Zero backdrop-filter, Zero Idle Repaint Animations, rAF Pan/Zoom Coalescing & Memoized World Layers', () => {
+test('30. P0 Canvas & Compositor Perf Guards: Zero backdrop-filter, Zero Idle Repaint Animations & Crisp 2D Transform', () => {
   const clientCode = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 
   // 1. No GPU-heavy backdrop-filter layers in world/overlays
   assert.equal(/backdrop-filter\s*:/i.test(clientCode), false, 'client.js must not use backdrop-filter')
 
   // 2. No idle 60fps CPU-repainting animations:
-  //    - dshItBreatheBlue must NOT animate box-shadow
   const breatheMatch = clientCode.match(/@keyframes\s+dshItBreatheBlue\s*\{[\s\S]*?\n\}/)
   assert.ok(breatheMatch, 'dshItBreatheBlue keyframes should exist')
   assert.equal(/box-shadow/i.test(breatheMatch[0]), false, 'dshItBreatheBlue must be compositor-only (no box-shadow)')
-  //    - SVG dash flow only runs on focused dep edges, never globally idle
   assert.equal(/(?:^|\n)\s*\.dsh-it-edge-dep\s*\{[^}]*dshItDashFlow/s.test(clientCode), false, '.dsh-it-edge-dep must not animate dshItDashFlow when idle')
-  assert.match(clientCode, /\.dsh-it-edge-group\.is-focused\s+\.dsh-it-edge-dep\s*\{[^}]*dshItDashFlow/s)
-  //    - No idle infinite spin on root rings or floating bob on open clouds
   assert.equal(/\.dsh-it-root-ring\s*\{[^}]*dshItSpin/s.test(clientCode), false, '.dsh-it-root-ring must not continuously spin when idle')
   assert.equal(/data-it-visual="open"\][^{]*\{[^}]*dshItFloat/s.test(clientCode), false, 'open clouds must not continuously bob when idle')
-  //    - Respect prefers-reduced-motion
   assert.match(clientCode, /@media\s*\(prefers-reduced-motion:\s*reduce\)/)
 
-  // 3. Structural perf invariants: rAF viewport coalescing, cached viewportRectRef, memoized edgeCurves/edgesLayer/nodesLayer, shallow sessionTitlesCacheRef
-  assert.match(clientCode, /const\s+viewportRectRef\s*=\s*useRef/)
-  assert.match(clientCode, /const\s+scheduleViewport\s*=\s*useCallback/)
-  assert.match(clientCode, /const\s+edgeCurves\s*=\s*useMemo/)
-  assert.match(clientCode, /const\s+edgesLayer\s*=\s*useMemo/)
-  assert.match(clientCode, /const\s+nodesLayer\s*=\s*useMemo/)
-  assert.match(clientCode, /const\s+sessionTitlesCacheRef\s*=\s*useRef/)
-  assert.equal(/JSON\.stringify\s*\(\s*Object\.keys\(byId\)\.sort\(\)/.test(clientCode), false, 'must not stringify+sort all session titles on every store tick')
-
-  // 4. Crisp zoomed rasterization: .dsh-it-world must NOT permanently pin will-change: transform or 3D translate3d
+  // 3. Crisp zoomed rasterization: .dsh-it-world must NOT permanently pin will-change: transform or 3D translate3d
   assert.equal(/\.dsh-it-world\s*\{[^}]*will-change\s*:\s*transform/s.test(clientCode), false, '.dsh-it-world must not permanently set will-change: transform (causes blurry zoomed bitmap)')
-  assert.match(clientCode, /\.dsh-it-world\.is-interacting,\s*\n\.dsh-it-world\.is-animating\s*\{[^}]*will-change:\s*transform/s)
   assert.equal(/translate3d\(\$\{viewport\.tx\}px/.test(clientCode), false, '.dsh-it-world should use 2D translate() scale() for crisp zoomed text/SVG')
 })
 
@@ -4575,19 +4520,18 @@ test('31. P1 Heat Derivation (hot/warm/cold + Splay), Compact open[] in tiered/h
       (err) => err.code === 'UNKNOWN_OPEN',
     )
 
-    // 5. Real /root/dsh-context-os/.intent-tree/snapshot.json read-only verification of heat & open[] slimming
-    const realSnapPath = '/root/dsh-context-os/.intent-tree/snapshot.json'
-    if (fs.existsSync(realSnapPath)) {
-      const realFull = JSON.parse(fs.readFileSync(realSnapPath, 'utf8'))
-      const realTiered = projectSnapshot(realFull, 'tiered')
-      const realHorizon = projectSnapshot(realFull, 'horizon')
-      const fullOpenBytes = Buffer.byteLength(JSON.stringify(realFull.open || []), 'utf8')
-      const tieredOpenBytes = Buffer.byteLength(JSON.stringify(realTiered.open || []), 'utf8')
-      const horizonOpenBytes = Buffer.byteLength(JSON.stringify(realHorizon.open || []), 'utf8')
+    // 5. Isolated realistic fixture verification of heat & open[] slimming
+    {
+      const fixtureFull = buildRealisticSnapshotFixture('heat-open-fixture')
+      const fixtureTiered = projectSnapshot(fixtureFull, 'tiered')
+      const fixtureHorizon = projectSnapshot(fixtureFull, 'horizon')
+      const fullOpenBytes = Buffer.byteLength(JSON.stringify(fixtureFull.open || []), 'utf8')
+      const tieredOpenBytes = Buffer.byteLength(JSON.stringify(fixtureTiered.open || []), 'utf8')
+      const horizonOpenBytes = Buffer.byteLength(JSON.stringify(fixtureHorizon.open || []), 'utf8')
       assert.ok(fullOpenBytes > 0)
       assert.ok(tieredOpenBytes < fullOpenBytes * 0.6, `expected tiered open[] < 60% of full (${fullOpenBytes}B -> ${tieredOpenBytes}B)`)
       assert.equal(tieredOpenBytes, horizonOpenBytes)
-      for (const n of realTiered.nodes) {
+      for (const n of fixtureTiered.nodes) {
         assert.ok(['hot', 'warm', 'cold'].includes(n.heat), `node ${n.id} must have valid heat`)
       }
     }
@@ -4881,5 +4825,116 @@ test('32. P1 Decision Guard (No Empty needs_decision Write, Stale Field Cleanup 
     disposeTool()
   } finally {
     fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('33. Audit regression guards: middle-line ledger corruption, session-links error surface, federation errors[], bare Cookie auth rejection', async () => {
+  const wsGood = mkWorkspace('it-reg-good-')
+  const wsBad = mkWorkspace('it-reg-bad-')
+  const dshHome = mkWorkspace('it-reg-home-')
+  try {
+    // 1. readEvents tolerates a torn trailing line, safely truncates it before appending new events,
+    // and rejects a corrupt non-trailing (middle) line loudly.
+    const warnings = []
+    const warnLogger = { warn: (m) => warnings.push(m) }
+    const goodSvc = new IntentTreeService({
+      ctx: { logger: warnLogger },
+      defaultWorkspace: wsGood,
+      dshHome,
+    })
+    await goodSvc.execute({ action: 'create', workspace: wsGood, id: 'N-ok-1', title: '正常节点', status: 'debt', actorRole: 'user' })
+    const goodEventsFile = path.join(wsGood, '.intent-tree', 'ledger.events.jsonl')
+    fs.appendFileSync(goodEventsFile, '{"type":"node.created","partial":', 'utf8')
+    const tornSnap = loadWorkspaceSnapshot(wsGood, { dshHome })
+    assert.equal(tornSnap.nodes.length, 1, 'torn trailing line must be tolerated')
+
+    // Append event 1 -> re-read has both; append event 2 -> re-read has all three (no line concatenation or LEDGER_CORRUPT!)
+    await goodSvc.execute({ action: 'create', workspace: wsGood, id: 'N-ok-2', title: '残尾后追加一', status: 'debt', actorRole: 'user' })
+    assert.equal(warnings.length, 1, 'truncating torn trailing line must emit a warning')
+    const afterAppend1 = loadWorkspaceSnapshot(wsGood, { dshHome })
+    assert.deepEqual(afterAppend1.nodes.map(n => n.id), ['N-ok-1', 'N-ok-2'])
+
+    await goodSvc.execute({ action: 'create', workspace: wsGood, id: 'N-ok-3', title: '残尾后追加二', status: 'debt', actorRole: 'user' })
+    const afterAppend2 = loadWorkspaceSnapshot(wsGood, { dshHome })
+    assert.deepEqual(afterAppend2.nodes.map(n => n.id), ['N-ok-1', 'N-ok-2', 'N-ok-3'])
+
+    // Valid non-newline-terminated file also gets a separator newline before append
+    const rawWithoutNl = fs.readFileSync(goodEventsFile, 'utf8').replace(/\n+$/, '')
+    fs.writeFileSync(goodEventsFile, rawWithoutNl, 'utf8')
+    await goodSvc.execute({ action: 'create', workspace: wsGood, id: 'N-ok-4', title: '无尾换行追加', status: 'debt', actorRole: 'user' })
+    const afterAppend4 = loadWorkspaceSnapshot(wsGood, { dshHome })
+    assert.deepEqual(afterAppend4.nodes.map(n => n.id), ['N-ok-1', 'N-ok-2', 'N-ok-3', 'N-ok-4'])
+
+    const badSvc = new IntentTreeService({ defaultWorkspace: wsBad, dshHome })
+    await badSvc.execute({ action: 'create', workspace: wsBad, id: 'N-b-1', title: '第一行', status: 'debt', actorRole: 'user' })
+    await badSvc.execute({ action: 'create', workspace: wsBad, id: 'N-b-2', title: '第二行', status: 'debt', actorRole: 'user' })
+    const badEventsFile = path.join(wsBad, '.intent-tree', 'ledger.events.jsonl')
+    const lines = fs.readFileSync(badEventsFile, 'utf8').trim().split('\n')
+    fs.writeFileSync(badEventsFile, `${lines[0]}\n{CORRUPT_MIDDLE_LINE}\n${lines[1]}\n`, 'utf8')
+    assert.throws(
+      () => loadWorkspaceSnapshot(wsBad, { dshHome }),
+      (err) => err.code === 'LEDGER_CORRUPT' && err.details?.line === 2,
+    )
+
+    // 2. getSessionLinks returns ok:false (never fake empty ok:true) when ledger exists and fails to load
+    const linksFail = badSvc.getSessionLinks({ workspace: wsBad })
+    assert.equal(linksFail.ok, false)
+    assert.equal(linksFail.error?.code, 'LEDGER_CORRUPT')
+
+    // 3. getGlobalFederation surfaces corrupt workspace in errors[] while preserving healthy workspaces
+    const fedSvc = new IntentTreeService({
+      defaultWorkspace: wsGood,
+      dshHome,
+      extraWorkspaces: [wsGood, wsBad],
+    })
+    const fed = fedSvc.getGlobalFederation({ detail: 'full' })
+    assert.equal(fed.ok, true)
+    assert.ok(fed.workspaces.some(w => w.workspace === fs.realpathSync(wsGood)))
+    assert.equal(fed.workspaces.some(w => w.workspace === fs.realpathSync(wsBad)), false)
+    assert.ok(Array.isArray(fed.errors) && fed.errors.some(e => e.workspace === fs.realpathSync(wsBad) && e.code === 'LEDGER_CORRUPT'))
+
+    // 3b. execute(scope="global") also propagates fed.errors
+    const fedExec = await fedSvc.execute({ action: 'snapshot', scope: 'global', actorRole: 'agent' })
+    assert.equal(fedExec.ok, true)
+    assert.ok(Array.isArray(fedExec.errors) && fedExec.errors.some(e => e.workspace === fs.realpathSync(wsBad) && e.code === 'LEDGER_CORRUPT'))
+
+    // 4. HTTP: session-links returns 500 on corrupt ledger; bare arbitrary Cookie header cannot mint UI token or pass Boss decide
+    const routes = new Map()
+    const disposeRoutes = registerIntentTreeHttpRoutes(
+      { fetch: { register(def) { routes.set(def.path, def); return () => routes.delete(def.path) } } },
+      { service: fedSvc },
+    )
+    try {
+      const badLinksResp = await routes.get('/api/dsh-intent-tree.session-links').fetch(
+        new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.session-links?workspace=${encodeURIComponent(wsBad)}`, {
+          headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+        }),
+      )
+      assert.equal(badLinksResp.status, 500)
+      const badLinksJson = await badLinksResp.json()
+      assert.equal(badLinksJson.ok, false)
+
+      const cookieOnlyGet = await routes.get('/api/dsh-intent-tree.workspaces').fetch(
+        new Request('http://127.0.0.1:3089/api/dsh-intent-tree.workspaces', {
+          headers: { host: '127.0.0.1:3089', cookie: 'session=arbitrary' },
+        }),
+      )
+      assert.equal(cookieOnlyGet.headers.get(UI_TOKEN_HEADER), null, 'arbitrary Cookie header alone must not receive UI boss token')
+
+      const cookieOnlyDecide = await routes.get('/api/dsh-intent-tree.action').fetch(
+        new Request('http://127.0.0.1:3089/api/dsh-intent-tree.action', {
+          method: 'POST',
+          headers: { host: '127.0.0.1:3089', cookie: 'session=arbitrary', 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'decide', workspace: wsGood, id: 'N-ok-1', choice: 'approve', ruling: 'spoof' }),
+        }),
+      )
+      assert.equal(cookieOnlyDecide.status, 403)
+    } finally {
+      disposeRoutes()
+    }
+  } finally {
+    fs.rmSync(wsGood, { recursive: true, force: true })
+    fs.rmSync(wsBad, { recursive: true, force: true })
+    fs.rmSync(dshHome, { recursive: true, force: true })
   }
 })

@@ -113,18 +113,16 @@ function isTrustedWebUiOrigin(request) {
   const expectedHost = resolveRequestHost(request)
   const origin = request.headers.get('origin')
   const referer = request.headers.get('referer')
-  const cookie = request.headers.get('cookie')
 
   // If an explicit Origin header is present, it MUST match the listener's own authority.
   if (origin !== null) {
     if (!isSameHostUrl(origin, expectedHost)) return false
   }
 
-  // Require at least one concrete Web UI browser session/origin proof
+  // Require at least one concrete same-origin proof (do not accept arbitrary Cookie header alone).
   if (secFetchSite === 'same-origin') return true
   if (origin && isSameHostUrl(origin, expectedHost)) return true
   if (referer && isSameHostUrl(referer, expectedHost)) return true
-  if (cookie && cookie.trim().length > 0 && origin === null) return true
 
   return false
 }
@@ -233,6 +231,9 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
       workspaceId,
       sessionId,
     })
+    if (links && links.ok === false) {
+      return jsonResponse(links, httpStatusForError(links.error), maybeUiTokenHeader(req))
+    }
     return jsonResponse(links, 200, maybeUiTokenHeader(req))
   })
 

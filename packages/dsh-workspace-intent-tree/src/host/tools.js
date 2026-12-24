@@ -18,7 +18,7 @@ function readSessionId(exec) {
 }
 
 async function resolveWorkingDir(ctx, exec) {
-  const wd = typeof ctx.get === 'function' ? ctx.get('workingDirectory') : ctx.workingDirectory
+  const wd = typeof ctx.get === 'function' ? ctx.get('workingDirectory', false) : ctx.workingDirectory
   if (exec?.agent && wd && typeof wd.ensure === 'function') {
     try {
       return await wd.ensure(exec.agent, exec.signal)

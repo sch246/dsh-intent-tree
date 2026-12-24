@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import vm from 'node:vm'
+import { createStatefulFakeReact } from './helpers/fake-react.mjs'
 
 const CLIENT_JS_URL = new URL('../client.js', import.meta.url)
 
@@ -16,68 +17,13 @@ function loadClientModule({ fetchImpl = null, localStorageMap = null } = {}) {
   }
 
   // Minimal synchronous stateful React harness for pure component tree & interaction tests
-  let hookCursor = 0
-  let hookSlots = []
-  let activeEffects = []
   let pendingRender = null
-
-  const fakeReact = {
-    createElement: (type, props, ...children) => ({
-      type,
-      props: props || {},
-      children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false && c !== true),
-    }),
-    Fragment: Symbol('Fragment'),
-    useState: (init) => {
-      const idx = hookCursor++
-      if (!(idx in hookSlots)) {
-        hookSlots[idx] = typeof init === 'function' ? init() : init
-      }
-      const setState = (val) => {
-        const next = typeof val === 'function' ? val(hookSlots[idx]) : val
-        if (Object.is(next, hookSlots[idx])) return
-        hookSlots[idx] = next
-        if (pendingRender) pendingRender()
-      }
-      return [hookSlots[idx], setState]
+  const harnessReact = createStatefulFakeReact({
+    onStateChange: () => {
+      if (pendingRender) pendingRender()
     },
-    useEffect: (fn, deps) => {
-      const idx = hookCursor++
-      const prev = hookSlots[idx]
-      const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((d, i) => !Object.is(d, prev.deps[i]))
-      if (changed) {
-        activeEffects.push({ idx, fn, deps, prevCleanup: prev?.cleanup })
-      }
-    },
-    useMemo: (fn, deps) => {
-      const idx = hookCursor++
-      const prev = hookSlots[idx]
-      const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((d, i) => !Object.is(d, prev.deps[i]))
-      if (changed) {
-        const value = fn()
-        hookSlots[idx] = { value, deps }
-        return value
-      }
-      return prev.value
-    },
-    useRef: (init) => {
-      const idx = hookCursor++
-      if (!(idx in hookSlots)) {
-        hookSlots[idx] = { current: init }
-      }
-      return hookSlots[idx]
-    },
-    useCallback: (fn, deps) => {
-      const idx = hookCursor++
-      const prev = hookSlots[idx]
-      const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((d, i) => !Object.is(d, prev.deps[i]))
-      if (changed) {
-        hookSlots[idx] = { fn, deps }
-        return fn
-      }
-      return prev.fn
-    },
-  }
+  })
+  const fakeReact = harnessReact.react
 
   const sandbox = {
     window: {
@@ -126,24 +72,10 @@ function loadClientModule({ fetchImpl = null, localStorageMap = null } = {}) {
   })
 
   function mountComponent(Component, initialProps) {
-    hookSlots = []
     let currentProps = initialProps
     let lastTree = null
     let isRendering = false
     let needsRerender = false
-
-    const flushEffects = () => {
-      const toRun = activeEffects
-      activeEffects = []
-      for (const eff of toRun) {
-        if (typeof eff.prevCleanup === 'function') {
-          try { eff.prevCleanup() } catch {}
-        }
-        hookSlots[eff.idx] = { deps: eff.deps, cleanup: null }
-        const cleanup = eff.fn()
-        hookSlots[eff.idx] = { deps: eff.deps, cleanup }
-      }
-    }
 
     const render = (nextProps = currentProps) => {
       currentProps = nextProps
@@ -156,10 +88,9 @@ function loadClientModule({ fetchImpl = null, localStorageMap = null } = {}) {
       try {
         do {
           needsRerender = false
-          hookCursor = 0
-          activeEffects = []
+          harnessReact.resetCursor()
           lastTree = Component(currentProps)
-          flushEffects()
+          harnessReact.flushEffects()
           passes += 1
         } while (needsRerender && passes < 15)
       } finally {
@@ -799,4 +730,73 @@ test('4. Embedded Guild Hub drawer live wiring: capture inbox, sink status pills
   const resultsEl = findByTestId(mounted.getTree(), 'hub-query-results')
   assert.ok(resultsEl)
   assert.match(collectText(resultsEl), /联邦画布施工/)
+})
+
+test('5. apiSaveGlobalViewState only swallows 404 fallback and surfaces 403/500 errors', async () => {
+  const { helpers } = loadClientModule()
+  const makeStatusErr = (status) => {
+    const err = new Error(`HTTP ${status}`)
+    err.status = status
+    err.code = `HTTP_${status}`
+    return err
+  }
+  const origWarn = console.warn
+  const warns = []
+  console.warn = (...args) => warns.push(args)
+  try {
+    const res404 = await helpers.apiSaveGlobalViewState(
+      { expandedWorkspaces: ['/work/a'] },
+      { apiPostFn: async () => { throw makeStatusErr(404) }, writeStorageFn: () => {} },
+    )
+    assert.equal(res404, null, '404 pre-restart fallback should return null quietly')
+
+    await assert.rejects(
+      () => helpers.apiSaveGlobalViewState(
+        { expandedWorkspaces: ['/work/a'] },
+        { apiPostFn: async () => { throw makeStatusErr(403) }, writeStorageFn: () => {} },
+      ),
+      (err) => err.status === 403,
+    )
+
+    await assert.rejects(
+      () => helpers.apiSaveGlobalViewState(
+        { expandedWorkspaces: ['/work/a'] },
+        { apiPostFn: async () => { throw makeStatusErr(500) }, writeStorageFn: () => {} },
+      ),
+      (err) => err.status === 500,
+    )
+    assert.equal(warns.length, 2, '403 and 500 should log warnings instead of silently swallowing')
+  } finally {
+    console.warn = origWarn
+  }
+})
+
+test('6. Global federation errors[] surfaces non-blocking warning while healthy workspaces remain visible', async () => {
+  const fixture = makeRichFederatedFixture()
+  const payloadWithErrors = {
+    ...fixture,
+    errors: [
+      { workspace: '/work/corrupt-repo', name: 'corrupt-repo', code: 'LEDGER_CORRUPT', message: 'Corrupt line 2' },
+    ],
+  }
+  const { helpers, mountComponent } = loadClientModule({
+    fetchImpl: async (url) => {
+      if (String(url).includes('/api/dsh-intent-tree.global')) {
+        return { ok: true, status: 200, headers: new Map(), json: async () => payloadWithErrors }
+      }
+      if (String(url).includes('/api/dsh-intent-tree.workspaces')) {
+        return { ok: true, status: 200, headers: new Map(), json: async () => ({ ok: true, workspaces: [] }) }
+      }
+      return { ok: false, status: 404, headers: new Map(), json: async () => ({ ok: false }) }
+    },
+  })
+
+  const mounted = mountComponent(helpers.IntentTreeApp, { preferWide: true, initialScopeMode: 'global' })
+  await new Promise(r => setTimeout(r, 40))
+  const text = collectText(mounted.getTree())
+  assert.match(text, /部分工作区账本读取失败/)
+  assert.match(text, /corrupt-repo/)
+  assert.match(text, /LEDGER_CORRUPT/)
+  // Healthy workspace from fixture must still render
+  assert.match(text, /active-repo/)
 })

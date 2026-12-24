@@ -28,17 +28,8 @@ export function isDispatchableSessionId(raw) {
 
 function getCtxService(ctx, name) {
   if (!ctx) return undefined
-  if (typeof ctx.get === 'function') {
-    try {
-      const val = ctx.get(name)
-      if (val !== undefined) return val
-    } catch {}
-  }
-  try {
-    return ctx[name]
-  } catch {
-    return undefined
-  }
+  if (typeof ctx.get === 'function') return ctx.get(name, false)
+  return ctx[name]
 }
 
 export function readAgentSessionId(agent) {
@@ -111,29 +102,35 @@ export class LiveSessionTracker {
     }
 
     if (typeof this.ctx.on === 'function') {
-      try {
-        const d1 = this.ctx.on('agent/created', (agent) => {
-          this._trackAgent(agent)
-          this._notifyIfChanged()
-        })
-        if (typeof d1 === 'function') this._disposers.push(d1)
-      } catch {}
+      const subscribe = (eventName, handler) => {
+        try {
+          const dispose = this.ctx.on(eventName, handler, { global: true })
+          if (typeof dispose === 'function') this._disposers.push(dispose)
+        } catch (err) {
+          this.ctx.logger?.warn?.(`[dsh-workspace-intent-tree] Failed to subscribe to ${eventName}: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
 
-      try {
-        const d2 = this.ctx.on('agent/status', (agent, status) => {
-          this._handleStatus(agent, status)
-          this._notifyIfChanged()
-        })
-        if (typeof d2 === 'function') this._disposers.push(d2)
-      } catch {}
+      subscribe('agent/created', (payload) => {
+        const agent = payload?.agent
+        if (!agent) return
+        this._trackAgent(agent)
+        this._notifyIfChanged()
+      })
 
-      try {
-        const d3 = this.ctx.on('agent/disposed', (agent) => {
-          this._handleDisposed(agent)
-          this._notifyIfChanged()
-        })
-        if (typeof d3 === 'function') this._disposers.push(d3)
-      } catch {}
+      subscribe('agent/status', (payload) => {
+        const agent = payload?.agent
+        if (!agent) return
+        this._handleStatus(agent, payload?.status)
+        this._notifyIfChanged()
+      })
+
+      subscribe('agent/disposed', (payload) => {
+        const agent = payload?.agent
+        if (!agent) return
+        this._handleDisposed(agent)
+        this._notifyIfChanged()
+      })
     }
 
     this._lastRunningSignature = this.getRunningSessionIds().join('\u0001')

@@ -13,11 +13,7 @@ export const INTENT_TREE_SYSTEM_PROMPT = [
 ].join('\n')
 
 export function registerIntentTreePrompt(ctx) {
-  let sp
-  if (typeof ctx?.get === 'function') {
-    try { sp = ctx.get('systemPrompt') } catch {}
-  }
-  if (!sp) sp = ctx?.systemPrompt
+  const sp = typeof ctx?.get === 'function' ? ctx.get('systemPrompt', false) : ctx?.systemPrompt
   if (!sp || typeof sp.section !== 'function') {
     return () => {}
   }
