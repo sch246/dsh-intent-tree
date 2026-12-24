@@ -70,7 +70,11 @@ function getService(ctx, name) {
       if (val !== undefined) return val
     } catch {}
   }
-  return ctx[name]
+  try {
+    return ctx[name]
+  } catch {
+    return undefined
+  }
 }
 
 function buildInspectorBrief({ workspacePath, inspectionId, node, scope, reportPath, absReportPath, requestedBy }) {

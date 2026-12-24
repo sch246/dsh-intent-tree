@@ -34,7 +34,11 @@ function getCtxService(ctx, name) {
       if (val !== undefined) return val
     } catch {}
   }
-  return ctx[name]
+  try {
+    return ctx[name]
+  } catch {
+    return undefined
+  }
 }
 
 export function readAgentSessionId(agent) {
