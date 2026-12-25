@@ -48,15 +48,31 @@ import {
   RULE_ROOT_OP_SET,
   normalizeDecisionOptions,
   normalizeNodeStatus,
+  normalizeQuoteLinks,
   normalizeRuleRootInput,
+  normalizeSessionAnchor,
   normalizeSnapshotDetail,
   normalizeText,
 } from './schema.js'
+import {
+  resolveAnchorLookup,
+  resolveCreationAnchor,
+  resolveQuoteAnchor,
+} from './host/session-anchor.js'
 import {
   LiveSessionTracker,
   computeSessionBindings,
   isDispatchableSessionId,
 } from './host/live-sessions.js'
+import {
+  appendActivityEvent,
+  appendActivityEvents,
+  buildBackfillActivityEvents,
+  extractMentionedNodeIds,
+  foldActivitySpans,
+  isNoiseTurnText,
+  loadActivityEvents,
+} from './activity.js'
 
 function shortId(prefix) {
   return `${prefix}-${randomUUID().slice(0, 8)}`
@@ -205,12 +221,61 @@ export class IntentTreeService {
     this.sessionNotifier = typeof sessionNotifier === 'function' ? sessionNotifier : null
     this._listeners = new Map()
     this._allListeners = new Set()
-    this.liveSessionTracker = new LiveSessionTracker(ctx)
+    this._backfillCache = new Map()
+    this.liveSessionTracker = new LiveSessionTracker(ctx, {
+      onTurnClaimed: (info) => this._handleLiveTurnClaimed(info),
+      onAgentCreated: (info) => this._handleLiveAgentCreated(info),
+    })
     this.liveSessionTracker.start()
   }
 
   getDshHome() {
     return resolveDshHome({ dshHome: this.dshHome, ctx: this.ctx })
+  }
+
+  _resolveCreationAnchor({ sessionId = null, callId = null, createdAt = null, explicit = null } = {}) {
+    const parsedExplicit = normalizeSessionAnchor(explicit)
+    if (parsedExplicit) return parsedExplicit
+    if (!sessionId) return null
+    return resolveCreationAnchor({
+      dshHome: this.getDshHome(),
+      sessionId,
+      callId,
+      createdAt,
+    })
+  }
+
+  _resolveQuoteAnchor({ sessionId = null, quote = '', createdAt = null, explicit = null, fallback = null, fallbackLatest = true } = {}) {
+    const parsedExplicit = normalizeSessionAnchor(explicit)
+    if (parsedExplicit) return parsedExplicit
+    const cleanQuote = typeof quote === 'string' ? quote.trim() : ''
+    if (!cleanQuote) return null
+    const parsedFallback = normalizeSessionAnchor(fallback)
+    if (parsedFallback && (!sessionId || parsedFallback.sessionId === sessionId)) {
+      return parsedFallback
+    }
+    if (sessionId) {
+      const resolved = resolveQuoteAnchor({
+        dshHome: this.getDshHome(),
+        sessionId,
+        quote: cleanQuote,
+        createdAt,
+        fallbackLatest,
+      })
+      if (resolved) return resolved
+    }
+    return parsedFallback
+  }
+
+  resolveAnchor({ sessionId, quote = '', callId = null, createdAt = null, role = '' } = {}) {
+    return resolveAnchorLookup({
+      dshHome: this.getDshHome(),
+      sessionId,
+      quote,
+      callId,
+      createdAt,
+      role,
+    })
   }
 
   _ledgerOpts() {
@@ -237,18 +302,291 @@ export class IntentTreeService {
     return this.liveSessionTracker.getLiveState()
   }
 
+  _resolveLiveWorkspaceForSession(sid, cwd = null) {
+    const raw = (typeof cwd === 'string' && cwd.trim())
+      ? cwd.trim()
+      : this.resolveWorkspaceBySessionId(sid)
+    if (!raw) return null
+    const canonical = this._canonicalizePath(raw)
+    if (!canonical) return null
+    const intentDir = this.getIntentTreeDir(canonical)
+    if (!intentDir || !fs.existsSync(intentDir)) return null
+    return { workspacePath: canonical, intentDir }
+  }
+
+  _tryAutoBindSubagentBirth({ workspacePath, intentDir, sid, turn = 1, userMessageId = null, title = '', text = '', observedAt = null }) {
+    if (!isDispatchableSessionId(sid) || !intentDir) return false
+    const existing = loadActivityEvents(intentDir, { sessionId: sid })
+    if (existing.some(ev => ev.type === 'claim')) return false
+
+    let snapshot = null
+    try {
+      snapshot = loadWorkspaceSnapshot(workspacePath, this._ledgerOpts())
+    } catch {
+      return false
+    }
+    const activeNodes = (Array.isArray(snapshot?.nodes) ? snapshot.nodes : [])
+      .filter(n => n && n.id && !n.archivedReason && n.status !== 'accepted')
+    if (activeNodes.length === 0) return false
+    const activeNodeMap = new Map(activeNodes.map(n => [n.id, n]))
+    const validSet = new Set(activeNodeMap.keys())
+
+    const combined = [title || '', text || ''].filter(Boolean).join('\n')
+    let matchedIds = extractMentionedNodeIds(combined, validSet, activeNodeMap)
+    if (matchedIds.length === 0) {
+      matchedIds = activeNodes
+        .filter(n => typeof n.holder === 'string' && n.holder.trim() === sid)
+        .map(n => n.id)
+    }
+    if (matchedIds.length === 0) return false
+
+    appendActivityEvent(intentDir, {
+      type: 'claim',
+      sid,
+      turn: Math.max(1, Number(turn) || 1),
+      ...(userMessageId ? { userMessageId } : {}),
+      nodeIds: matchedIds,
+      mode: 'replace',
+      source: 'subagent-birth',
+      ...(title ? { note: String(title).trim().slice(0, 120) } : {}),
+      at: observedAt || new Date().toISOString(),
+    })
+    this.liveSessionTracker.notifyActivityChanged(workspacePath)
+    return true
+  }
+
+  _handleLiveTurnClaimed(info) {
+    if (!info || !isDispatchableSessionId(info.sid)) return
+    const resolved = this._resolveLiveWorkspaceForSession(info.sid, info.cwd)
+    if (!resolved) return
+    const noise = isNoiseTurnText(info.messageText || '')
+    appendActivityEvent(resolved.intentDir, {
+      type: 'turn',
+      sid: info.sid,
+      turn: info.turn,
+      ...(info.userMessageId ? { userMessageId: info.userMessageId } : {}),
+      ...(noise ? { noise: true } : {}),
+      source: 'live',
+      at: info.observedAt || new Date().toISOString(),
+    })
+    if (info.isSubagent && !noise) {
+      this._tryAutoBindSubagentBirth({
+        workspacePath: resolved.workspacePath,
+        intentDir: resolved.intentDir,
+        sid: info.sid,
+        turn: info.turn,
+        userMessageId: info.userMessageId,
+        title: info.title || '',
+        text: info.messageText || '',
+        observedAt: info.observedAt,
+      })
+    }
+  }
+
+  _handleLiveAgentCreated(info) {
+    if (!info || !info.isSubagent || !isDispatchableSessionId(info.sessionId)) return
+    const resolved = this._resolveLiveWorkspaceForSession(info.sessionId, info.cwd)
+    if (!resolved) return
+    this._tryAutoBindSubagentBirth({
+      workspacePath: resolved.workspacePath,
+      intentDir: resolved.intentDir,
+      sid: info.sessionId,
+      turn: 1,
+      title: info.title || '',
+      observedAt: info.observedAt,
+    })
+  }
+
+  _getBackfillEventsCached(workspacePath, intentDir, snapshot, { sessionId = null } = {}) {
+    if (!intentDir || !fs.existsSync(intentDir)) return []
+    const ledgerPath = path.join(intentDir, 'ledger.events.jsonl')
+    let sig = 'no-ledger'
+    try {
+      if (fs.existsSync(ledgerPath)) {
+        const st = fs.statSync(ledgerPath)
+        sig = `${st.mtimeMs}:${st.size}`
+      }
+    } catch {}
+    const cacheKey = `${intentDir}::${sessionId || '*'}::${sig}`
+    const hit = this._backfillCache.get(cacheKey)
+    if (hit) return hit
+
+    const events = buildBackfillActivityEvents({
+      intentDir,
+      dshHome: this.getDshHome(),
+      snapshot,
+      sessionIds: sessionId ? [sessionId] : null,
+      extraSessionIds: sessionId ? [sessionId] : [],
+    })
+    this._backfillCache.set(cacheKey, events)
+    while (this._backfillCache.size > 24) {
+      const oldest = this._backfillCache.keys().next().value
+      this._backfillCache.delete(oldest)
+    }
+    return events
+  }
+
+  _getFoldedActivity(workspacePath, snapshot, { sessionId = null, sinceTurn = null, includeBackfill = true } = {}) {
+    const intentDir = this.getIntentTreeDir(workspacePath)
+    const liveState = this.liveSessionTracker.getLiveState()
+    const liveEvents = intentDir ? loadActivityEvents(intentDir, { sessionId, sinceTurn }) : []
+    let mergedEvents = liveEvents
+    if (includeBackfill && intentDir && !isGlobalWorkspaceId(workspacePath)) {
+      const liveSids = new Set(liveEvents.map(e => e.sid))
+      const backfilled = this._getBackfillEventsCached(workspacePath, intentDir, snapshot, { sessionId })
+      const missingBackfill = backfilled.filter(ev => {
+        if (liveSids.has(ev.sid)) return false
+        if (sinceTurn && ev.turn && ev.turn < sinceTurn) return false
+        return true
+      })
+      if (missingBackfill.length > 0) {
+        mergedEvents = [...missingBackfill, ...liveEvents]
+      }
+    }
+    return foldActivitySpans(mergedEvents, snapshot, {
+      runningSessionIds: liveState.runningSet,
+    })
+  }
+
+  _resolveTurnForActivity(sessionId, sourceAnchor = null) {
+    const liveInfo = this.liveSessionTracker.getSessionTurnInfo(sessionId)
+    if (liveInfo?.turn) {
+      return {
+        turn: liveInfo.turn,
+        userMessageId: liveInfo.userMessageId || sourceAnchor?.messageId || null,
+      }
+    }
+    if (sourceAnchor?.turn) {
+      return {
+        turn: sourceAnchor.turn,
+        userMessageId: sourceAnchor.messageId || null,
+      }
+    }
+    const anchor = this._resolveCreationAnchor({ sessionId })
+    return {
+      turn: anchor?.turn || 1,
+      userMessageId: anchor?.messageId || null,
+    }
+  }
+
+  getActivity(args = {}) {
+    const liveState = this.liveSessionTracker.getLiveState()
+    const runningSessionIds = liveState.runningIds
+    let rawWs = ''
+    try {
+      rawWs = this.resolveWorkspacePath(args) || ''
+    } catch {
+      rawWs = typeof args.workspace === 'string' ? args.workspace.trim() : ''
+    }
+    const canonicalWs = rawWs ? this._canonicalizePath(rawWs) : ''
+    if (!canonicalWs) {
+      return {
+        ok: true,
+        workspace: '',
+        revision: 0,
+        runningSessionIds,
+        currentTurnBySession: {},
+        activeSpanBySession: {},
+        spansBySession: {},
+        touchesBySession: {},
+        noiseTurnsBySession: {},
+        trajectoryByNodeId: {},
+      }
+    }
+
+    const intentDir = this.getIntentTreeDir(canonicalWs)
+    const hasLedger =
+      fs.existsSync(path.join(intentDir, 'ledger.events.jsonl')) ||
+      fs.existsSync(path.join(intentDir, 'snapshot.json')) ||
+      fs.existsSync(path.join(intentDir, 'activity.jsonl'))
+    if (!hasLedger) {
+      return {
+        ok: true,
+        workspace: canonicalWs,
+        revision: 0,
+        runningSessionIds,
+        currentTurnBySession: {},
+        activeSpanBySession: {},
+        spansBySession: {},
+        touchesBySession: {},
+        noiseTurnsBySession: {},
+        trajectoryByNodeId: {},
+      }
+    }
+
+    try {
+      const snapshot = loadWorkspaceSnapshot(canonicalWs, this._ledgerOpts())
+      const sessionId = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : null
+      const sinceTurn = Number.isInteger(Number(args.sinceTurn)) && Number(args.sinceTurn) > 0
+        ? Number(args.sinceTurn)
+        : null
+      const includeBackfill = args.includeBackfill !== false
+      const folded = this._getFoldedActivity(canonicalWs, snapshot, {
+        sessionId,
+        sinceTurn,
+        includeBackfill,
+      })
+      return {
+        ok: true,
+        workspace: snapshot.workspacePath || canonicalWs,
+        revision: typeof snapshot.revision === 'number' ? snapshot.revision : 0,
+        runningSessionIds,
+        currentTurnBySession: folded.currentTurnBySession,
+        activeSpanBySession: folded.activeSpanBySession,
+        spansBySession: folded.spansBySession,
+        touchesBySession: folded.touchesBySession,
+        noiseTurnsBySession: folded.noiseTurnsBySession,
+        trajectoryByNodeId: folded.trajectoryByNodeId,
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      this.ctx?.logger?.warn?.(`[dsh-workspace-intent-tree] Failed to load activity for ${canonicalWs}: ${message}`)
+      return {
+        ok: false,
+        error: {
+          code: err?.code ?? 'ACTIVITY_LOAD_FAILED',
+          message,
+        },
+        workspace: canonicalWs,
+        revision: 0,
+        runningSessionIds,
+        currentTurnBySession: {},
+        activeSpanBySession: {},
+        spansBySession: {},
+        touchesBySession: {},
+        noiseTurnsBySession: {},
+        trajectoryByNodeId: {},
+      }
+    }
+  }
+
   computeSnapshotSessionLinks(snapshot) {
     const liveState = this.liveSessionTracker.getLiveState()
-    const bindings = computeSessionBindings(snapshot, liveState.runningSet, liveState.metaBySession)
+    const wsPath = snapshot?.workspacePath || ''
+    const activityState = wsPath && !isGlobalWorkspaceId(wsPath)
+      ? this._getFoldedActivity(wsPath, snapshot, { includeBackfill: true })
+      : null
+    const bindings = computeSessionBindings(
+      snapshot,
+      liveState.runningSet,
+      liveState.metaBySession,
+      liveState.focusBySession,
+      activityState,
+    )
     return {
       liveSessions: {
         runningIds: bindings.runningSessionIds,
+        focusBySession: bindings.focusBySession,
+        activeSpanBySession: activityState?.activeSpanBySession || {},
       },
       sessionBindings: {
         byNodeId: bindings.byNodeId,
         bySessionId: bindings.bySessionId,
+        trajectoryByNodeId: activityState?.trajectoryByNodeId || {},
       },
       runningSessionIds: bindings.runningSessionIds,
+      focusBySession: bindings.focusBySession,
+      activeSpanBySession: activityState?.activeSpanBySession || {},
     }
   }
 
@@ -290,12 +628,21 @@ export class IntentTreeService {
 
     try {
       const snapshot = loadWorkspaceSnapshot(canonicalWs, this._ledgerOpts())
-      const bindings = computeSessionBindings(snapshot, liveState.runningSet, liveState.metaBySession)
+      const activityState = this._getFoldedActivity(canonicalWs, snapshot, { includeBackfill: true })
+      const bindings = computeSessionBindings(
+        snapshot,
+        liveState.runningSet,
+        liveState.metaBySession,
+        liveState.focusBySession,
+        activityState,
+      )
       return {
         ok: true,
         workspace: snapshot.workspacePath || canonicalWs,
         revision: typeof snapshot.revision === 'number' ? snapshot.revision : 0,
         runningSessionIds: bindings.runningSessionIds,
+        focusBySession: bindings.focusBySession,
+        activeSpanBySession: activityState?.activeSpanBySession || {},
         bySessionId: bindings.bySessionId,
         byNodeId: bindings.byNodeId,
       }
@@ -1141,7 +1488,14 @@ export class IntentTreeService {
     for (const item of discovered) {
       try {
         const snapshot = loadWorkspaceSnapshot(item.workspace, opts)
-        const bindings = computeSessionBindings(snapshot, liveState.runningSet, liveState.metaBySession)
+        const activityState = this._getFoldedActivity(item.workspace, snapshot, { includeBackfill: true })
+        const bindings = computeSessionBindings(
+          snapshot,
+          liveState.runningSet,
+          liveState.metaBySession,
+          liveState.focusBySession,
+          activityState,
+        )
 
         const wsRunningSet = new Set()
         for (const sid of Object.keys(bindings.bySessionId)) {
@@ -1162,7 +1516,7 @@ export class IntentTreeService {
           name: path.basename(item.workspace) || item.name || item.workspace,
           snapshot: {
             ...snapshot,
-            liveSessions: { runningIds: liveRunningIds },
+            liveSessions: { runningIds: liveRunningIds, focusBySession: bindings.focusBySession },
             sessionBindings: { byNodeId: bindings.byNodeId, bySessionId: bindings.bySessionId },
           },
           liveRunningIds,
@@ -1170,6 +1524,7 @@ export class IntentTreeService {
             byNodeId: bindings.byNodeId,
             bySessionId: bindings.bySessionId,
             runningSessionIds: liveRunningIds,
+            focusBySession: bindings.focusBySession,
           },
           stats,
           isEmpty,
@@ -1261,6 +1616,83 @@ export class IntentTreeService {
       return this.execute({ ...args, action: 'snapshot', detail: args.detail || 'horizon' })
     }
 
+    if (rawAction === 'claim' || rawAction === 'focus') {
+      const workspacePath = this.resolveWorkspacePath(args)
+      const sessionId = typeof args.sessionId === 'string' && args.sessionId.trim()
+        ? args.sessionId.trim()
+        : (typeof args.actor === 'string' ? args.actor.trim() : '')
+      if (!isDispatchableSessionId(sessionId)) {
+        throw new IntentTreeError(
+          'INVALID_INPUT',
+          `action="${rawAction}" requires a real sessionId (cannot bind generic actor)`,
+        )
+      }
+      const mode = String(args.mode || 'replace').trim().toLowerCase()
+      if (!['replace', 'add', 'clear'].includes(mode)) {
+        throw new IntentTreeError('INVALID_INPUT', `Unsupported claim/focus mode: "${mode}" (expected replace | add | clear)`)
+      }
+      const requested = []
+      if (Array.isArray(args.nodeIds)) requested.push(...args.nodeIds)
+      if (typeof args.nodeId === 'string' && args.nodeId.trim()) requested.push(args.nodeId.trim())
+      if (typeof args.id === 'string' && args.id.trim()) requested.push(args.id.trim())
+      const uniqueRequested = Array.from(
+        new Set(requested.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim())),
+      )
+
+      const snapshot = loadWorkspaceSnapshot(workspacePath, this._ledgerOpts())
+      const canonicalWs = snapshot.workspacePath || workspacePath
+      const intentDir = this.getIntentTreeDir(canonicalWs)
+      const activeNodeMap = new Map(
+        (Array.isArray(snapshot.nodes) ? snapshot.nodes : [])
+          .filter(n => n && n.id && !n.archivedReason)
+          .map(n => [n.id, n]),
+      )
+      const validIds = []
+      const ignoredIds = []
+      for (const nid of uniqueRequested) {
+        const node = activeNodeMap.get(nid)
+        if (node && node.status !== 'accepted') {
+          validIds.push(nid)
+        } else {
+          ignoredIds.push(nid)
+        }
+      }
+      const note = typeof args.note === 'string' ? args.note.trim().slice(0, 140) : ''
+      const { turn, userMessageId } = this._resolveTurnForActivity(sessionId, args.sourceAnchor || null)
+      const effectiveTurn = Number.isInteger(Number(args.turn)) && Number(args.turn) > 0
+        ? Number(args.turn)
+        : turn
+
+      if (intentDir) {
+        appendActivityEvent(intentDir, {
+          type: 'claim',
+          sid: sessionId,
+          turn: effectiveTurn,
+          ...(userMessageId ? { userMessageId } : {}),
+          nodeIds: mode === 'clear' ? [] : validIds,
+          mode,
+          source: 'agent',
+          ...(note ? { note } : {}),
+          at: new Date().toISOString(),
+        })
+      }
+      this.liveSessionTracker.notifyActivityChanged(canonicalWs)
+      const folded = this._getFoldedActivity(canonicalWs, snapshot, { sessionId, includeBackfill: false })
+      const activeSpan = folded.activeSpanBySession[sessionId] || null
+      return {
+        ok: true,
+        action: rawAction,
+        workspace: canonicalWs,
+        sessionId,
+        turn: effectiveTurn,
+        mode,
+        focusNodeIds: activeSpan?.activeNodeIds ?? [],
+        activeSpan,
+        ...(activeSpan?.note ? { note: activeSpan.note } : (note ? { note } : {})),
+        ...(ignoredIds.length > 0 ? { ignoredNodeIds: ignoredIds } : {}),
+      }
+    }
+
     const detail = normalizeSnapshotDetail(args.detail, 'full')
     const res = await this._executeCore(args)
     if (res && typeof res === 'object' && res.snapshot) {
@@ -1280,6 +1712,132 @@ export class IntentTreeService {
           }
         }
       }
+
+      // Append atomic `touch` fact(s) to `.intent-tree/activity.jsonl` (zero ledger revision bumps)
+      let activityHint = null
+      const turnSessionId = typeof args.sessionId === 'string' && args.sessionId.trim()
+        ? args.sessionId.trim()
+        : (typeof args.actor === 'string' ? args.actor.trim() : '')
+      const touchActions = ['create', 'update', 'assign', 'split', 'triage', 'wrap', 'merge', 'promote_open', 'finish', 'archive', 'handoff']
+      if (
+        args.actorRole === 'agent' &&
+        isDispatchableSessionId(turnSessionId) &&
+        !res.idempotent &&
+        touchActions.includes(res.action) &&
+        res.snapshot?.workspacePath &&
+        !isGlobalWorkspaceId(res.snapshot.workspacePath)
+      ) {
+        const canonicalWs = res.snapshot.workspacePath
+        const intentDir = this.getIntentTreeDir(canonicalWs)
+        const preFold = this._getFoldedActivity(canonicalWs, res.snapshot, {
+          sessionId: turnSessionId,
+          includeBackfill: false,
+        })
+        const preActiveSpan = preFold.activeSpanBySession[turnSessionId] || null
+        const preClaimedSet = new Set(preActiveSpan?.claimedNodeIds || [])
+
+        const { turn, userMessageId } = this._resolveTurnForActivity(turnSessionId, args.sourceAnchor || null)
+        const at = new Date().toISOString()
+        const touchEvents = []
+        const driftNodeIds = []
+        const snapNodeById = new Map((res.snapshot.nodes || []).map(n => [n.id, n]))
+
+        const pushTouch = (nid, { action = res.action, status = undefined, explicitRunning = false } = {}) => {
+          if (!nid || typeof nid !== 'string') return
+          const clean = nid.trim()
+          if (!clean) return
+          touchEvents.push({
+            type: 'touch',
+            sid: turnSessionId,
+            turn,
+            ...(userMessageId ? { userMessageId } : {}),
+            nodeId: clean,
+            action,
+            ...(status ? { status } : {}),
+            ...(explicitRunning ? { explicitRunning: true } : {}),
+            ...(args.callId ? { callId: String(args.callId).trim() } : {}),
+            source: 'live',
+            at,
+          })
+          if (
+            preClaimedSet.size > 0 &&
+            !preClaimedSet.has(clean) &&
+            action !== 'finish' &&
+            action !== 'archive' &&
+            (explicitRunning || action === 'assign' || status === 'running')
+          ) {
+            if (!driftNodeIds.includes(clean)) driftNodeIds.push(clean)
+          }
+        }
+
+        if (res.action === 'create') {
+          const nid = res.result?.nodeId
+          const snapN = snapNodeById.get(nid)
+          const explicitRunning = String(args.status || '').trim().toLowerCase() === 'running'
+          pushTouch(nid, { status: snapN?.status, explicitRunning })
+        } else if (res.action === 'triage') {
+          const createdNodeIds = Array.isArray(res.result?.createdNodeIds) ? res.result.createdNodeIds : []
+          const rawNodesInput = Array.isArray(args.nodes) ? args.nodes : []
+          for (let i = 0; i < createdNodeIds.length; i++) {
+            const nid = createdNodeIds[i]
+            const snapN = snapNodeById.get(nid)
+            const rawEntry = rawNodesInput[i]
+            const rawStatus = typeof rawEntry === 'object' && rawEntry?.status
+              ? String(rawEntry.status).trim().toLowerCase()
+              : 'running'
+            pushTouch(nid, {
+              status: snapN?.status || rawStatus,
+              explicitRunning: rawStatus === 'running',
+            })
+          }
+          const createdDebtIds = Array.isArray(res.result?.createdDebtIds) ? res.result.createdDebtIds : []
+          for (const nid of createdDebtIds) {
+            pushTouch(nid, { status: 'debt', explicitRunning: false })
+          }
+        } else if (res.action === 'split') {
+          const createdIds = Array.isArray(res.result?.createdIds) ? res.result.createdIds : []
+          const rawTasks = Array.isArray(args.tasks) ? args.tasks : []
+          for (let i = 0; i < createdIds.length; i++) {
+            const nid = createdIds[i]
+            const snapN = snapNodeById.get(nid)
+            const rawEntry = rawTasks[i]
+            const explicitRunning = typeof rawEntry === 'object' && String(rawEntry?.status || '').trim().toLowerCase() === 'running'
+            pushTouch(nid, { status: snapN?.status, explicitRunning })
+          }
+        } else if (res.action === 'update') {
+          const nid = res.result?.nodeId
+          const explicitStatus = args.status !== undefined ? normalizeNodeStatus(args.status) : undefined
+          pushTouch(nid, {
+            status: explicitStatus,
+            explicitRunning: explicitStatus === 'running',
+          })
+        } else if (res.action === 'assign') {
+          const nid = res.result?.nodeId
+          const st = res.result?.status || snapNodeById.get(nid)?.status
+          pushTouch(nid, { status: st, explicitRunning: st === 'running' })
+        } else if (res.action === 'finish' || res.action === 'archive') {
+          const nid = res.result?.nodeId
+          pushTouch(nid, { status: res.action === 'finish' ? 'accepted' : 'archived' })
+        } else if (res.action === 'handoff') {
+          pushTouch(res.result?.nodeId, { status: snapNodeById.get(res.result?.nodeId)?.status })
+        } else if (res.action === 'wrap' || res.action === 'promote_open') {
+          const nid = res.result?.nodeId
+          const explicitRunning = String(args.status || '').trim().toLowerCase() === 'running'
+          pushTouch(nid, { status: snapNodeById.get(nid)?.status, explicitRunning })
+        } else if (res.action === 'merge') {
+          if (res.result?.sourceId) pushTouch(res.result.sourceId, { action: 'archive', status: 'merged' })
+          if (res.result?.targetId) pushTouch(res.result.targetId, { action: 'update', status: snapNodeById.get(res.result.targetId)?.status })
+        }
+
+        if (intentDir && touchEvents.length > 0) {
+          appendActivityEvents(intentDir, touchEvents)
+          // Note: ledger mutations already push `event: revision` on SSE, so we avoid emitting a duplicate `live_sessions` frame.
+        }
+        if (driftNodeIds.length > 0) {
+          const claimedList = Array.from(preClaimedSet).join(', ')
+          activityHint = `当前会话已声明焦点 [${claimedList}]，本次改动涉及范围外节点 ${driftNodeIds.join(', ')}；若已切轨可调 action="claim" (mode="replace" 或 "add") 更新范围。`
+        }
+      }
       const viewState = args.viewState !== undefined
         ? normalizeViewState(args.viewState)
         : loadWorkspaceViewState(res.snapshot.workspacePath, this._ledgerOpts())
@@ -1295,6 +1853,7 @@ export class IntentTreeService {
         const links = this.computeSnapshotSessionLinks(snapshotWithView)
         return {
           ...res,
+          ...(activityHint ? { activityHint } : {}),
           snapshot: {
             ...projected,
             liveSessions: links.liveSessions,
@@ -1304,6 +1863,7 @@ export class IntentTreeService {
       }
       return {
         ...res,
+        ...(activityHint ? { activityHint } : {}),
         snapshot: projected,
       }
     }
@@ -1318,9 +1878,28 @@ export class IntentTreeService {
     const workspacePath = this.resolveWorkspacePath(args)
     const actor = String(args.actor || args.sessionId || (args.actorRole === 'user' ? 'user' : 'agent')).trim()
     const actorRole = args.actorRole || 'agent'
+    const isReadOnlyAction =
+      action === 'snapshot' ||
+      action === 'read' ||
+      action === 'inbox' ||
+      action === 'canon' ||
+      (action === 'open' && !((args.title && String(args.title).trim()) || (args.text && String(args.text).trim()))) ||
+      (action === 'rule_root' && String(args.op || 'list').trim().toLowerCase() === 'list')
+    const mutationSessionId = args.sessionId
+      ? String(args.sessionId).trim()
+      : (args.activeSessionId ? String(args.activeSessionId).trim() : null)
+    const sourceAnchor = isReadOnlyAction
+      ? null
+      : this._resolveCreationAnchor({
+          sessionId: mutationSessionId,
+          callId: args.callId || null,
+          explicit: args.sourceAnchor,
+        })
     const baseOpts = {
       actor,
+      actorRole,
       action,
+      sourceAnchor,
       expectedRevision: args.expectedRevision,
       idempotencyKey: args.idempotencyKey,
     }
@@ -1620,16 +2199,35 @@ export class IntentTreeService {
         const defaultOriginSession = args.originSession !== undefined
           ? args.originSession
           : (args.sessionId ? String(args.sessionId).trim() : null)
+        const defaultOriginAnchor = this._resolveCreationAnchor({
+          sessionId: defaultOriginSession,
+          callId: args.callId || null,
+          explicit: args.originAnchor,
+        })
         for (const item of nodeList) {
           const entry = typeof item === 'string' ? { title: item } : (item && typeof item === 'object' ? item : null)
           if (!entry) throw new IntentTreeError('INVALID_INPUT', 'triage nodes[] entries must be objects or strings')
+          const itemOriginSession = entry.originSession !== undefined ? entry.originSession : defaultOriginSession
+          const itemQuote = entry.userQuote || entry.quote || topQuote
+          const itemOriginAnchor = entry.originAnchor !== undefined
+            ? this._resolveCreationAnchor({ sessionId: itemOriginSession, callId: args.callId || null, explicit: entry.originAnchor })
+            : (itemOriginSession === defaultOriginSession
+                ? defaultOriginAnchor
+                : this._resolveCreationAnchor({ sessionId: itemOriginSession, callId: args.callId || null }))
+          const itemQuoteAnchor = this._resolveQuoteAnchor({
+            sessionId: itemOriginSession,
+            quote: itemQuote,
+            explicit: entry.userQuoteAnchor,
+          })
           const payload = validateCreatePayload(
             { nodesById: shadowNodes, meta },
             {
               ...entry,
               parentId: entry.parentId !== undefined ? entry.parentId : defaultParentId,
-              userQuote: entry.userQuote || entry.quote || topQuote,
-              originSession: entry.originSession !== undefined ? entry.originSession : defaultOriginSession,
+              userQuote: itemQuote,
+              originSession: itemOriginSession,
+              originAnchor: itemOriginAnchor,
+              userQuoteAnchor: itemQuoteAnchor,
               status: entry.status || 'running',
             },
           )
@@ -1642,13 +2240,27 @@ export class IntentTreeService {
         for (const item of debtList) {
           const entry = typeof item === 'string' ? { title: item } : (item && typeof item === 'object' ? item : null)
           if (!entry) throw new IntentTreeError('INVALID_INPUT', 'triage debt[] entries must be objects or strings')
+          const itemOriginSession = entry.originSession !== undefined ? entry.originSession : defaultOriginSession
+          const itemQuote = entry.userQuote || entry.quote || topQuote
+          const itemOriginAnchor = entry.originAnchor !== undefined
+            ? this._resolveCreationAnchor({ sessionId: itemOriginSession, callId: args.callId || null, explicit: entry.originAnchor })
+            : (itemOriginSession === defaultOriginSession
+                ? defaultOriginAnchor
+                : this._resolveCreationAnchor({ sessionId: itemOriginSession, callId: args.callId || null }))
+          const itemQuoteAnchor = this._resolveQuoteAnchor({
+            sessionId: itemOriginSession,
+            quote: itemQuote,
+            explicit: entry.userQuoteAnchor,
+          })
           const payload = validateCreatePayload(
             { nodesById: shadowNodes, meta },
             {
               ...entry,
               parentId: entry.parentId !== undefined ? entry.parentId : defaultParentId,
-              userQuote: entry.userQuote || entry.quote || topQuote,
-              originSession: entry.originSession !== undefined ? entry.originSession : defaultOriginSession,
+              userQuote: itemQuote,
+              originSession: itemOriginSession,
+              originAnchor: itemOriginAnchor,
+              userQuoteAnchor: itemQuoteAnchor,
               status: 'debt',
             },
           )
@@ -1672,6 +2284,17 @@ export class IntentTreeService {
           }
           const openId = entry.id ? String(entry.id).trim() : shortId('O')
           const relPath = writeOpenIdeaFile(meta, { id: openId, title, text, userQuote: quote, source: actor })
+          const openOriginSession = entry.originSession !== undefined ? entry.originSession : defaultOriginSession
+          const openOriginAnchor = entry.originAnchor !== undefined
+            ? this._resolveCreationAnchor({ sessionId: openOriginSession, callId: args.callId || null, explicit: entry.originAnchor })
+            : (openOriginSession === defaultOriginSession
+                ? defaultOriginAnchor
+                : this._resolveCreationAnchor({ sessionId: openOriginSession, callId: args.callId || null }))
+          const openQuoteAnchor = this._resolveQuoteAnchor({
+            sessionId: openOriginSession,
+            quote,
+            explicit: entry.userQuoteAnchor,
+          })
           events.push({
             type: 'open.added',
             payload: {
@@ -1679,6 +2302,9 @@ export class IntentTreeService {
               title,
               text,
               userQuote: quote,
+              originSession: openOriginSession,
+              originAnchor: openOriginAnchor,
+              userQuoteAnchor: openQuoteAnchor,
               anchorNodeId,
               path: relPath,
               source: actor,
@@ -1726,6 +2352,19 @@ export class IntentTreeService {
         }
         const openId = args.id ? String(args.id).trim() : shortId('O')
         const relPath = writeOpenIdeaFile(meta, { id: openId, title, text, userQuote, source: actor })
+        const originSession = args.originSession !== undefined
+          ? args.originSession
+          : (args.sessionId ? String(args.sessionId).trim() : null)
+        const originAnchor = this._resolveCreationAnchor({
+          sessionId: originSession,
+          callId: args.callId || null,
+          explicit: args.originAnchor,
+        })
+        const userQuoteAnchor = this._resolveQuoteAnchor({
+          sessionId: originSession,
+          quote: userQuote,
+          explicit: args.userQuoteAnchor,
+        })
         return {
           event: {
             type: 'open.added',
@@ -1734,6 +2373,9 @@ export class IntentTreeService {
               title,
               text,
               userQuote,
+              originSession,
+              originAnchor,
+              userQuoteAnchor,
               anchorNodeId,
               path: relPath,
               source: actor,
@@ -1751,7 +2393,22 @@ export class IntentTreeService {
         const originSession = args.originSession !== undefined
           ? args.originSession
           : (args.sessionId ? String(args.sessionId).trim() : null)
-        const payload = validateCreatePayload(state, { ...args, originSession })
+        const originAnchor = this._resolveCreationAnchor({
+          sessionId: originSession,
+          callId: args.callId || null,
+          explicit: args.originAnchor,
+        })
+        const userQuoteAnchor = this._resolveQuoteAnchor({
+          sessionId: originSession,
+          quote: args.userQuote ?? args.quote ?? '',
+          explicit: args.userQuoteAnchor,
+        })
+        const payload = validateCreatePayload(state, {
+          ...args,
+          originSession,
+          originAnchor,
+          userQuoteAnchor,
+        })
         return {
           event: { type: 'node.created', payload },
           resultSummary: { nodeId: payload.id, title: payload.title },
@@ -1799,7 +2456,8 @@ export class IntentTreeService {
         }
 
         const explicitQuote = normalizeText(args.userQuote ?? args.quote ?? '', { maxLen: 300 })
-        const firstChildQuote = children.map(c => (c.userQuote || '').trim()).find(Boolean) || ''
+        const firstQuotedChild = children.find(c => (c.userQuote || '').trim()) || null
+        const firstChildQuote = firstQuotedChild ? (firstQuotedChild.userQuote || '').trim() : ''
         const aggregatedQuote = explicitQuote || firstChildQuote || `上提归拢：${children.map(c => c.title).join(' / ')}`
         const allDebt = children.every(c => c.status === 'debt')
         const defaultStatus = allDebt ? 'debt' : 'running'
@@ -1810,6 +2468,27 @@ export class IntentTreeService {
         const originSession = args.originSession !== undefined
           ? args.originSession
           : (args.sessionId ? String(args.sessionId).trim() : null)
+        const originAnchor = this._resolveCreationAnchor({
+          sessionId: originSession,
+          callId: args.callId || null,
+          explicit: args.originAnchor,
+        })
+        const inheritedQuoteAnchor = !explicitQuote && firstQuotedChild
+          ? (firstQuotedChild.userQuoteAnchor || (firstQuotedChild.originSession
+              ? this._resolveQuoteAnchor({
+                  sessionId: firstQuotedChild.originSession,
+                  quote: firstChildQuote,
+                  createdAt: firstQuotedChild.createdAt,
+                  fallbackLatest: false,
+                })
+              : null))
+          : null
+        const userQuoteAnchor = this._resolveQuoteAnchor({
+          sessionId: explicitQuote ? originSession : (inheritedQuoteAnchor?.sessionId || originSession),
+          quote: aggregatedQuote,
+          explicit: args.userQuoteAnchor || inheritedQuoteAnchor,
+          fallbackLatest: Boolean(explicitQuote),
+        })
 
         const payload = validateCreatePayload(state, {
           id: args.id,
@@ -1823,6 +2502,8 @@ export class IntentTreeService {
           status,
           icon: args.icon || 'spark',
           originSession,
+          originAnchor,
+          userQuoteAnchor,
         })
 
         const events = [{ type: 'node.created', payload }]
@@ -1952,20 +2633,75 @@ export class IntentTreeService {
           }
         }
 
-        // 3. Update targetId: preserve immutable target.userQuote, append source's quote(s) into mergedQuotes, clean refs
+        // 3. Update targetId: preserve immutable target.userQuote, append source's quote(s) into mergedQuotes + mergedQuoteLinks, clean refs
         const nextMergedQuotes = Array.isArray(target.mergedQuotes) ? [...target.mergedQuotes] : []
-        const addQuote = (q) => {
+        const linkByQuote = new Map()
+        const existingTargetLinks = Array.isArray(target.mergedQuoteLinks) ? target.mergedQuoteLinks : []
+        for (const item of existingTargetLinks) {
+          if (item && typeof item.quote === 'string' && item.quote.trim()) {
+            linkByQuote.set(item.quote.trim(), normalizeSessionAnchor(item.anchor))
+          }
+        }
+        for (const q of nextMergedQuotes) {
+          const clean = typeof q === 'string' ? q.trim() : ''
+          if (clean && !linkByQuote.has(clean)) {
+            linkByQuote.set(clean, null)
+          }
+        }
+
+        const addQuoteWithAnchor = (q, anchor = null) => {
           const clean = typeof q === 'string' ? q.trim() : ''
           if (!clean) return
           if (clean === (target.userQuote || '').trim()) return
-          if (!nextMergedQuotes.includes(clean)) nextMergedQuotes.push(clean)
+          const normAnchor = normalizeSessionAnchor(anchor)
+          if (!nextMergedQuotes.includes(clean)) {
+            nextMergedQuotes.push(clean)
+            linkByQuote.set(clean, normAnchor)
+          } else if (normAnchor && !linkByQuote.get(clean)) {
+            linkByQuote.set(clean, normAnchor)
+          }
         }
-        addQuote(source.userQuote)
-        for (const sq of source.mergedQuotes ?? []) addQuote(sq)
+
+        const sourcePrimaryQuoteAnchor = source.userQuoteAnchor
+          || (source.originSession && source.userQuote
+              ? this._resolveQuoteAnchor({
+                  sessionId: source.originSession,
+                  quote: source.userQuote,
+                  createdAt: source.createdAt,
+                  fallbackLatest: false,
+                })
+              : null)
+          || source.originAnchor
+          || null
+        addQuoteWithAnchor(source.userQuote, sourcePrimaryQuoteAnchor)
+
+        const sourceLinkMap = new Map(
+          (Array.isArray(source.mergedQuoteLinks) ? source.mergedQuoteLinks : [])
+            .filter(item => item && typeof item.quote === 'string' && item.quote.trim())
+            .map(item => [item.quote.trim(), normalizeSessionAnchor(item.anchor)]),
+        )
+        for (const sq of source.mergedQuotes ?? []) {
+          const cleanSq = typeof sq === 'string' ? sq.trim() : ''
+          const sqAnchor = sourceLinkMap.get(cleanSq)
+            || (source.originSession && cleanSq
+                ? this._resolveQuoteAnchor({
+                    sessionId: source.originSession,
+                    quote: cleanSq,
+                    createdAt: source.createdAt,
+                    fallbackLatest: false,
+                  })
+                : null)
+          addQuoteWithAnchor(cleanSq, sqAnchor)
+        }
+
+        const nextMergedQuoteLinks = normalizeQuoteLinks(
+          nextMergedQuotes.map(q => ({ quote: q, anchor: linkByQuote.get(q) ?? null })),
+        )
 
         const targetPatch = {
           id: targetId,
           mergedQuotes: nextMergedQuotes,
+          mergedQuoteLinks: nextMergedQuoteLinks,
         }
         if (targetUnderSource) {
           const liftedParent = source.parentId && source.parentId !== targetId ? source.parentId : null
@@ -2120,12 +2856,39 @@ export class IntentTreeService {
         const createdIds = []
         const shadowNodes = new Map(state.nodesById)
 
+        const defaultOriginSession = args.originSession !== undefined
+          ? args.originSession
+          : (args.sessionId ? String(args.sessionId).trim() : (parent.originSession ?? null))
+        const defaultOriginAnchor = this._resolveCreationAnchor({
+          sessionId: defaultOriginSession,
+          callId: args.callId || null,
+          explicit: args.originAnchor,
+        })
+
         for (const item of tasks) {
           const entry = typeof item === 'string' ? { title: item } : item
+          const itemOriginSession = entry.originSession !== undefined ? entry.originSession : defaultOriginSession
+          const itemQuote = entry.userQuote ?? entry.quote ?? ''
+          const itemOriginAnchor = entry.originAnchor !== undefined
+            ? this._resolveCreationAnchor({ sessionId: itemOriginSession, callId: args.callId || null, explicit: entry.originAnchor })
+            : (itemOriginSession === defaultOriginSession
+                ? defaultOriginAnchor
+                : this._resolveCreationAnchor({ sessionId: itemOriginSession, callId: args.callId || null }))
+          const inheritParentQuoteAnchor = itemQuote && parent.userQuote && itemQuote.trim() === parent.userQuote.trim()
+            ? parent.userQuoteAnchor
+            : null
+          const itemQuoteAnchor = this._resolveQuoteAnchor({
+            sessionId: itemOriginSession,
+            quote: itemQuote,
+            explicit: entry.userQuoteAnchor || inheritParentQuoteAnchor,
+          })
           const payload = validateCreatePayload(
             { nodesById: shadowNodes, meta },
             {
               ...entry,
+              originSession: itemOriginSession,
+              originAnchor: itemOriginAnchor,
+              userQuoteAnchor: itemQuoteAnchor,
               parentId: parent.id,
               belongsTo: parent.id,
             },
@@ -2161,6 +2924,18 @@ export class IntentTreeService {
         }
         if (args.originSession !== undefined) {
           patch.originSession = args.originSession ? normalizeText(args.originSession, { maxLen: 120 }) : null
+        }
+        if (args.originAnchor !== undefined) {
+          patch.originAnchor = normalizeSessionAnchor(args.originAnchor)
+        }
+        if (args.userQuoteAnchor !== undefined) {
+          patch.userQuoteAnchor = normalizeSessionAnchor(args.userQuoteAnchor)
+        }
+        if (Array.isArray(args.mergedQuoteLinks)) {
+          patch.mergedQuoteLinks = normalizeQuoteLinks(args.mergedQuoteLinks)
+          if (args.mergedQuotes === undefined) {
+            patch.mergedQuotes = patch.mergedQuoteLinks.map(item => item.quote)
+          }
         }
         if (args.externalRef !== undefined) patch.externalRef = args.externalRef ? normalizeText(args.externalRef, { maxLen: 160 }) : null
         if (args.guildTicketId !== undefined) patch.guildTicketId = args.guildTicketId ? normalizeText(args.guildTicketId, { maxLen: 80 }) : null
@@ -2826,15 +3601,35 @@ export class IntentTreeService {
         const parentId = args.parentId !== undefined
           ? args.parentId
           : (openItem.anchorNodeId && state.nodesById.has(openItem.anchorNodeId) ? openItem.anchorNodeId : null)
+        const originSession = args.originSession !== undefined
+          ? args.originSession
+          : (openItem.originSession || (args.sessionId ? String(args.sessionId).trim() : null))
+        const originAnchor = openItem.originAnchor
+          || this._resolveCreationAnchor({
+            sessionId: originSession,
+            callId: args.callId || null,
+            explicit: args.originAnchor,
+          })
+        const userQuoteAnchor = openItem.userQuoteAnchor
+          || this._resolveQuoteAnchor({
+            sessionId: originSession,
+            quote: openItem.userQuote || '',
+            createdAt: openItem.createdAt,
+            explicit: args.userQuoteAnchor,
+            fallbackLatest: false,
+          })
         const payload = validateCreatePayload(state, {
           id: newNodeId,
           title: args.title || openItem.title,
-          summary: args.summary || `已由开放灵感转入正式欠账槽：${openItem.text}`,
+          summary: args.summary || openItem.text || '',
           userQuote: openItem.userQuote || '',
+          originSession,
+          originAnchor,
+          userQuoteAnchor,
           parentId,
           status: 'debt',
           icon: openItem.icon || 'spark',
-          holderLabel: '已转入正式欠账槽',
+          holderLabel: '',
         })
         return {
           events: [

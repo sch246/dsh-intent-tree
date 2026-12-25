@@ -39,7 +39,7 @@ export function registerIntentTreeTool(ctx, { service }) {
   const tool = {
     name: 'intent_tree',
     description:
-      'Unified workspace & global federated Intent Tree ledger tool — a living cognitive map, NOT a stone tablet. Supports single-workspace trees (default scope="workspace") AND the Federated Global Forest (scope="global" or workspace="__global__"): call scope="global" with action="snapshot"|"overview"|"read" to get the compact human-agent isomorphic global horizon across all workspaces + the ✦ 全局 ledger (matching global-view.json), or call scope="global" with mutation actions (create/triage/update/open/finish/etc.) to write global cross-repo intents & opens (with ws:<workspace>::<nodeId> cross-workspace links). Original userQuote facts are immutable, while physical structure (parentId) should be boldly refactored with wrap/merge/update. Built-in auto-archiving applies ONLY to "rule:completed" (已完成, matching roots whose entire subtree is accepted); unstarted debt and quiet trees stay visible on the main canvas (custom archive rule roots can be created explicitly via action="rule_root" op="upsert"). Snapshots returned to AI tools default to detail="horizon", which is 1-to-1 isomorphic with the boss’s canvas fold state (.intent-tree/view.json): visibleTree[] mirrors expanded/collapsed branches, archiveRoots[] renders collapsed archive roots as 1 line and expanded ones with their children, plus urgent[] details and 1-line referencedAccepted foundations (pass detail="tiered" or detail="full" when explicitly needed). Use action="read" with nodeId/id (plus optional depth=1..2) to inspect any collapsed subtree, or ruleRootId to inspect an archive root without changing canvas view state. Use action="triage" on mixed messages to split open[] (keep 90% open), active nodes[], and deferred debt[]. Other actions: snapshot, overview, read, rule_root, inbox, open, canon (read-only), create, assign, split, update, finish (requires verifiable disk file or completed inspectionId), decide (boss/Web-UI only), inspect, complete_inspect, handoff, promote_open, archive.',
+      'Unified workspace & global federated Intent Tree ledger tool — a living cognitive map, NOT a stone tablet. Supports single-workspace trees (default scope="workspace") AND the Federated Global Forest (scope="global" or workspace="__global__"): call scope="global" with action="snapshot"|"overview"|"read" to get the compact human-agent isomorphic global horizon across all workspaces + the ✦ 全局 ledger (matching global-view.json), or call scope="global" with mutation actions (create/triage/update/open/finish/etc.) to write global cross-repo intents & opens (with ws:<workspace>::<nodeId> cross-workspace links). When switching to a different intent topic or starting a multi-intent serial batch without user intervention, call action="claim" (alias "focus") with nodeIds=[...] and mode="replace"|"add"|"clear" — recorded to append-only activity.jsonl without bumping ledger revision (ordinary single-step turns or casual chats do not need it). Original userQuote facts are immutable, while physical structure (parentId) should be boldly refactored with wrap/merge/update. Built-in auto-archiving applies ONLY to "rule:completed" (已完成, matching roots whose entire subtree is accepted); unstarted debt and quiet trees stay visible on the main canvas (custom archive rule roots can be created explicitly via action="rule_root" op="upsert"). Snapshots returned to AI tools default to detail="horizon", which is 1-to-1 isomorphic with the user’s canvas fold state (.intent-tree/view.json): visibleTree[] mirrors expanded/collapsed branches, archiveRoots[] renders collapsed archive roots as 1 line and expanded ones with their children, plus urgent[] details and 1-line referencedAccepted foundations (pass detail="tiered" or detail="full" when explicitly needed). Use action="read" with nodeId/id (plus optional depth=1..2) to inspect any collapsed subtree, or ruleRootId to inspect an archive root without changing canvas view state. Use action="triage" on mixed messages to split open[] (exploratory ideas), active nodes[], and deferred debt[]. Other actions: snapshot, overview, read, claim (alias focus), rule_root, inbox, open, canon (read-only), create, assign, split, update, finish (requires verifiable disk file or completed inspectionId for agents), decide (user/Web-UI only), inspect, complete_inspect, handoff, promote_open, archive.',
     parameters: {
       type: 'object',
       required: ['action'],
@@ -76,7 +76,16 @@ export function registerIntentTreeTool(ctx, { service }) {
         nodeIds: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Batch of node IDs (or O-... open IDs) to inspect in full via action="read".',
+          description: 'Batch of node IDs to inspect in full via action="read", OR the set of intent node IDs this session expects to work on via action="claim" (alias "focus") when switching topics or running a serial batch.',
+        },
+        mode: {
+          type: 'string',
+          enum: ['replace', 'add', 'clear'],
+          description: 'Span claim update mode for action="claim" (alias "focus"): "replace" (default, switches to a new span), "add" (appends to current open span), or "clear" (closes current open span).',
+        },
+        note: {
+          type: 'string',
+          description: 'Optional concise 1-line description of what this span is working on (for action="claim"/"focus").',
         },
         openIds: {
           type: 'array',
@@ -299,6 +308,7 @@ export function registerIntentTreeTool(ctx, { service }) {
     },
     async execute(args = {}, exec) {
       const sessionId = readSessionId(exec) || 'agent'
+      const callId = typeof exec?.callId === 'string' && exec.callId.trim() ? exec.callId.trim() : null
       const cwd = await resolveWorkingDir(ctx, exec)
       const isGlobalScope = typeof args.scope === 'string' && args.scope.trim().toLowerCase() === 'global'
       const resolvedWorkspace = isGlobalScope || isGlobalWorkspaceId(args.workspace)
@@ -311,6 +321,7 @@ export function registerIntentTreeTool(ctx, { service }) {
         cwd,
         actor: sessionId,
         sessionId,
+        callId,
         // Hardcoded AFTER ...args so AI tool callers can NEVER spoof boss/user privilege
         actorRole: 'agent',
       })

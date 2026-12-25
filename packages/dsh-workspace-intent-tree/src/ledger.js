@@ -33,6 +33,8 @@ import {
   normalizeDecisionOptions,
   normalizeHorizonChildrenMode,
   normalizeNodeStatus,
+  normalizeQuoteLinks,
+  normalizeSessionAnchor,
   normalizeSnapshotDetail,
   normalizeText,
   parseCrossWorkspaceRef,
@@ -149,6 +151,7 @@ export function ensureWorkspaceLedger(workspacePath, opts = {}) {
   const baseDir = identity.baseDir
   const eventsFile = path.join(intentTreeDir, 'ledger.events.jsonl')
   const snapshotFile = path.join(intentTreeDir, 'snapshot.json')
+  const horizonFile = path.join(intentTreeDir, 'horizon.json')
   const viewFile = path.join(intentTreeDir, 'view.json')
   const reportsDir = path.join(intentTreeDir, 'reports')
   const lockFile = path.join(intentTreeDir, '.ledger.lock')
@@ -180,6 +183,7 @@ export function ensureWorkspaceLedger(workspacePath, opts = {}) {
     intentTreeDir,
     eventsFile,
     snapshotFile,
+    horizonFile,
     viewFile,
     openDir,
     reportsDir,
@@ -248,6 +252,14 @@ export function saveWorkspaceViewState(workspacePath, patch = {}, opts = {}) {
     updatedAt: nowIso(),
   })
   atomicWriteJson(meta.viewFile, next)
+  try {
+    if (fs.existsSync(meta.snapshotFile)) {
+      const snap = JSON.parse(fs.readFileSync(meta.snapshotFile, 'utf8'))
+      if (snap && typeof snap === 'object') {
+        writeHorizonSnapshot(meta, snap, next)
+      }
+    }
+  } catch {}
   return next
 }
 
@@ -667,6 +679,60 @@ export function replayEvents(meta, events) {
   const inspections = []
   const inspectionsById = new Map()
   const idempotencyResults = new Map()
+const NON_SESSION_ACTORS = new Set(['user', 'boss', 'agent', 'http-agent', 'ledger', 'lead', 'system', 'web-ui'])
+const MAX_STATUS_HISTORY_ITEMS = 12
+
+function resolveEventSourceAnchor(ev, fallbackAnchor = null) {
+  const explicit = normalizeSessionAnchor(ev?.sourceAnchor ?? ev?.payload?.sourceAnchor ?? fallbackAnchor)
+  if (explicit) return explicit
+  const actor = typeof ev?.actor === 'string' ? ev.actor.trim() : ''
+  if (
+    actor &&
+    !NON_SESSION_ACTORS.has(actor.toLowerCase()) &&
+    actor.length <= 120 &&
+    !actor.includes('/') &&
+    !actor.includes('\\') &&
+    !actor.includes('..')
+  ) {
+    return normalizeSessionAnchor({
+      sessionId: actor,
+      role: 'assistant',
+      timestamp: ev?.timestamp || undefined,
+    })
+  }
+  return null
+}
+
+function recordStatusTransition(node, { action, from, to, ev, ts, anchor = null, note = '' }) {
+  const resolvedAnchor = normalizeSessionAnchor(anchor) || resolveEventSourceAnchor(ev)
+  const actor = typeof ev?.actor === 'string' && ev.actor.trim() ? ev.actor.trim() : 'agent'
+  const actorRole = typeof ev?.actorRole === 'string' && ev.actorRole.trim()
+    ? ev.actorRole.trim()
+    : (actor === 'boss' || actor === 'user' ? 'user' : 'agent')
+  const entry = {
+    action,
+    from: from ?? null,
+    to,
+    actor,
+    actorRole,
+    timestamp: ts,
+    ...(resolvedAnchor ? { anchor: resolvedAnchor } : {}),
+    ...(note ? { note: String(note).slice(0, 80) } : {}),
+  }
+  if (!Array.isArray(node.statusHistory)) node.statusHistory = []
+  node.statusHistory.push(entry)
+  if (node.statusHistory.length > MAX_STATUS_HISTORY_ITEMS) {
+    node.statusHistory = node.statusHistory.slice(-MAX_STATUS_HISTORY_ITEMS)
+  }
+  if (action !== 'created') {
+    node.statusAnchor = resolvedAnchor
+    node.statusChangedAt = ts
+    node.statusChangedBy = actor
+    node.statusChangedRole = actorRole
+    node.statusChangedAction = action
+  }
+}
+
   let revision = 0
 
   for (const ev of events) {
@@ -690,7 +756,14 @@ export function replayEvents(meta, events) {
         dependsOn: Array.isArray(p.dependsOn) ? [...p.dependsOn] : [],
         relatesTo: Array.isArray(p.relatesTo) ? [...p.relatesTo] : [],
         originSession: p.originSession ?? null,
+        originAnchor: normalizeSessionAnchor(p.originAnchor),
+        userQuoteAnchor: normalizeSessionAnchor(p.userQuoteAnchor),
         mergedQuotes: Array.isArray(p.mergedQuotes) ? [...p.mergedQuotes] : [],
+        mergedQuoteLinks: normalizeQuoteLinks(
+          Array.isArray(p.mergedQuoteLinks)
+            ? p.mergedQuoteLinks
+            : (Array.isArray(p.mergedQuotes) ? p.mergedQuotes : []),
+        ),
         externalRef: p.externalRef || null,
         guildTicketId: p.guildTicketId || null,
         kind: p.kind === 'decision' ? 'decision' : (p.kind || 'task'),
@@ -722,9 +795,23 @@ export function replayEvents(meta, events) {
         latestDecision: null,
         lastDecision: null,
         inspections: [],
+        statusAnchor: null,
+        statusChangedAt: null,
+        statusChangedBy: null,
+        statusChangedRole: null,
+        statusChangedAction: null,
+        statusHistory: [],
         createdAt: ts,
         updatedAt: ts,
       }
+      recordStatusTransition(node, {
+        action: 'created',
+        from: null,
+        to: node.status,
+        ev,
+        ts,
+        anchor: node.originAnchor,
+      })
       nodesById.set(node.id, node)
       recomputeDependencyLocks(nodesById, ts)
     } else if (ev.type === 'node.assigned') {
@@ -733,7 +820,14 @@ export function replayEvents(meta, events) {
         const prevStatus = node.status
         const leavingNeedsDecision = prevStatus === 'needs_decision' && p.status && p.status !== 'needs_decision'
         node.holder = p.holder ?? node.holder
-        if (p.holderLabel !== undefined) node.holderLabel = p.holderLabel
+        if (p.holderLabel !== undefined) {
+          node.holderLabel = p.holderLabel
+        } else if (
+          (node.holderLabel === '已转入正式欠账槽' || node.holderLabel === 'Phase 2 欠账槽') &&
+          p.status && p.status !== 'debt'
+        ) {
+          node.holderLabel = ''
+        }
         if (leavingNeedsDecision) {
           node.needsDecision = p.needsDecision !== undefined ? p.needsDecision : null
           node.decisionQuestion = p.decisionQuestion !== undefined ? p.decisionQuestion : ''
@@ -752,6 +846,15 @@ export function replayEvents(meta, events) {
           if (p.status !== 'blocked') node.readyStatus = p.status
           if (p.status === 'needs_decision') node.decisionApproved = false
         }
+        if (node.status !== prevStatus) {
+          recordStatusTransition(node, {
+            action: 'assigned',
+            from: prevStatus,
+            to: node.status,
+            ev,
+            ts,
+          })
+        }
         node.epoch += 1
         node.updatedAt = ts
         recomputeDependencyLocks(nodesById, ts)
@@ -769,7 +872,22 @@ export function replayEvents(meta, events) {
         if (Array.isArray(p.dependsOn)) node.dependsOn = [...p.dependsOn]
         if (Array.isArray(p.relatesTo)) node.relatesTo = [...p.relatesTo]
         if (p.originSession !== undefined) node.originSession = p.originSession
+        if (p.originAnchor !== undefined) node.originAnchor = normalizeSessionAnchor(p.originAnchor)
+        if (p.userQuoteAnchor !== undefined) node.userQuoteAnchor = normalizeSessionAnchor(p.userQuoteAnchor)
         if (Array.isArray(p.mergedQuotes)) node.mergedQuotes = [...p.mergedQuotes]
+        if (Array.isArray(p.mergedQuoteLinks)) {
+          node.mergedQuoteLinks = normalizeQuoteLinks(p.mergedQuoteLinks)
+        } else if (Array.isArray(p.mergedQuotes)) {
+          const prevByQuote = new Map(
+            (Array.isArray(node.mergedQuoteLinks) ? node.mergedQuoteLinks : []).map(item => [item.quote, item.anchor ?? null]),
+          )
+          node.mergedQuoteLinks = normalizeQuoteLinks(
+            p.mergedQuotes.map(q => ({
+              quote: q,
+              anchor: prevByQuote.get(typeof q === 'string' ? q.trim() : '') ?? null,
+            })),
+          )
+        }
         if (p.externalRef !== undefined) node.externalRef = p.externalRef
         if (p.guildTicketId !== undefined) node.guildTicketId = p.guildTicketId
         if (p.kind !== undefined) {
@@ -800,6 +918,15 @@ export function replayEvents(meta, events) {
           if (p.status !== 'blocked') node.readyStatus = p.status
           if (p.status === 'needs_decision') node.decisionApproved = false
         }
+        if (p.status !== undefined && node.status !== prevStatus) {
+          recordStatusTransition(node, {
+            action: 'updated',
+            from: prevStatus,
+            to: node.status,
+            ev,
+            ts,
+          })
+        }
         node.epoch += 1
         node.updatedAt = ts
         recomputeDependencyLocks(nodesById, ts)
@@ -807,6 +934,7 @@ export function replayEvents(meta, events) {
     } else if (ev.type === 'node.finished') {
       const node = nodesById.get(p.id)
       if (node) {
+        const prevStatus = node.status
         node.status = p.status || 'accepted'
         node.readyStatus = node.status
         if (p.reply) node.reply = p.reply
@@ -816,6 +944,14 @@ export function replayEvents(meta, events) {
         node.needsDecision = null
         node.decisionQuestion = ''
         node.decisionOptions = []
+        recordStatusTransition(node, {
+          action: 'finished',
+          from: prevStatus,
+          to: node.status,
+          ev,
+          ts,
+          note: p.reply ? String(p.reply).slice(0, 60) : '',
+        })
         node.epoch += 1
         node.updatedAt = ts
         recomputeDependencyLocks(nodesById, ts)
@@ -823,10 +959,19 @@ export function replayEvents(meta, events) {
     } else if (ev.type === 'node.archived') {
       const node = nodesById.get(p.id)
       if (node) {
+        const prevStatus = node.status
         node.archivedReason = p.reason
         node.archivedAt = ts
         if (p.summary) node.summary = p.summary
         if (p.waiveDownstream) node.waivedForDownstream = true
+        recordStatusTransition(node, {
+          action: 'archived',
+          from: prevStatus,
+          to: `archived:${p.reason || 'cancelled'}`,
+          ev,
+          ts,
+          note: p.summary ? String(p.summary).slice(0, 60) : '',
+        })
         node.epoch += 1
         node.updatedAt = ts
         recomputeDependencyLocks(nodesById, ts)
@@ -855,6 +1000,8 @@ export function replayEvents(meta, events) {
       decisionsById.set(dec.id, dec)
       const node = nodesById.get(p.nodeId)
       if (node) {
+        const prevStatus = node.status
+        const prevArchived = node.archivedReason
         // NEVER overwrite node.userQuote! Append immutable decision ruling.
         node.latestDecision = dec
         node.lastDecision = dec
@@ -875,8 +1022,8 @@ export function replayEvents(meta, events) {
           node.restrictionApproved = true
           node.decisionApproved = true
           node.holderLabel = targetStatus === 'accepted'
-            ? '老板已拍板 · 已放行推进'
-            : '老板已拍板 · 待施工落地'
+            ? '已拍板 · 已放行推进'
+            : '已拍板 · 待施工落地'
           if (p.summary) node.summary = p.summary
         } else if (p.action === 'keep_limit' || p.action === 'keep_restriction') {
           const targetStatus = p.targetStatus && NODE_STATUS_SET.has(p.targetStatus) ? p.targetStatus : approvedDefaultStatus
@@ -885,15 +1032,15 @@ export function replayEvents(meta, events) {
           node.restrictionApproved = true
           node.decisionApproved = true
           node.holderLabel = targetStatus === 'accepted'
-            ? '老板已拍板 · 保留既有约束'
-            : '老板已拍板 · 按约束施工'
+            ? '已拍板 · 保留既有约束'
+            : '已拍板 · 按约束施工'
           if (p.summary) node.summary = p.summary
         } else if (effectiveEffect === 'open') {
           node.archivedReason = 'cancelled'
           node.archivedAt = ts
           node.waivedForDownstream = true
           node.decisionApproved = false
-          node.holderLabel = '已转入开放灵感池'
+          node.holderLabel = '已转入开放灵感'
           if (p.openItem) {
             openById.set(p.openItem.id, p.openItem)
           }
@@ -903,16 +1050,16 @@ export function replayEvents(meta, events) {
           if (targetStatus !== 'blocked') node.readyStatus = targetStatus
           node.decisionApproved = false
           node.holderLabel = p.optionLabel
-            ? `老板退回重拟 · ${p.optionLabel.slice(0, 14)}`
-            : '老板已退回重拟'
+            ? `退回重拟 · ${p.optionLabel.slice(0, 14)}`
+            : '已退回重拟'
           if (p.summary) node.summary = p.summary
         } else if (effectiveEffect === 'defer') {
           const targetStatus = p.targetStatus && NODE_STATUS_SET.has(p.targetStatus) ? p.targetStatus : 'blocked'
           node.status = targetStatus
           node.decisionApproved = false
           node.holderLabel = p.optionLabel
-            ? `老板已暂缓 · ${p.optionLabel.slice(0, 14)}`
-            : '老板已暂缓阻塞'
+            ? `已暂缓 · ${p.optionLabel.slice(0, 14)}`
+            : '已暂缓阻塞'
           if (p.summary) node.summary = p.summary
         } else if (p.action === 'option' || p.action === 'approve') {
           const targetStatus = p.targetStatus && NODE_STATUS_SET.has(p.targetStatus) ? p.targetStatus : approvedDefaultStatus
@@ -921,8 +1068,8 @@ export function replayEvents(meta, events) {
           node.restrictionApproved = true
           node.decisionApproved = true
           node.holderLabel = p.optionLabel
-            ? `老板已拍板 · ${p.optionLabel.slice(0, 18)}`
-            : (targetStatus === 'accepted' ? '老板已拍板 · 裁决通过' : '老板已拍板 · 待施工交付')
+            ? `已拍板 · ${p.optionLabel.slice(0, 18)}`
+            : (targetStatus === 'accepted' ? '已拍板 · 已通过' : '已拍板 · 待施工交付')
           if (p.summary) node.summary = p.summary
         } else if (p.action === 'custom') {
           const targetStatus = p.targetStatus && NODE_STATUS_SET.has(p.targetStatus) ? p.targetStatus : approvedDefaultStatus
@@ -930,8 +1077,21 @@ export function replayEvents(meta, events) {
           if (targetStatus !== 'blocked') node.readyStatus = targetStatus
           node.restrictionApproved = true
           node.decisionApproved = true
-          node.holderLabel = `老板已拍板 · ${p.ruling.slice(0, 18)}`
+          node.holderLabel = `已拍板 · ${p.ruling.slice(0, 18)}`
           if (p.summary) node.summary = p.summary
+        }
+        const nextStateTag = node.archivedReason && node.archivedReason !== prevArchived
+          ? `archived:${node.archivedReason}`
+          : node.status
+        if (nextStateTag !== prevStatus || dec.action) {
+          recordStatusTransition(node, {
+            action: 'decided',
+            from: prevStatus,
+            to: nextStateTag,
+            ev,
+            ts,
+            note: dec.optionLabel || (dec.ruling ? String(dec.ruling).slice(0, 48) : ''),
+          })
         }
         node.epoch += 1
         node.updatedAt = ts
@@ -1011,6 +1171,9 @@ export function replayEvents(meta, events) {
         title: p.title,
         text: p.text,
         userQuote: p.userQuote || '',
+        originSession: p.originSession ?? null,
+        originAnchor: normalizeSessionAnchor(p.originAnchor),
+        userQuoteAnchor: normalizeSessionAnchor(p.userQuoteAnchor),
         anchorNodeId: p.anchorNodeId ?? null,
         path: p.path || null,
         source: p.source || 'ledger',
@@ -1520,7 +1683,20 @@ export function buildSnapshot(state) {
       ? n.relatesTo.filter(rid => rid !== n.id && (isCrossWorkspaceRef(rid) || (nodesById.has(rid) && !nodesById.get(rid).archivedReason)))
       : [],
     originSession: n.originSession ?? null,
+    originAnchor: n.originAnchor ?? null,
+    userQuoteAnchor: n.userQuoteAnchor ?? null,
+    statusAnchor: n.statusAnchor ?? null,
+    statusChangedAt: n.statusChangedAt ?? null,
+    statusChangedBy: n.statusChangedBy ?? null,
+    statusChangedRole: n.statusChangedRole ?? null,
+    statusChangedAction: n.statusChangedAction ?? null,
+    statusHistory: Array.isArray(n.statusHistory)
+      ? n.statusHistory.map(item => ({ ...item, ...(item.anchor ? { anchor: { ...item.anchor } } : {}) }))
+      : [],
     mergedQuotes: Array.isArray(n.mergedQuotes) ? [...n.mergedQuotes] : [],
+    mergedQuoteLinks: Array.isArray(n.mergedQuoteLinks)
+      ? n.mergedQuoteLinks.map(item => ({ quote: item.quote, anchor: item.anchor ? { ...item.anchor } : null }))
+      : [],
     decisionOnly: isDecisionOnlyNode(n),
     decisionApproved: Boolean(n.decisionApproved),
     lastDecision: n.lastDecision ?? n.latestDecision ?? null,
@@ -1730,9 +1906,12 @@ function compactDebtNode(n, refCount, heat = 'warm') {
     out.pendingDecisionChildren = n.pendingDecisionChildren
   }
   if (n.originSession) out.originSession = n.originSession
+  if (n.originAnchor) out.originAnchor = n.originAnchor
+  if (n.userQuoteAnchor) out.userQuoteAnchor = n.userQuoteAnchor
   if (n.externalRef) out.externalRef = n.externalRef
   if (n.guildTicketId) out.guildTicketId = n.guildTicketId
   if (Array.isArray(n.mergedQuotes) && n.mergedQuotes.length > 0) out.mergedQuotes = n.mergedQuotes
+  if (Array.isArray(n.mergedQuoteLinks) && n.mergedQuoteLinks.length > 0) out.mergedQuoteLinks = n.mergedQuoteLinks
   return out
 }
 
@@ -2440,6 +2619,9 @@ export function buildOpenReadEntry(snapshot, openId) {
       title: item.title,
       text: item.text || '',
       userQuote: item.userQuote || '',
+      ...(item.originSession ? { originSession: item.originSession } : {}),
+      ...(item.originAnchor ? { originAnchor: item.originAnchor } : {}),
+      ...(item.userQuoteAnchor ? { userQuoteAnchor: item.userQuoteAnchor } : {}),
       anchorNodeId: item.anchorNodeId ?? null,
       promotedNodeId: item.promotedNodeId ?? null,
       source: item.source || 'ledger',
@@ -2497,6 +2679,16 @@ export function buildRuleRootReadEntry(snapshot, ruleRootId) {
   }
 }
 
+function writeHorizonSnapshot(meta, snapshot, viewState = null) {
+  try {
+    const resolvedView = viewState || loadWorkspaceViewState(meta.workspacePath, {
+      dshHome: meta.isGlobal ? path.dirname(meta.intentTreeDir) : undefined,
+    })
+    const horizon = projectSnapshot(snapshot, 'horizon', { viewState: resolvedView })
+    atomicWriteJson(meta.horizonFile, horizon)
+  } catch {}
+}
+
 export function loadWorkspaceSnapshot(workspacePath, opts = {}) {
   const meta = ensureWorkspaceLedger(workspacePath, opts)
   const events = readEvents(meta.eventsFile)
@@ -2518,6 +2710,21 @@ export function loadWorkspaceSnapshot(workspacePath, opts = {}) {
     try {
       atomicWriteJson(meta.snapshotFile, snapshot)
     } catch {}
+  }
+  // Keep compact human-agent isomorphic horizon.json in sync alongside snapshot.json
+  let needsHorizon = needsWrite || !fs.existsSync(meta.horizonFile)
+  if (!needsHorizon) {
+    try {
+      const existingH = JSON.parse(fs.readFileSync(meta.horizonFile, 'utf8'))
+      if (existingH?.revision !== snapshot.revision || existingH?.schemaVersion !== SCHEMA_VERSION) {
+        needsHorizon = true
+      }
+    } catch {
+      needsHorizon = true
+    }
+  }
+  if (needsHorizon) {
+    writeHorizonSnapshot(meta, snapshot)
   }
   return snapshot
 }
@@ -2577,11 +2784,14 @@ export async function mutateWorkspaceLedger(workspacePath, options, mutator) {
 
     for (let i = 0; i < eventsToAppend.length; i++) {
       currentRev += 1
+      const normalizedSourceAnchor = normalizeSessionAnchor(options?.sourceAnchor)
       const ev = {
         eventId: makeShortId('E'),
         revision: currentRev,
         timestamp: nowIso(),
         actor: options?.actor || 'user',
+        ...(options?.actorRole ? { actorRole: options.actorRole } : {}),
+        ...(normalizedSourceAnchor ? { sourceAnchor: normalizedSourceAnchor } : {}),
         ...(i === 0 && idempotencyKey ? { idempotencyKey } : {}),
         ...(i === eventsToAppend.length - 1 && planned.resultSummary ? { resultSummary: planned.resultSummary } : {}),
         ...eventsToAppend[i],
@@ -2593,6 +2803,7 @@ export async function mutateWorkspaceLedger(workspacePath, options, mutator) {
     const nextState = replayEvents(meta, events)
     const snapshot = buildSnapshot(nextState)
     atomicWriteJson(meta.snapshotFile, snapshot)
+    writeHorizonSnapshot(meta, snapshot)
 
     return {
       idempotent: false,
@@ -2639,6 +2850,14 @@ export function validateCreatePayload(state, args) {
   const originSession = args.originSession !== undefined && args.originSession !== null && String(args.originSession).trim()
     ? normalizeText(args.originSession, { maxLen: 120 })
     : null
+  const originAnchor = normalizeSessionAnchor(args.originAnchor)
+  const userQuoteAnchor = normalizeSessionAnchor(args.userQuoteAnchor)
+  const mergedQuotes = Array.isArray(args.mergedQuotes)
+    ? args.mergedQuotes.map(q => (typeof q === 'string' ? q.trim() : '')).filter(Boolean)
+    : []
+  const mergedQuoteLinks = normalizeQuoteLinks(
+    Array.isArray(args.mergedQuoteLinks) ? args.mergedQuoteLinks : mergedQuotes,
+  )
   const status = normalizeNodeStatus(args.status, 'debt')
   const rawQuestion = args.decisionQuestion !== undefined
     ? args.decisionQuestion
@@ -2662,6 +2881,10 @@ export function validateCreatePayload(state, args) {
     dependsOn,
     relatesTo,
     originSession,
+    originAnchor,
+    userQuoteAnchor,
+    ...(mergedQuotes.length > 0 ? { mergedQuotes } : {}),
+    ...(mergedQuoteLinks.length > 0 ? { mergedQuoteLinks } : {}),
     externalRef: args.externalRef ? normalizeText(args.externalRef, { maxLen: 160 }) : null,
     guildTicketId: args.guildTicketId ? normalizeText(args.guildTicketId, { maxLen: 80 }) : null,
     kind,
@@ -2912,7 +3135,7 @@ export function validateFinishInvariants(state, node, args, meta = state.meta) {
   const evidence = normalizeText(args.evidence ?? '', { maxLen: 300 })
   const handoffPath = args.handoffPath ?? args.path ? normalizeText(args.handoffPath ?? args.path, { maxLen: 240 }) : ''
   const inspectionId = args.inspectionId ? String(args.inspectionId).trim() : ''
-  if (!reply && !evidence && !handoffPath && !inspectionId && !Array.isArray(args.evidencePaths)) {
+  if (!isBoss && !reply && !evidence && !handoffPath && !inspectionId && !Array.isArray(args.evidencePaths)) {
     throw new IntentTreeError('EVIDENCE_REQUIRED', 'finish requires verifiable external evidence (existing file path or completed inspectionId)')
   }
 
@@ -2966,14 +3189,36 @@ export function validateFinishInvariants(state, node, args, meta = state.meta) {
     )
   }
 
-  // Invariant 4: External verifiable evidence check (no empty or purely verbal claims)
-  const verifiedEvidence = verifyFinishEvidence(state, node, args, meta)
-  const normalizedEvidence = evidence
-    || (verifiedEvidence[0]?.kind === 'inspection'
-      ? `${verifiedEvidence[0].inspectionId} (${verifiedEvidence[0].reportPath})`
-      : verifiedEvidence[0]?.path || '')
+  // Invariant 4: External verifiable evidence check for agents (boss/user direct acceptance is exempt)
+  const hasExplicitEvidenceInput = Boolean(
+    evidence || handoffPath || inspectionId || (Array.isArray(args.evidencePaths) && args.evidencePaths.length > 0),
+  )
+  let verifiedEvidence = []
+  let normalizedEvidence = evidence
+  if (!isBoss) {
+    verifiedEvidence = verifyFinishEvidence(state, node, args, meta)
+    normalizedEvidence = evidence
+      || (verifiedEvidence[0]?.kind === 'inspection'
+        ? `${verifiedEvidence[0].inspectionId} (${verifiedEvidence[0].reportPath})`
+        : verifiedEvidence[0]?.path || '')
+  } else if (hasExplicitEvidenceInput || node.handoffPath) {
+    try {
+      verifiedEvidence = verifyFinishEvidence(state, node, args, meta)
+      normalizedEvidence = evidence
+        || (verifiedEvidence[0]?.kind === 'inspection'
+          ? `${verifiedEvidence[0].inspectionId} (${verifiedEvidence[0].reportPath})`
+          : verifiedEvidence[0]?.path || '')
+    } catch {
+      verifiedEvidence = []
+    }
+  }
 
-  return { reply, evidence: normalizedEvidence, handoffPath, verifiedEvidence }
+  return {
+    reply: reply || (isBoss ? '已确认完工' : ''),
+    evidence: normalizedEvidence,
+    handoffPath,
+    verifiedEvidence,
+  }
 }
 
 export function validateDecidePermission(args) {

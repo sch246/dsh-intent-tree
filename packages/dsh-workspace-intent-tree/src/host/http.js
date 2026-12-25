@@ -13,7 +13,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { loadWorkspaceSnapshot } from '../ledger.js'
-import { IntentTreeError, httpStatusForError } from '../schema.js'
+import { IntentTreeError, httpStatusForError, isGlobalWorkspaceId } from '../schema.js'
 
 export const UI_TOKEN_HEADER = 'x-dsh-intent-tree-ui-token'
 export const UI_SOURCE_HEADER = 'x-dsh-intent-tree-source'
@@ -237,6 +237,48 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
     return jsonResponse(links, 200, maybeUiTokenHeader(req))
   })
 
+  // GET /api/dsh-intent-tree.activity?workspace=...&sessionId=...&sinceTurn=... — event-sourced turn spans & touches
+  mount('/api/dsh-intent-tree.activity', ['GET'], async (req, url) => {
+    const workspace = url.searchParams.get('workspace') || undefined
+    const workspaceId = url.searchParams.get('workspaceId') || undefined
+    const sessionId = url.searchParams.get('sessionId') || undefined
+    const sinceTurnRaw = url.searchParams.get('sinceTurn')
+    const sinceTurn = sinceTurnRaw !== null && sinceTurnRaw !== '' ? Number(sinceTurnRaw) : undefined
+    const backfillRaw = (url.searchParams.get('backfill') || '').trim().toLowerCase()
+    const includeBackfill = backfillRaw === '0' || backfillRaw === 'false' ? false : true
+    const activity = service.getActivity({
+      workspace,
+      workspaceId,
+      sessionId,
+      sinceTurn,
+      includeBackfill,
+    })
+    if (activity && activity.ok === false) {
+      return jsonResponse(activity, httpStatusForError(activity.error), maybeUiTokenHeader(req))
+    }
+    return jsonResponse(activity, 200, maybeUiTokenHeader(req))
+  })
+
+  // GET /api/dsh-intent-tree.resolve-anchor?sessionId=...&quote=...&callId=...&createdAt=...&role=...
+  mount('/api/dsh-intent-tree.resolve-anchor', ['GET'], async (req, url) => {
+    const sessionId = (url.searchParams.get('sessionId') || '').trim()
+    if (!sessionId) {
+      throw new IntentTreeError('INVALID_INPUT', 'resolve-anchor requires sessionId')
+    }
+    const quote = url.searchParams.get('quote') || ''
+    const callId = url.searchParams.get('callId') || null
+    const createdAt = url.searchParams.get('createdAt') || null
+    const role = url.searchParams.get('role') || ''
+    const anchor = service.resolveAnchor({
+      sessionId,
+      quote,
+      callId,
+      createdAt,
+      role,
+    })
+    return jsonResponse({ ok: true, anchor }, 200, maybeUiTokenHeader(req))
+  })
+
   // GET /api/dsh-intent-tree.events?workspace=...&sessionId=... — real-time SSE revision stream
   mount('/api/dsh-intent-tree.events', ['GET'], async (req, url) => {
     const workspace = url.searchParams.get('workspace') || undefined
@@ -345,14 +387,49 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
           })
         }
 
-        // 1b. Instant live running-session push so orbit rings reflect honest Host agent activity
+        // 1b. Instant live running-session & activity-span push so orbit rings reflect honest Host agent activity
         if (typeof service.subscribeLiveSessions === 'function') {
+          let lastStreamLiveSig = null
+          const isGlobalStream = isGlobalWorkspaceId(canonicalWsId)
           unsubLiveSessions = service.subscribeLiveSessions((evt) => {
             if (closed) return
+            if (!isGlobalStream && evt?.activityWorkspace && evt.activityWorkspace !== canonicalWs) {
+              // Activity change belonged exclusively to another workspace; skip unless runningIds changed
+            }
+            const runningIds = Array.isArray(evt?.runningIds) ? evt.runningIds : []
+            const rawFocus = evt?.focusBySession && typeof evt.focusBySession === 'object' ? evt.focusBySession : {}
+            const scopedFocus = {}
+            for (const [sid, rec] of Object.entries(rawFocus)) {
+              if (!rec || typeof rec !== 'object') continue
+              if (!isGlobalStream && rec.workspace && rec.workspace !== canonicalWs) continue
+              scopedFocus[sid] = rec
+            }
+            let activeSpanBySession = {}
+            if (!isGlobalStream && typeof service.getActivity === 'function') {
+              try {
+                const act = service.getActivity({ workspace: canonicalWs, includeBackfill: false })
+                if (act?.activeSpanBySession && typeof act.activeSpanBySession === 'object') {
+                  activeSpanBySession = act.activeSpanBySession
+                }
+              } catch {}
+            }
+            const focusSig = Object.entries(scopedFocus)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([sid, rec]) => `${sid}=${rec.explicit ? 'E' : 'A'}:${(rec.nodeIds || []).join(',')}:${rec.note || ''}`)
+              .join('\u0002')
+            const spanSig = Object.entries(activeSpanBySession)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([sid, sp]) => `${sid}@${sp.startTurn}:${(sp.activeNodeIds || []).join(',')}:${(sp.touchedNodeIds || []).join(',')}`)
+              .join('\u0002')
+            const streamSig = `${runningIds.join('\u0001')}\u0003${focusSig}\u0004${spanSig}`
+            if (streamSig === lastStreamLiveSig) return
+            lastStreamLiveSig = streamSig
             sendEvent('live_sessions', {
               type: 'live_sessions',
               workspacePath: canonicalWs,
-              runningIds: Array.isArray(evt?.runningIds) ? evt.runningIds : [],
+              runningIds,
+              focusBySession: scopedFocus,
+              activeSpanBySession,
               updatedAt: evt?.observedAt || new Date().toISOString(),
             })
           })
@@ -366,6 +443,10 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
           if (intentTreeDir && fs.existsSync(intentTreeDir)) {
             fsWatcher = fs.watch(intentTreeDir, { persistent: false }, (_eventType, filename) => {
               if (closed) return
+              if (filename === 'activity.jsonl') {
+                try { service.liveSessionTracker?.notifyActivityChanged?.(canonicalWs) } catch {}
+                return
+              }
               if (filename && filename !== 'ledger.events.jsonl' && filename !== 'snapshot.json') return
               if (fsDebounceTimer) clearTimeout(fsDebounceTimer)
               fsDebounceTimer = setTimeout(() => {

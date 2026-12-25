@@ -92,7 +92,7 @@ export const BUILTIN_RULE_ROOTS = Object.freeze([
   Object.freeze({
     id: 'rule:completed',
     title: '已完成',
-    description: '整棵子树已全部验收完工的归档根（在画布中默认收起为单个节点，不改动节点原状态与归属）',
+    description: '整棵子树已全部完工，默认在画布中收起为单个归档根。',
     builtin: true,
     enabled: true,
     scope: 'roots',
@@ -111,6 +111,8 @@ export const INTENT_TREE_ACTIONS = Object.freeze([
   'snapshot',
   'overview',
   'read',
+  'claim',
+  'focus',
   'inbox',
   'open',
   'canon',
@@ -137,7 +139,7 @@ export const STATUS_META = Object.freeze({
   root: { label: '阶段主目标', short: '主目标', color: '#a97728' },
   accepted: { label: '已完工', short: '已完工', color: '#10b981' },
   running: { label: '施工中', short: '施工', color: '#38bdf8' },
-  needs_decision: { label: '待老板拍板', short: '待拍板', color: '#f59e0b' },
+  needs_decision: { label: '待拍板', short: '待拍板', color: '#f59e0b' },
   correction: { label: '事实更正', short: '更正', color: '#c084fc' },
   blocked: { label: '阻塞等前置', short: '阻塞', color: '#f87171' },
   debt: { label: '待点亮', short: '待点亮', color: '#94a3b8' },
@@ -453,4 +455,65 @@ export function normalizeDecisionOptions(rawOptions, { field = 'decisionOptions'
     })
   }
   return result
+}
+
+export const SESSION_ANCHOR_ROLES = Object.freeze(['user', 'assistant', 'tool'])
+export const SESSION_ANCHOR_ROLE_SET = new Set(SESSION_ANCHOR_ROLES)
+
+export function normalizeSessionAnchor(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId.trim() : ''
+  if (!sessionId) return null
+  const out = {
+    sessionId: sessionId.slice(0, 120),
+  }
+  const turn = Number(raw.turn)
+  if (Number.isInteger(turn) && turn > 0) out.turn = turn
+  const step = Number(raw.step)
+  if (Number.isInteger(step) && step > 0) out.step = step
+  const seq = Number(raw.seq)
+  if (Number.isInteger(seq) && seq >= 0) out.seq = seq
+  if (typeof raw.callId === 'string' && raw.callId.trim()) {
+    out.callId = raw.callId.trim().slice(0, 160)
+  }
+  if (typeof raw.messageId === 'string' && raw.messageId.trim()) {
+    out.messageId = raw.messageId.trim().slice(0, 160)
+  }
+  if (typeof raw.role === 'string') {
+    const r = raw.role.trim().toLowerCase()
+    if (SESSION_ANCHOR_ROLE_SET.has(r)) out.role = r
+  }
+  if (typeof raw.excerpt === 'string' && raw.excerpt.trim()) {
+    out.excerpt = raw.excerpt.replace(/\s+/g, ' ').trim().slice(0, 140)
+  }
+  if (typeof raw.timestamp === 'string' && raw.timestamp.trim()) {
+    out.timestamp = raw.timestamp.trim().slice(0, 48)
+  }
+  return out
+}
+
+export function normalizeQuoteLinks(rawList) {
+  if (!Array.isArray(rawList) || rawList.length === 0) return []
+  const out = []
+  const seen = new Set()
+  for (const item of rawList) {
+    if (!item) continue
+    if (typeof item === 'string') {
+      const quote = item.trim()
+      if (!quote || seen.has(quote)) continue
+      seen.add(quote)
+      out.push({ quote: quote.slice(0, 300), anchor: null })
+      continue
+    }
+    if (typeof item === 'object' && !Array.isArray(item)) {
+      const quote = typeof item.quote === 'string' ? item.quote.trim() : ''
+      if (!quote || seen.has(quote)) continue
+      seen.add(quote)
+      out.push({
+        quote: quote.slice(0, 300),
+        anchor: normalizeSessionAnchor(item.anchor),
+      })
+    }
+  }
+  return out
 }

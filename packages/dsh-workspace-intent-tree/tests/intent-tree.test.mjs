@@ -17,9 +17,16 @@ import {
   evaluateRuleRoots,
 } from '../src/ledger.js'
 import { BUILTIN_RULE_ROOTS } from '../src/schema.js'
+import {
+  resolveCreationAnchor,
+  resolveQuoteAnchor,
+  clearSessionAnchorCache,
+} from '../src/host/session-anchor.js'
+import zlib from 'node:zlib'
 import { registerIntentTreeTool } from '../src/host/tools.js'
 import { registerIntentTreeHttpRoutes, UI_TOKEN_HEADER } from '../src/host/http.js'
 import { registerIntentTreePrompt, INTENT_TREE_PROMPT_SECTION_NAME } from '../src/host/prompt.js'
+import { LiveSessionTracker } from '../src/host/live-sessions.js'
 import { createStatelessFakeReact, buildRealisticSnapshotFixture } from './helpers/fake-react.mjs'
 
 function mkWorkspace(prefix = 'it-ws-') {
@@ -1652,12 +1659,12 @@ test('14. First-class decisionQuestion & decisionOptions: triage/create/update p
     const clientSrc = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
     assert.equal(clientSrc.includes('放开不限制'), false)
     assert.equal(clientSrc.includes('保留限制'), false)
-    assert.equal(clientSrc.includes('❓ 需要你拍板'), true)
-    assert.equal(clientSrc.includes('批准按此推进'), true)
-    assert.equal(clientSrc.includes('退回重拟方案'), true)
+    assert.equal(clientSrc.includes('❓ 待拍板'), true)
+    assert.equal(clientSrc.includes('✓ 批准推进'), true)
+    assert.equal(clientSrc.includes('↺ 退回调整'), true)
     assert.equal(clientSrc.includes('pending-decision-banner'), true)
     assert.equal(clientSrc.includes('pending-decision-children-card'), true)
-    assert.equal(clientSrc.includes('✓ 老板已拍板（待施工交付）'), true)
+    assert.equal(clientSrc.includes('✓ 已拍板 · 推进中'), true)
   } finally {
     fs.rmSync(ws, { recursive: true, force: true })
   }
@@ -2125,12 +2132,12 @@ test('17. Infinite Pan & Zoom skill-tree layout: Reingold-Tilford isolated clust
   assert.equal(helpers.resolveNodeGlyph({ status: 'running', icon: 'snowflake' }, false), 'snowflake')
 
   // 4. Natural Chinese internal status mappings (zero leaked raw English status codes in UI copy)
-  assert.equal(helpers.formatNotifyStatus('notified'), '已通知持票会话')
-  assert.equal(helpers.formatNotifyStatus('session_inactive'), '原持票会话已离线（已落账）')
-  assert.equal(helpers.formatNotifyStatus('no_holder'), '暂无绑定持票会话')
-  assert.equal(helpers.formatInspectionStatus('pending'), '巡检中')
+  assert.equal(helpers.formatNotifyStatus('notified'), '已通知关联会话')
+  assert.equal(helpers.formatNotifyStatus('session_inactive'), '原会话已结束，决定已保存')
+  assert.equal(helpers.formatNotifyStatus('no_holder'), '已保存')
+  assert.equal(helpers.formatInspectionStatus('pending'), '核查中')
   assert.equal(helpers.formatInspectionStatus('completed'), '已完成')
-  assert.equal(helpers.formatInspectionStatus('failed'), '巡检失败')
+  assert.equal(helpers.formatInspectionStatus('failed'), '核查失败')
 
   assert.equal(clientCode.includes('（session_inactive）'), false)
   assert.equal(clientCode.includes('（no_holder）'), false)
@@ -4079,7 +4086,12 @@ test('27. Honest Orbit Rule, Clickable Live Session Jump, and Zero Misleading �
     edges: [],
     open: [],
     counts: { running: 1, accepted: 1, debt: 1, needs_decision: 0, archived: 0, open: 0, total: 3 },
-    liveSessions: { runningIds: [] },
+    liveSessions: {
+      runningIds: [],
+      focusBySession: {
+        'sess-worker-1': { nodeIds: ['N-run-idle'], explicit: true },
+      },
+    },
     sessionBindings: {
       byNodeId: {
         'N-run-idle': [{ sessionId: 'sess-worker-1', role: 'holder', isRunning: false }],
@@ -4109,7 +4121,7 @@ test('27. Honest Orbit Rule, Clickable Live Session Jump, and Zero Misleading �
   const idleNodeEl = harness.findNodes(tree, n => n.props?.['data-node-id'] === 'N-run-idle')[0]
   assert.ok(idleNodeEl, 'N-run-idle should be rendered')
   assert.equal(idleNodeEl.props['data-live-running'], undefined)
-  assert.match(harness.collectText(idleNodeEl), /推进中/)
+  assert.equal(harness.collectText(idleNodeEl).includes('推进中'), false, 'idle running node must not render a floating 推进中 corner badge')
 
   // 2. When sess-worker-1 transitions to RUNNING in useSessions: .dsh-it-running-orbit + clickable jump button appear!
   harness.setSessionsState({
@@ -4936,5 +4948,866 @@ test('33. Audit regression guards: middle-line ledger corruption, session-links 
     fs.rmSync(wsGood, { recursive: true, force: true })
     fs.rmSync(wsBad, { recursive: true, force: true })
     fs.rmSync(dshHome, { recursive: true, force: true })
+  }
+})
+
+test('34. Session Position & Multi-Quote Provenance Jump Links: Resolver (.jsonl/.zstd), Auto-Capture, HTTP resolve-anchor, Drawer UI & DOM Scroll Locator', async () => {
+  const ws = mkWorkspace('it-anchor-jump-')
+  const dshHome = mkWorkspace('it-anchor-dsh-')
+  clearSessionAnchorCache()
+  try {
+    // 1. Seed two synthetic V4 session logs: sess-alpha (.jsonl) and sess-beta (.jsonl.zstd when supported)
+    const bucketA = path.join(dshHome, 'sessions', 'ws-bucket-1', 'sess-alpha-001')
+    const bucketB = path.join(dshHome, 'sessions', 'ws-bucket-2', 'sess-beta-002')
+    fs.mkdirSync(bucketA, { recursive: true })
+    fs.mkdirSync(bucketB, { recursive: true })
+
+    const alphaLines = [
+      JSON.stringify({ v: 4, seq: 1, type: 'session/header', time: 1766621400000, data: { id: 'sess-alpha-001', cwd: ws } }),
+      JSON.stringify({ v: 4, seq: 2, type: 'turn/start', time: 1766621401000, data: { turn: 1 } }),
+      JSON.stringify({
+        v: 4, seq: 3, type: 'user/message', time: 1766621402000,
+        data: {
+          turn: 1,
+          message: {
+            role: 'user',
+            content: 'Complete current DSH model context projection.\n\n意图树本身也要升级，它最好有链接可以跳转到当时创建这个节点的会话位置<system-reminder>ignore me</system-reminder>',
+          },
+        },
+      }),
+      JSON.stringify({ v: 4, seq: 4, type: 'step/start', time: 1766621403000, data: { turn: 1, step: 1 } }),
+      JSON.stringify({
+        v: 4, seq: 5, type: 'tool/call', time: 1766621404000,
+        data: { turn: 1, step: 1, callId: 'call-create-alpha', name: 'intent_tree' },
+      }),
+      JSON.stringify({ v: 4, seq: 6, type: 'turn/start', time: 1766622000000, data: { turn: 2 } }),
+      JSON.stringify({
+        v: 4, seq: 7, type: 'user/message', time: 1766622001000,
+        data: { turn: 2, message: { role: 'user', content: [{ type: 'text', text: '而且引用的多个用户原话最好也有链接' }] } },
+      }),
+      JSON.stringify({
+        v: 4, seq: 8, type: 'tool/call', time: 1766622005000,
+        data: { turn: 2, step: 1, callId: 'call-split-alpha', name: 'intent_tree' },
+      }),
+    ].join('\n') + '\n'
+    fs.writeFileSync(path.join(bucketA, 'session.v4.jsonl'), alphaLines, 'utf8')
+
+    const betaLines = [
+      JSON.stringify({ v: 4, seq: 1, type: 'session/header', time: 1766624400000, data: { id: 'sess-beta-002', cwd: ws } }),
+      JSON.stringify({ v: 4, seq: 2, type: 'turn/start', time: 1766624401000, data: { turn: 4 } }),
+      JSON.stringify({
+        v: 4, seq: 3, type: 'user/message', time: 1766624402000,
+        data: { turn: 4, message: { role: 'user', content: '另一个会话里的补充原话：要能顺手跳转到具体发言位置' } },
+      }),
+      JSON.stringify({
+        v: 4, seq: 4, type: 'tool/call', time: 1766624405000,
+        data: { turn: 4, step: 2, callId: 'call-create-beta', name: 'intent_tree' },
+      }),
+    ].join('\n') + '\n'
+    if (typeof zlib.zstdCompressSync === 'function') {
+      fs.writeFileSync(path.join(bucketB, 'session.v4.jsonl.zstd'), zlib.zstdCompressSync(Buffer.from(betaLines, 'utf8')))
+    } else {
+      fs.writeFileSync(path.join(bucketB, 'session.v4.jsonl'), betaLines, 'utf8')
+    }
+
+    // 2. Unit test resolver directly on .jsonl and .zstd
+    const cAnchor = resolveCreationAnchor({ dshHome, sessionId: 'sess-alpha-001', callId: 'call-create-alpha' })
+    assert.equal(cAnchor.sessionId, 'sess-alpha-001')
+    assert.equal(cAnchor.turn, 1)
+    assert.equal(cAnchor.step, 1)
+    assert.equal(cAnchor.callId, 'call-create-alpha')
+    assert.equal(cAnchor.role, 'tool')
+
+    const qAnchor2 = resolveQuoteAnchor({ dshHome, sessionId: 'sess-alpha-001', quote: '而且引用的多个用户原话最好也有链接' })
+    assert.equal(qAnchor2.sessionId, 'sess-alpha-001')
+    assert.equal(qAnchor2.turn, 2)
+    assert.equal(qAnchor2.seq, 7)
+    assert.equal(qAnchor2.role, 'user')
+
+    const betaQuoteAnchor = resolveQuoteAnchor({ dshHome, sessionId: 'sess-beta-002', quote: '要能顺手跳转到具体发言位置' })
+    assert.equal(betaQuoteAnchor.sessionId, 'sess-beta-002')
+    assert.equal(betaQuoteAnchor.turn, 4)
+
+    // 3. Service auto-capture via native tool (passes exec.callId) + triage + split + wrap + open + promote_open + merge
+    const svc = new IntentTreeService({ defaultWorkspace: ws, dshHome })
+    let registeredTool = null
+    registerIntentTreeTool(
+      { tools: { register(t) { registeredTool = t; return () => {} } } },
+      { service: svc },
+    )
+    assert.ok(registeredTool)
+
+    const createRes = await registeredTool.execute(
+      {
+        action: 'create',
+        workspace: ws,
+        id: 'N-jump-main',
+        title: '意图树溯源主节点',
+        userQuote: '意图树本身也要升级，它最好有链接可以跳转到当时创建这个节点的会话位置',
+        status: 'running',
+      },
+      { callId: 'call-create-alpha', agent: { session: { id: 'sess-alpha-001', header: { cwd: ws } } } },
+    )
+    assert.equal(createRes.ok, true)
+
+    // Create second node from sess-beta-002, then merge into N-jump-main -> preserves distinct mergedQuoteLinks!
+    await registeredTool.execute(
+      {
+        action: 'create',
+        workspace: ws,
+        id: 'N-jump-beta',
+        title: '跨会话补充节点',
+        userQuote: '另一个会话里的补充原话：要能顺手跳转到具体发言位置',
+        status: 'debt',
+      },
+      { callId: 'call-create-beta', agent: { session: { id: 'sess-beta-002', header: { cwd: ws } } } },
+    )
+
+    // Split child under N-jump-main with second turn quote
+    await registeredTool.execute(
+      {
+        action: 'split',
+        workspace: ws,
+        id: 'N-jump-main',
+        tasks: [{ id: 'N-jump-child', title: '多原话逐条链接', userQuote: '而且引用的多个用户原话最好也有链接' }],
+      },
+      { callId: 'call-split-alpha', agent: { session: { id: 'sess-alpha-001', header: { cwd: ws } } } },
+    )
+
+    // Open + promote_open preserves originAnchor & userQuoteAnchor
+    const openRes = await registeredTool.execute(
+      {
+        action: 'open',
+        workspace: ws,
+        id: 'O-jump-idea',
+        title: '灵感锚点',
+        text: '来自 beta 会话的灵感',
+        userQuote: '要能顺手跳转到具体发言位置',
+      },
+      { callId: 'call-create-beta', agent: { session: { id: 'sess-beta-002', header: { cwd: ws } } } },
+    )
+    assert.equal(openRes.ok, true)
+    const promRes = await svc.execute({ action: 'promote_open', workspace: ws, openId: 'O-jump-idea', actorRole: 'user' })
+    assert.equal(promRes.ok, true)
+
+    // Merge N-jump-beta into N-jump-main
+    const mergeRes = await svc.execute({
+      action: 'merge',
+      workspace: ws,
+      sourceId: 'N-jump-beta',
+      targetId: 'N-jump-main',
+      actorRole: 'user',
+    })
+    assert.equal(mergeRes.ok, true)
+
+    // Reload lossless snapshot from disk
+    const snap = loadWorkspaceSnapshot(ws, { dshHome })
+    const mainNode = snap.nodes.find(n => n.id === 'N-jump-main')
+    assert.equal(mainNode.originAnchor.sessionId, 'sess-alpha-001')
+    assert.equal(mainNode.originAnchor.turn, 1)
+    assert.equal(mainNode.originAnchor.callId, 'call-create-alpha')
+    assert.equal(mainNode.userQuoteAnchor.sessionId, 'sess-alpha-001')
+    assert.equal(mainNode.userQuoteAnchor.turn, 1)
+    assert.deepEqual(mainNode.mergedQuotes, ['另一个会话里的补充原话：要能顺手跳转到具体发言位置'])
+    assert.equal(mainNode.mergedQuoteLinks.length, 1)
+    assert.equal(mainNode.mergedQuoteLinks[0].anchor.sessionId, 'sess-beta-002')
+    assert.equal(mainNode.mergedQuoteLinks[0].anchor.turn, 4)
+
+    const childNode = snap.nodes.find(n => n.id === 'N-jump-child')
+    assert.equal(childNode.originSession, 'sess-alpha-001')
+    assert.equal(childNode.originAnchor.turn, 2)
+    assert.equal(childNode.originAnchor.callId, 'call-split-alpha')
+    assert.equal(childNode.userQuoteAnchor.turn, 2)
+
+    const promotedNode = snap.nodes.find(n => n.id === promRes.result.nodeId)
+    assert.equal(promotedNode.originSession, 'sess-beta-002')
+    assert.equal(promotedNode.originAnchor.turn, 4)
+    assert.equal(promotedNode.userQuoteAnchor.turn, 4)
+
+    // 4. HTTP GET /api/dsh-intent-tree.resolve-anchor resolves legacy nodes on demand
+    const routes = new Map()
+    const disposeRoutes = registerIntentTreeHttpRoutes(
+      { fetch: { register(def) { routes.set(def.path, def); return () => routes.delete(def.path) } } },
+      { service: svc },
+    )
+    try {
+      const resp = await routes.get('/api/dsh-intent-tree.resolve-anchor').fetch(
+        new Request(
+          `http://127.0.0.1:3089/api/dsh-intent-tree.resolve-anchor?sessionId=sess-alpha-001&quote=${encodeURIComponent('而且引用的多个用户原话最好也有链接')}&role=user`,
+          { headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' } },
+        ),
+      )
+      assert.equal(resp.status, 200)
+      const json = await resp.json()
+      assert.equal(json.ok, true)
+      assert.equal(json.anchor.sessionId, 'sess-alpha-001')
+      assert.equal(json.anchor.turn, 2)
+      assert.equal(json.anchor.role, 'user')
+    } finally {
+      disposeRoutes()
+    }
+
+    // 5. Client Drawer UI renders clickable creation jump, primary quote jump, composite quote jumps, and per-merged-quote jumps
+    const uiSnap = {
+      ...snap,
+      nodes: [
+        mainNode,
+        {
+          id: 'N-composite',
+          parentId: null,
+          title: '复合多原话节点',
+          summary: '带分隔符的多段老板原话',
+          userQuote: '第一句老板原话内容测试｜第二句老板原话内容测试',
+          originSession: 'sess-alpha-001',
+          status: 'debt',
+          epoch: 1,
+          updatedAt: '2026-12-25T01:00:00.000Z',
+        },
+      ],
+    }
+    const harness = createInteractiveClientHarness({ initialSnapshot: uiSnap })
+    let tree = await harness.renderSettled()
+
+    // Select mainNode -> verify btn-jump-origin, btn-jump-user-quote, btn-jump-merged-quote-0
+    const mainEl = harness.findNodes(tree, n => n.props?.['data-node-id'] === 'N-jump-main')[0]
+    mainEl.props.onClick({ stopPropagation() {} })
+    tree = await harness.renderSettled()
+
+    const originBtn = harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-jump-origin')[0]
+    const primaryQuoteBtn = harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-jump-user-quote')[0]
+    const mergedBtn0 = harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-jump-merged-quote-0')[0]
+    assert.ok(originBtn, 'btn-jump-origin must render in drawer')
+    assert.match(harness.collectText(originBtn), /创建于 T1 ↗/)
+    assert.ok(primaryQuoteBtn, 'btn-jump-user-quote must render in drawer')
+    assert.match(harness.collectText(primaryQuoteBtn), /T1 ↗/)
+    assert.ok(mergedBtn0, 'btn-jump-merged-quote-0 must render for merged quote')
+    assert.match(harness.collectText(mergedBtn0), /T4 ↗/)
+
+    // Click origin jump -> opens sess-alpha-001 with anchor detail
+    await originBtn.props.onClick()
+    assert.equal(harness.openedSessions[harness.openedSessions.length - 1], 'sess-alpha-001')
+    const originEv = harness.dispatchedEvents.find(e => e.type === 'dsh:node-tree:focus-session' && e.detail?.anchor?.callId === 'call-create-alpha')
+    assert.ok(originEv, 'origin jump must dispatch dsh:node-tree:focus-session with exact callId anchor')
+
+    // Click merged quote jump -> opens cross-session sess-beta-002 with turn 4 anchor!
+    await mergedBtn0.props.onClick()
+    assert.equal(harness.openedSessions[harness.openedSessions.length - 1], 'sess-beta-002')
+    const mergedEv = harness.dispatchedEvents.find(e => e.type === 'dsh:node-tree:focus-session' && e.detail?.sessionId === 'sess-beta-002' && e.detail?.anchor?.turn === 4)
+    assert.ok(mergedEv, 'merged quote jump must target sess-beta-002 turn 4')
+
+    // Select composite multi-quote node -> renders separate clickable buttons per `｜` segment
+    const compEl = harness.findNodes(tree, n => n.props?.['data-node-id'] === 'N-composite')[0]
+    compEl.props.onClick({ stopPropagation() {} })
+    tree = await harness.renderSettled()
+    assert.ok(harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-jump-user-quote-0')[0])
+    assert.ok(harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-jump-user-quote-1')[0])
+
+    // 6. DOM locator helper skips Intent Tree panels and matches callId, turn+role, and text excerpt
+    const fakeCallEl = { id: 'call-dom', closest: () => null }
+    const fakePanelEl = { id: 'inside-panel', closest: (sel) => (sel.includes('.dsh-it-root') ? {} : null) }
+    const fakeUserT2 = { id: 'user-t2', textContent: '而且引用的多个用户原话最好也有链接', closest: () => null }
+    const fakeDoc = {
+      querySelectorAll(sel) {
+        if (sel.includes('data-chat-call-id="call-create-alpha"')) return [fakePanelEl, fakeCallEl]
+        if (sel.includes('data-chat-turn="2"')) return [fakeUserT2]
+        return []
+      },
+    }
+    assert.equal(
+      harness.helpers.findChatElementForAnchor({ sessionId: 'sess-alpha-001', callId: 'call-create-alpha', role: 'tool' }, fakeDoc),
+      fakeCallEl,
+    )
+    assert.equal(
+      harness.helpers.findChatElementForAnchor({ sessionId: 'sess-alpha-001', turn: 2, role: 'user', excerpt: '多个用户原话' }, fakeDoc),
+      fakeUserT2,
+    )
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+    fs.rmSync(dshHome, { recursive: true, force: true })
+    clearSessionAnchorCache()
+  }
+})
+
+test('35. Status Transition Provenance (statusAnchor + Finish Jump Link + Backstage Timeline, Zero Edit Noise & Legacy Actor Fallback)', async () => {
+  const ws = mkWorkspace('it-status-prov-')
+  const dshHome = mkWorkspace('it-status-dsh-')
+  clearSessionAnchorCache()
+  try {
+    const dirA = path.join(dshHome, 'sessions', 'sess-st-alpha')
+    const dirB = path.join(dshHome, 'sessions', 'sess-st-beta')
+    fs.mkdirSync(dirA, { recursive: true })
+    fs.mkdirSync(dirB, { recursive: true })
+    fs.writeFileSync(
+      path.join(dirA, 'session.v4.jsonl'),
+      [
+        JSON.stringify({ v: 4, seq: 1, type: 'turn/start', time: 1766630000000, data: { turn: 1 } }),
+        JSON.stringify({ v: 4, seq: 2, type: 'tool/call', time: 1766630001000, data: { turn: 1, step: 1, callId: 'call-st-create', name: 'intent_tree' } }),
+        JSON.stringify({ v: 4, seq: 3, type: 'turn/start', time: 1766630100000, data: { turn: 2 } }),
+        JSON.stringify({ v: 4, seq: 4, type: 'tool/call', time: 1766630101000, data: { turn: 2, step: 1, callId: 'call-st-assign', name: 'intent_tree' } }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+    fs.writeFileSync(
+      path.join(dirB, 'session.v4.jsonl'),
+      [
+        JSON.stringify({ v: 4, seq: 1, type: 'turn/start', time: 1766630200000, data: { turn: 4 } }),
+        JSON.stringify({ v: 4, seq: 2, type: 'tool/call', time: 1766630201000, data: { turn: 4, step: 2, callId: 'call-st-finish', name: 'intent_tree' } }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+    fs.writeFileSync(path.join(ws, 'proof.md'), '# proof\nverified\n', 'utf8')
+
+    const svc = new IntentTreeService({ defaultWorkspace: ws, dshHome })
+    let registeredTool = null
+    registerIntentTreeTool(
+      { tools: { register(t) { registeredTool = t; return () => {} } } },
+      { service: svc },
+    )
+
+    // 1. Create node -> status unchanged since creation (statusAnchor must be null)
+    await registeredTool.execute(
+      { action: 'create', workspace: ws, id: 'N-st-1', title: '状态溯源节点', status: 'debt' },
+      { callId: 'call-st-create', agent: { session: { id: 'sess-st-alpha', header: { cwd: ws } } } },
+    )
+    let snap = loadWorkspaceSnapshot(ws, { dshHome })
+    let node = snap.nodes.find(n => n.id === 'N-st-1')
+    assert.equal(node.statusAnchor, null)
+    assert.equal(node.statusChangedAction, null)
+    assert.equal(node.statusHistory.length, 1)
+    assert.equal(node.statusHistory[0].action, 'created')
+
+    // 2. Pure title/summary edit -> MUST NOT touch statusAnchor or pollute statusHistory
+    await registeredTool.execute(
+      { action: 'update', workspace: ws, id: 'N-st-1', summary: '仅修改摘要，不改状态' },
+      { callId: 'call-st-assign', agent: { session: { id: 'sess-st-alpha', header: { cwd: ws } } } },
+    )
+    snap = loadWorkspaceSnapshot(ws, { dshHome })
+    node = snap.nodes.find(n => n.id === 'N-st-1')
+    assert.equal(node.statusAnchor, null)
+    assert.equal(node.statusHistory.length, 1, 'non-status edit must not add noise to statusHistory')
+
+    // 3. Assign (debt -> running, handing off to sess-st-beta) in sess-st-alpha T2, then Finish (running -> accepted) in sess-st-beta T4
+    await registeredTool.execute(
+      { action: 'assign', workspace: ws, id: 'N-st-1', holder: 'sess-st-beta', status: 'running' },
+      { callId: 'call-st-assign', agent: { session: { id: 'sess-st-alpha', header: { cwd: ws } } } },
+    )
+    await registeredTool.execute(
+      {
+        action: 'finish',
+        workspace: ws,
+        id: 'N-st-1',
+        evidence: 'proof.md',
+        reply: '已在 beta 会话验收完工',
+        hasUnauthorizedRestrictions: false,
+      },
+      { callId: 'call-st-finish', agent: { session: { id: 'sess-st-beta', header: { cwd: ws } } } },
+    )
+
+    snap = loadWorkspaceSnapshot(ws, { dshHome })
+    node = snap.nodes.find(n => n.id === 'N-st-1')
+    assert.equal(node.status, 'accepted')
+    assert.equal(node.statusChangedAction, 'finished')
+    assert.equal(node.statusAnchor.sessionId, 'sess-st-beta')
+    assert.equal(node.statusAnchor.turn, 4)
+    assert.equal(node.statusAnchor.callId, 'call-st-finish')
+    assert.deepEqual(node.statusHistory.map(h => h.action), ['created', 'assigned', 'finished'])
+    assert.equal(node.statusHistory[1].anchor.turn, 2)
+    assert.equal(node.statusHistory[2].anchor.sessionId, 'sess-st-beta')
+    assert.equal(node.statusHistory[2].anchor.turn, 4)
+
+    // 4. Compact/horizon projection must NOT bloat with statusHistory
+    const horizonRes = await svc.execute({ action: 'snapshot', workspace: ws, detail: 'horizon', actorRole: 'agent' })
+    assert.equal(JSON.stringify(horizonRes.snapshot).includes('statusHistory'), false)
+
+    // 4b. Legacy event fallback: an old ledger event without sourceAnchor whose actor is a real sessionId
+    // still synthesizes a clickable session anchor (and Web UI non-session actors do NOT).
+    const ledgerPath = path.join(ws, '.intent-tree', 'ledger.events.jsonl')
+    fs.appendFileSync(
+      ledgerPath,
+      JSON.stringify({
+        seq: 901,
+        type: 'node.created',
+        timestamp: '2026-12-24T10:00:00.000Z',
+        actor: 'sess-st-alpha',
+        payload: { id: 'N-st-legacy', title: '历史旧事件节点', status: 'running' },
+      }) + '\n' +
+      JSON.stringify({
+        seq: 902,
+        type: 'node.finished',
+        timestamp: '2026-12-24T11:00:00.000Z',
+        actor: 'sess-st-beta',
+        payload: { id: 'N-st-legacy', status: 'accepted', evidence: 'old.md', reply: '旧事件完工' },
+      }) + '\n' +
+      JSON.stringify({
+        seq: 903,
+        type: 'node.created',
+        timestamp: '2026-12-24T12:00:00.000Z',
+        actor: 'user',
+        payload: { id: 'N-st-webui', title: 'Web UI 手动改状态节点', status: 'debt' },
+      }) + '\n' +
+      JSON.stringify({
+        seq: 904,
+        type: 'node.updated',
+        timestamp: '2026-12-24T12:05:00.000Z',
+        actor: 'user',
+        actorRole: 'user',
+        payload: { id: 'N-st-webui', status: 'blocked', blockedReason: '等待外部接口' },
+      }) + '\n',
+    )
+    const legacySnap = loadWorkspaceSnapshot(ws, { dshHome })
+    const legacyNode = legacySnap.nodes.find(n => n.id === 'N-st-legacy')
+    assert.equal(legacyNode.statusChangedAction, 'finished')
+    assert.equal(legacyNode.statusAnchor?.sessionId, 'sess-st-beta', 'legacy session actor must synthesize clickable sessionId anchor')
+    assert.equal(legacyNode.statusAnchor?.timestamp, '2026-12-24T11:00:00.000Z')
+    const webuiNode = legacySnap.nodes.find(n => n.id === 'N-st-webui')
+    assert.equal(webuiNode.statusChangedAction, 'updated')
+    assert.equal(webuiNode.statusAnchor, null, 'non-session Web UI actor must not fabricate a sessionId')
+
+    // 5. Drawer UI: unchanged node has NO btn-jump-status; finished node renders btn-jump-status in completion box & 3 backstage timeline rows
+    const unchangedNode = {
+      id: 'N-st-unchanged',
+      parentId: null,
+      title: '未变状态节点',
+      summary: '创建后未改状态',
+      originSession: 'sess-st-alpha',
+      originAnchor: { sessionId: 'sess-st-alpha', turn: 1, role: 'tool' },
+      status: 'running',
+      statusAnchor: null,
+      statusChangedAction: null,
+      statusChangedAt: null,
+      statusHistory: [{ action: 'created', from: null, to: 'running', actor: 'sess-st-alpha', timestamp: '2026-12-25T02:00:00Z', anchor: { sessionId: 'sess-st-alpha', turn: 1, role: 'tool' } }],
+      epoch: 1,
+      updatedAt: '2026-12-25T02:00:00Z',
+    }
+    const harness = createInteractiveClientHarness({
+      initialSnapshot: {
+        workspaceId: snap.workspaceId,
+        workspaceName: snap.workspaceName,
+        workspacePath: snap.workspacePath,
+        revision: snap.revision,
+        nodes: [
+          unchangedNode,
+          { ...node, parentId: unchangedNode.id, belongsTo: unchangedNode.id },
+          { ...webuiNode, parentId: unchangedNode.id, belongsTo: unchangedNode.id },
+        ],
+        edges: [
+          { id: 'own:N-st-unchanged->N-st-1', from: unchangedNode.id, to: node.id, kind: 'owner' },
+          { id: 'own:N-st-unchanged->N-st-webui', from: unchangedNode.id, to: webuiNode.id, kind: 'owner' },
+        ],
+        open: [],
+        counts: { total: 3, debt: 0, running: 1, needs_decision: 0, correction: 0, blocked: 1, accepted: 1, open: 0, archived: 0 },
+      },
+    })
+    let tree = await harness.renderSettled()
+
+    // Select unchanged node -> no duplicate btn-jump-status
+    harness.findNodes(tree, n => n.props?.['data-node-id'] === 'N-st-unchanged')[0].props.onClick({ stopPropagation() {} })
+    tree = await harness.renderSettled()
+    assert.equal(harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-jump-status').length, 0)
+
+    // Select Web UI status-changed node -> renders Web UI tag instead of broken session jump button
+    harness.findNodes(tree, n => n.props?.['data-node-id'] === 'N-st-webui')[0].props.onClick({ stopPropagation() {} })
+    tree = await harness.renderSettled()
+    assert.equal(harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-jump-status').length, 0)
+    assert.equal(harness.findNodes(tree, n => n.props?.['data-testid'] === 'status-origin-webui').length, 1)
+
+    // Select finished node -> single btn-jump-status inside completion box + 3 timeline rows in backstage
+    harness.findNodes(tree, n => n.props?.['data-node-id'] === 'N-st-1')[0].props.onClick({ stopPropagation() {} })
+    tree = await harness.renderSettled()
+    const statusBtns = harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-jump-status')
+    assert.equal(statusBtns.length, 1, 'finished node must render exactly one btn-jump-status (no duplicate)')
+    assert.match(harness.collectText(statusBtns[0]), /完工于 .*T4 ↗/)
+    await statusBtns[0].props.onClick()
+    assert.equal(harness.openedSessions[harness.openedSessions.length - 1], 'sess-st-beta')
+    assert.ok(
+      harness.dispatchedEvents.some(e => e.type === 'dsh:node-tree:focus-session' && e.detail?.anchor?.callId === 'call-st-finish'),
+      'clicking finish jump link must focus call-st-finish in sess-st-beta',
+    )
+
+    const histBox = harness.findNodes(tree, n => n.props?.['data-testid'] === 'node-status-history')[0]
+    assert.ok(histBox, 'backstage must render node-status-history')
+    assert.ok(harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-jump-history-0')[0])
+    assert.ok(harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-jump-history-1')[0])
+    assert.ok(harness.findNodes(tree, n => n.props?.['data-testid'] === 'btn-jump-history-2')[0])
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+    fs.rmSync(dshHome, { recursive: true, force: true })
+    clearSessionAnchorCache()
+  }
+})
+
+test('36. Event-sourced session activity spans (action="claim"/"focus", activity.jsonl, foldActivitySpans, GET .activity, noise skipping, no debt spin, non-truncated bySessionId)', async () => {
+  const ws = mkWorkspace('it-activity-spans-')
+  try {
+    const events = new Map()
+    const fakeConn = {
+      on(evt, fn) {
+        if (!events.has(evt)) events.set(evt, new Set())
+        events.get(evt).add(fn)
+        return () => events.get(evt)?.delete(fn)
+      },
+      emit(evt, ...args) {
+        for (const fn of events.get(evt) || []) fn(...args)
+      },
+      agents: { list: () => [] },
+    }
+    const routes = new Map()
+    const fakeHttpConn = {
+      fetch: {
+        register(r) {
+          routes.set(r.path, r)
+          return () => routes.delete(r.path)
+        },
+      },
+    }
+    const service = new IntentTreeService({ defaultWorkspace: ws, ctx: fakeConn })
+    const disposeHttp = registerIntentTreeHttpRoutes(fakeHttpConn, { service })
+    const leadAgent = { status: 'idle', session: { id: 'sess-lead', header: { id: 'sess-lead', cwd: ws, title: '主会话' } } }
+
+    // Turn 1: Lead creates 1 running node + 5 debt nodes (simulating bulk planning without polluting active span)
+    fakeConn.emit('agent/status', { agent: { ...leadAgent, status: 'running' }, status: 'running' })
+    fakeConn.emit('agent/inbox/claimed', { agent: leadAgent, turn: 1, message: { id: 'msg-t1', content: '规划并启动任务一' } })
+
+    const n1 = await service.execute({
+      action: 'create',
+      workspace: ws,
+      actor: 'sess-lead',
+      actorRole: 'agent',
+      sessionId: 'sess-lead',
+      id: 'N-s1',
+      title: '任务一：显式启动',
+      status: 'running',
+      holder: 'sess-lead',
+    })
+    assert.equal(n1.ok, true)
+    for (let i = 1; i <= 5; i++) {
+      const nd = await service.execute({
+        action: 'create',
+        workspace: ws,
+        actor: 'sess-lead',
+        actorRole: 'agent',
+        sessionId: 'sess-lead',
+        id: `N-debt-${i}`,
+        title: `欠账规划${i}`,
+        status: 'debt',
+      })
+      assert.equal(nd.ok, true)
+    }
+
+    // Only explicit status='running' N-s1 enters active span; none of the 5 debt nodes spin!
+    let links = service.getSessionLinks({ workspace: ws })
+    assert.equal(links.byNodeId['N-s1'].some(b => b.isActiveTurn === true), true, 'explicit running create enters open span')
+    for (let i = 1; i <= 5; i++) {
+      const bList = links.byNodeId[`N-debt-${i}`] || []
+      assert.equal(bList.some(b => b.isActiveTurn === true), false, `debt node N-debt-${i} must NOT spin`)
+    }
+
+    // Turn 2: Noise CHECKPOINT turn neither splits nor extends span
+    fakeConn.emit('agent/inbox/claimed', {
+      agent: leadAgent,
+      turn: 2,
+      message: { id: 'msg-t2', content: '[Antigravity 上下文压缩 CHECKPOINT #1] 已压缩' },
+    })
+
+    // Turn 3: Topic switch via action="claim" (zero revision bump, closes N-s1 span at T1, opens serial batch [N-debt-1, N-debt-2])
+    const revBeforeClaim = (await service.execute({ action: 'snapshot', workspace: ws, actorRole: 'user' })).snapshot.revision
+    fakeConn.emit('agent/inbox/claimed', { agent: leadAgent, turn: 3, message: { id: 'msg-t3', content: '切换去串行处理欠账 1 和 2' } })
+    const claimRes = await service.execute({
+      action: 'claim',
+      workspace: ws,
+      actor: 'sess-lead',
+      actorRole: 'agent',
+      sessionId: 'sess-lead',
+      nodeIds: ['N-debt-1', 'N-debt-2'],
+      mode: 'replace',
+      note: '串行处理欠账 1 和 2',
+    })
+    assert.equal(claimRes.ok, true)
+    assert.deepEqual(claimRes.focusNodeIds, ['N-debt-1', 'N-debt-2'])
+    const snapAfterClaim = await service.execute({ action: 'snapshot', workspace: ws, actorRole: 'user' })
+    assert.equal(snapAfterClaim.snapshot.revision, revBeforeClaim, 'action="claim" must NOT bump ledger revision')
+
+    // Verify N-debt-1 & N-debt-2 are spinning (and marked claimOnly until touched), while N-s1 stopped spinning
+    links = service.getSessionLinks({ workspace: ws })
+    assert.equal(links.byNodeId['N-debt-1'].some(b => b.isActiveTurn && b.claimOnly), true)
+    assert.equal(links.byNodeId['N-debt-2'].some(b => b.isActiveTurn && b.claimOnly), true)
+    assert.equal(links.byNodeId['N-s1'].some(b => b.isActiveTurn), false)
+
+    // CRITICAL INVARIANT: bySessionId['sess-lead'] is NEVER truncated when running (Node Tree keeps full history!)
+    const leadSessionItems = links.bySessionId['sess-lead'] || []
+    assert.equal(leadSessionItems.some(x => x.nodeId === 'N-s1'), true, 'bySessionId must retain historical N-s1 while running')
+    assert.equal(leadSessionItems.some(x => x.nodeId === 'N-debt-1' && x.isActiveTurn), true)
+    assert.equal(leadSessionItems[0].isActiveTurn, true, 'active-turn items should be sorted first')
+
+    // Soft drift hint when updating an out-of-scope node to running without replacing claim
+    const driftRes = await service.execute({
+      action: 'update',
+      workspace: ws,
+      actor: 'sess-lead',
+      actorRole: 'agent',
+      sessionId: 'sess-lead',
+      id: 'N-debt-3',
+      status: 'running',
+    })
+    assert.ok(driftRes.activityHint && driftRes.activityHint.includes('N-debt-3'), 'out-of-scope running touch must emit non-blocking drift hint')
+
+    // Idle stops spinning WITHOUT erasing the persisted span in activity.jsonl
+    fakeConn.emit('agent/status', { agent: { ...leadAgent, status: 'idle' }, status: 'idle' })
+    links = service.getSessionLinks({ workspace: ws })
+    assert.equal(links.byNodeId['N-debt-1'].some(b => b.isActiveTurn), false, 'idle session must not spin')
+    const actRoute = routes.get('/api/dsh-intent-tree.activity')
+    assert.ok(actRoute, 'GET /api/dsh-intent-tree.activity route must be registered')
+    const actResp = await actRoute.fetch(
+      new Request(`http://127.0.0.1:3089/api/dsh-intent-tree.activity?workspace=${encodeURIComponent(ws)}`, {
+        headers: { host: '127.0.0.1:3089', 'sec-fetch-site': 'same-origin' },
+      }),
+    )
+    assert.equal(actResp.status, 200)
+    const actJson = await actResp.json()
+    assert.equal(actJson.ok, true)
+    assert.deepEqual(actJson.noiseTurnsBySession['sess-lead'], [2], 'CHECKPOINT turn 2 must be flagged noise')
+    const leadSpans = actJson.spansBySession['sess-lead'] || []
+    assert.equal(leadSpans.length, 2, 'must fold into closed span S1 (T1) and open span S2 (T3)')
+    assert.equal(leadSpans[0].startTurn, 1)
+    assert.equal(leadSpans[0].endTurn, 1, 'S1 must end at T1 without being extended by noise T2')
+    assert.equal(leadSpans[0].closeReason, 'replaced')
+    assert.equal(leadSpans[1].startTurn, 3)
+    assert.equal(leadSpans[1].open, true)
+
+    // Subagent birth auto-binding: subagent created with N-debt-4 in title binds at T1 with 0 ledger calls
+    const subAgent = {
+      status: 'running',
+      isSubagent: true,
+      parentSession: 'sess-lead',
+      session: {
+        id: 'sess-sub-birth',
+        header: { id: 'sess-sub-birth', cwd: ws, title: '你负责切片 N-debt-4', parentSession: 'sess-lead', origin: 'subagent' },
+      },
+    }
+    fakeConn.emit('agent/created', { agent: subAgent })
+    const subAct = service.getActivity({ workspace: ws, sessionId: 'sess-sub-birth', includeBackfill: false })
+    assert.equal(subAct.activeSpanBySession['sess-sub-birth']?.activeNodeIds?.includes('N-debt-4'), true, 'subagent must auto-bind N-debt-4 at birth')
+
+    // Archiving all active items in open span naturally closes the span
+    fakeConn.emit('agent/status', { agent: { ...leadAgent, status: 'running' }, status: 'running' })
+    for (const id of ['N-debt-1', 'N-debt-2', 'N-debt-3']) {
+      await service.execute({
+        action: 'archive',
+        workspace: ws,
+        actor: 'sess-lead',
+        actorRole: 'agent',
+        sessionId: 'sess-lead',
+        id,
+        reason: 'cancelled',
+      })
+    }
+    const afterClose = service.getActivity({ workspace: ws, sessionId: 'sess-lead', includeBackfill: false })
+    assert.equal(afterClose.activeSpanBySession['sess-lead'], undefined, 'closing all items in open span must naturally close the span')
+
+    disposeHttp()
+    service.dispose()
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('37. Boss-first UI & 1-click finish without disk evidence (while agent remains strictly enforced)', async () => {
+  const ws = mkWorkspace('it-boss-ux-')
+  try {
+    const service = new IntentTreeService({ defaultWorkspace: ws })
+    const created = await service.execute({
+      action: 'create',
+      workspace: ws,
+      actor: 'user',
+      actorRole: 'user',
+      id: 'N-boss-1',
+      title: '老板直接完工测试',
+      status: 'running',
+      holderLabel: '已转入正式欠账槽',
+      summary: '这是一段很长的摘要文本，用来测试默认折叠和点击展开功能，并且包含文件路径 /tmp/example-notes/test-note.md 以及另一个文件 packages/dsh-workspace-intent-tree/client.js，确保超过一百六十个字符从而触发摘要折叠与路径提取卡片展示，验证老板视角下长文不再撑爆抽屉。',
+      userQuote: '帮我把界面改清爽点',
+    })
+    assert.equal(created.ok, true)
+
+    // 1. Agent finish without disk evidence MUST still be rejected
+    await assert.rejects(
+      () => service.execute({
+        action: 'finish',
+        workspace: ws,
+        actor: 'agent',
+        actorRole: 'agent',
+        id: 'N-boss-1',
+        summary: 'agent试图空口交差',
+      }),
+      (err) => err?.code === 'EVIDENCE_REQUIRED',
+    )
+
+    // 2. Boss (user) 1-click finish without disk evidence MUST succeed directly
+    const bossFinish = await service.execute({
+      action: 'finish',
+      workspace: ws,
+      actor: 'user',
+      actorRole: 'user',
+      id: 'N-boss-1',
+    })
+    assert.equal(bossFinish.ok, true)
+    assert.equal(bossFinish.snapshot.nodes.find((n) => n.id === 'N-boss-1').status, 'accepted')
+
+    // 3. Drawer UI verification: boss-first copy, stale holderLabel filtered, no fake buttons, summary clamp & path chips, real archive confirm
+    const uiSnap = {
+      schemaVersion: 1,
+      workspacePath: ws,
+      revision: 1,
+      nodes: [
+        {
+          id: 'N-ui-boss',
+          title: 'DSH 内核换骨',
+          status: 'running',
+          holder: 'sess-lead',
+          holderLabel: '已转入正式欠账槽',
+          summary: '这是一段非常长的说明正文，用来确认抽屉不会再被大段文字撑爆。核心约束：①真换骨不做半残热替换；②依赖与被依赖本体顺序无关；③区分硬依赖、软依赖与绑定粒度，保护原代存活消费者；④感知但不执行为第一原则，看清影响闭包后再确认执行；⑤严禁直接停止、重启或原地改写线上实例，一切验证在隔离环境中完成。交接文档：/tmp/example-notes/2026-12-23-kernel.md',
+          userQuote: '有没有可能替换 cordis 内核',
+          epoch: 1,
+          updatedAt: '2026-12-25T02:00:00.000Z',
+        },
+      ],
+      open: [],
+      counts: { total: 1, debt: 0, running: 1, needs_decision: 0, correction: 0, blocked: 0, accepted: 0, open: 0, archived: 0 },
+    }
+    const harness = createInteractiveClientHarness({ initialSnapshot: uiSnap })
+    let tree = await harness.renderSettled()
+    harness.findNodes(tree, (n) => n.props?.['data-node-id'] === 'N-ui-boss')[0].props.onClick({ stopPropagation() {} })
+    tree = await harness.renderSettled()
+
+    const drawerText = harness.collectText(tree)
+    assert.equal(drawerText.includes('请老板拍板'), false, 'must not show third-person 请老板拍板 to the boss')
+    assert.equal(drawerText.includes('老板原话（不可篡改）'), false, 'must not show defensive 老板原话（不可篡改）')
+    assert.equal(drawerText.includes('已转入正式欠账槽'), false, 'stale internal holderLabel must be hidden')
+    assert.equal(drawerText.includes('后厨详情与维护'), false, 'must not show 后厨详情与维护')
+    assert.equal(drawerText.includes('标记完工'), true, 'running node must show 1-click 标记完工')
+    assert.equal(drawerText.includes('归档'), true, 'must show real 归档 action')
+    assert.equal(drawerText.includes('展开全文'), true, 'long summary must collapse by default with 展开全文')
+    assert.equal(drawerText.includes('2026-12-23-kernel.md'), true, 'extracted file path chip must render cleanly')
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('38. LiveSessionTracker agent/pre-step listener always forwards and returns waterfall next()', async () => {
+  const { LiveSessionTracker } = await import('../src/host/live-sessions.js')
+  const handlers = new Map()
+  const fakeCtx = {
+    on(eventName, handler) {
+      handlers.set(eventName, handler)
+      return () => handlers.delete(eventName)
+    },
+  }
+  const tracker = new LiveSessionTracker(fakeCtx)
+  const dispose = tracker.start()
+  try {
+    const preStep = handlers.get('agent/pre-step')
+    assert.equal(typeof preStep, 'function', 'LiveSessionTracker must register agent/pre-step listener')
+
+    // Case 1: missing agent must still forward next()
+    let calls = 0
+    const sentinel1 = { kind: 'enter', messages: [{ id: 'm1' }] }
+    const res1 = await preStep({}, async () => {
+      calls += 1
+      return sentinel1
+    })
+    assert.equal(calls, 1)
+    assert.equal(res1, sentinel1)
+
+    // Case 2: missing turn must still forward next()
+    const sentinel2 = { kind: 'reject' }
+    const res2 = await preStep({ agent: { session: { id: 'sess-wf-1' } } }, async () => {
+      calls += 1
+      return sentinel2
+    })
+    assert.equal(calls, 2)
+    assert.equal(res2, sentinel2)
+
+    // Case 3: valid agent + turn updates turn map AND returns next()
+    const sentinel3 = { kind: 'enter', messages: [{ id: 'm3' }] }
+    const res3 = await preStep({ agent: { session: { id: 'sess-wf-1' } }, turn: 4 }, async () => {
+      calls += 1
+      return sentinel3
+    })
+    assert.equal(calls, 3)
+    assert.equal(res3, sentinel3)
+    assert.equal(tracker._turnBySession.get('sess-wf-1')?.turn, 4)
+  } finally {
+    dispose()
+  }
+})
+
+test('39. Materialized .intent-tree/horizon.json syncs on load/mutate/view and agent CLI enforces agent role', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const { fileURLToPath } = await import('node:url')
+  const cliPath = fileURLToPath(new URL('../cli.mjs', import.meta.url))
+  const ws = mkWorkspace('it-horizon-cli-')
+  try {
+    const service = new IntentTreeService({ defaultWorkspace: ws })
+    const created = await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-cli-root',
+      title: 'CLI验证根',
+      summary: '验证 horizon.json 落盘与 ACP CLI 读写',
+      status: 'running',
+      actorRole: 'agent',
+    })
+    assert.equal(created.ok, true)
+
+    const horizonPath = path.join(ws, '.intent-tree', 'horizon.json')
+    assert.equal(fs.existsSync(horizonPath), true, 'horizon.json must be materialized on ledger mutation')
+    const horizonData = JSON.parse(fs.readFileSync(horizonPath, 'utf8'))
+    assert.equal(horizonData.detail, 'horizon')
+    assert.equal(horizonData.revision, created.revision)
+    assert.ok(Array.isArray(horizonData.visibleTree) && horizonData.visibleTree.length === 1)
+    assert.equal(JSON.stringify(horizonData).includes('"statusHistory"'), false, 'horizon.json must not carry statusHistory bloat')
+
+    // Missing horizon.json auto-rebuilds on loadWorkspaceSnapshot
+    fs.unlinkSync(horizonPath)
+    assert.equal(fs.existsSync(horizonPath), false)
+    loadWorkspaceSnapshot(ws)
+    assert.equal(fs.existsSync(horizonPath), true, 'horizon.json must auto-rebuild on loadWorkspaceSnapshot')
+
+    // CLI read & update & claim roundtrip
+    const snapOut = JSON.parse(execFileSync(process.execPath, [cliPath, 'snapshot', '--workspace', ws], { encoding: 'utf8' }))
+    assert.equal(snapOut.ok, true)
+    assert.equal(snapOut.snapshot.detail, 'horizon')
+
+    const readOut = JSON.parse(execFileSync(process.execPath, [cliPath, 'read', 'N-cli-root', '--workspace', ws], { encoding: 'utf8' }))
+    assert.equal(readOut.ok, true)
+    assert.equal(readOut.node.id, 'N-cli-root')
+
+    const updOut = JSON.parse(execFileSync(process.execPath, [
+      cliPath, 'update', 'N-cli-root', '--workspace', ws, '--summary', 'CLI更新摘要', '--session', 'sess-acp-test',
+    ], { encoding: 'utf8' }))
+    assert.equal(updOut.ok, true)
+    assert.equal(updOut.revision, created.revision + 1)
+    const horizonAfterUpd = JSON.parse(fs.readFileSync(horizonPath, 'utf8'))
+    assert.equal(horizonAfterUpd.revision, updOut.revision)
+
+    const claimOut = JSON.parse(execFileSync(process.execPath, [
+      cliPath, 'claim', 'N-cli-root', '--workspace', ws, '--session', 'sess-acp-test', '--note', 'CLI跨度验证',
+    ], { encoding: 'utf8' }))
+    assert.equal(claimOut.ok, true)
+
+    // CLI must reject boss-only `decide` even if caller tries to inject actorRole="user"
+    let decideFailed = false
+    try {
+      execFileSync(process.execPath, [
+        cliPath, 'decide', '--workspace', ws, '--json', '{"id":"N-cli-root","choice":"approve","actorRole":"user"}',
+      ], { encoding: 'utf8', stdio: 'pipe' })
+    } catch (err) {
+      decideFailed = true
+      const combined = `${err.stdout || ''}${err.stderr || ''}`
+      assert.match(combined, /FORBIDDEN|boss|老板|权限/i)
+    }
+    assert.equal(decideFailed, true, 'CLI must enforce actorRole="agent" and reject boss-only decide')
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
   }
 })

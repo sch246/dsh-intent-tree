@@ -19,7 +19,7 @@ window.__ModuleLoader__.load({
     const STATUS_META = {
       accepted: { label: '已完工', short: '已完工', color: '#10b981' },
       running: { label: '施工中', short: '施工', color: '#38bdf8' },
-      needs_decision: { label: '待老板拍板', short: '待拍板', color: '#f59e0b' },
+      needs_decision: { label: '待拍板', short: '待拍板', color: '#f59e0b' },
       correction: { label: '事实更正', short: '更正', color: '#c084fc' },
       blocked: { label: '阻塞等前置', short: '阻塞', color: '#f87171' },
       debt: { label: '待点亮', short: '待点亮', color: '#94a3b8' },
@@ -32,20 +32,20 @@ window.__ModuleLoader__.load({
     const CAPSULE_ORDER = ['needs_decision', 'running', 'blocked', 'correction', 'accepted', 'debt', 'open']
 
     const NOTIFY_STATUS_ZH = {
-      notified: '已通知持票会话',
-      session_inactive: '原持票会话已离线（已落账）',
-      no_holder: '暂无绑定持票会话',
+      notified: '已通知关联会话',
+      session_inactive: '原会话已结束，决定已保存',
+      no_holder: '已保存',
     }
 
     const INSPECTION_STATUS_ZH = {
-      pending: '巡检中',
+      pending: '核查中',
       completed: '已完成',
-      failed: '巡检失败',
+      failed: '核查失败',
     }
 
     function formatNotifyStatus(status) {
       if (!status) return ''
-      return NOTIFY_STATUS_ZH[status] || '已同步总账'
+      return NOTIFY_STATUS_ZH[status] || '已保存'
     }
 
     function formatInspectionStatus(status) {
@@ -955,11 +955,94 @@ window.__ModuleLoader__.load({
   position: absolute;
   inset: -6px;
   border-radius: 50%;
-  border: 2px solid transparent;
-  border-top-color: var(--it-running-rim);
-  border-right-color: rgba(96, 198, 255, 0.35);
+  border: 2.5px solid rgba(2, 132, 199, 0.14);
+  border-top-color: #0284c7;
+  border-right-color: rgba(14, 165, 233, 0.52);
   will-change: transform;
-  animation: dshItSpin 2.6s linear infinite;
+  animation: dshItSpin 1.6s linear infinite;
+  pointer-events: none;
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-running-orbit {
+  border-color: rgba(96, 198, 255, 0.16);
+  border-top-color: #38bdf8;
+  border-right-color: rgba(96, 198, 255, 0.55);
+}
+.dsh-it-running-orbit.is-claim-only {
+  border-style: dashed;
+  opacity: 0.78;
+}
+.dsh-it-traj-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+}
+.dsh-it-traj-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(148, 163, 184, 0.06);
+  color: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.dsh-it-traj-row:hover {
+  border-color: rgba(2, 132, 199, 0.45);
+  background: rgba(2, 132, 199, 0.08);
+}
+.dsh-it-traj-row.is-running {
+  border-color: rgba(2, 132, 199, 0.42);
+  background: rgba(2, 132, 199, 0.07);
+}
+.dsh-it-traj-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh-it-traj-turns {
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  opacity: 0.82;
+}
+.dsh-it-mini-spin {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.8px solid rgba(2, 132, 199, 0.24);
+  border-top-color: #0284c7;
+  will-change: transform;
+  animation: dshItSpin 1.1s linear infinite;
+  flex-shrink: 0;
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-mini-spin {
+  border-color: rgba(56, 189, 248, 0.28);
+  border-top-color: #7dd3fc;
+}
+.dsh-it-drawer-icon {
+  position: relative;
+}
+.dsh-it-drawer-icon.is-live-running::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 13px;
+  border: 2px solid transparent;
+  border-top-color: #0284c7;
+  border-right-color: rgba(14, 165, 233, 0.45);
+  animation: dshItSpin 1.6s linear infinite;
   pointer-events: none;
 }
 
@@ -1776,11 +1859,113 @@ window.__ModuleLoader__.load({
   color: var(--it-text-primary);
 }
 
+.dsh-it-summary-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
 .dsh-it-summary {
   margin: 0;
   font-size: 12px;
   line-height: 1.55;
   color: var(--it-text-primary);
+  word-break: break-word;
+}
+.dsh-it-summary.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.dsh-it-summary-toggle {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--it-accent-gold);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0;
+  align-self: flex-start;
+  cursor: pointer;
+}
+.dsh-it-summary-toggle:hover {
+  text-decoration: underline;
+}
+.dsh-it-doc-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.dsh-it-doc-chip {
+  appearance: none;
+  border: 1px solid var(--it-drawer-card-border);
+  background: var(--it-drawer-card);
+  color: var(--it-text-secondary);
+  font-family: var(--it-font-mono);
+  font-size: 10px;
+  padding: 2.5px 7px;
+  border-radius: 7px;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh-it-doc-chip:hover {
+  border-color: var(--it-accent-gold);
+  color: var(--it-text-primary);
+}
+.dsh-it-focus-note {
+  font-size: 10.5px;
+  color: var(--it-text-secondary);
+  line-height: 1.4;
+  margin-top: 2px;
+}
+.dsh-it-causal-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.dsh-it-causal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--it-text-muted);
+}
+.dsh-it-causal-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.dsh-it-act-btn.danger-ghost {
+  background: transparent;
+  border-color: var(--it-drawer-card-border);
+  color: var(--it-text-muted);
+}
+.dsh-it-act-btn.danger-ghost:hover {
+  background: rgba(220, 38, 38, 0.08);
+  border-color: rgba(220, 38, 38, 0.32);
+  color: #dc2626;
+}
+.dsh-it-inline-confirm {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(220, 38, 38, 0.28);
+  background: rgba(254, 242, 242, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--it-text-primary);
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-inline-confirm {
+  background: rgba(127, 29, 29, 0.22);
+  border-color: rgba(248, 113, 113, 0.32);
 }
 
 /* Top-of-Drawer Decision Focus Card */
@@ -2074,6 +2259,164 @@ window.__ModuleLoader__.load({
   color: var(--it-accent-gold);
   margin-bottom: 2px;
 }
+.dsh-it-quote-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+.dsh-it-quote-head .dsh-it-quote-label {
+  margin-bottom: 0;
+}
+.dsh-it-quote-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.dsh-it-quote-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(180, 134, 52, 0.22);
+}
+.dsh-it-quote-row:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+.dsh-it-quote-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+.dsh-it-jump-link {
+  appearance: none;
+  border: 1px solid rgba(180, 134, 52, 0.34);
+  background: rgba(255, 250, 238, 0.72);
+  color: #8c5a11;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 2px 6.5px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.dsh-it-jump-link:hover {
+  border-color: var(--it-accent-gold);
+  background: var(--it-accent-gold-soft);
+  color: #5c3705;
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-jump-link {
+  background: rgba(232, 199, 122, 0.12);
+  border-color: rgba(232, 199, 122, 0.34);
+  color: #f3d78e;
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-jump-link:hover {
+  background: rgba(232, 199, 122, 0.24);
+  border-color: rgba(232, 199, 122, 0.62);
+  color: #fff6dc;
+}
+.dsh-it-inline-link {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: #9a6312;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.dsh-it-inline-link:hover {
+  color: #6b4104;
+  text-decoration-style: solid;
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-inline-link {
+  color: #f3d78e;
+}
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-inline-link:hover {
+  color: #fff6dc;
+}
+@keyframes dshItJumpFlash {
+  0% {
+    box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.68), 0 0 18px rgba(245, 158, 11, 0.42);
+    outline: 2px solid rgba(217, 119, 6, 0.92);
+    outline-offset: 2px;
+  }
+  45% {
+    box-shadow: 0 0 0 5px rgba(245, 158, 11, 0.28), 0 0 22px rgba(245, 158, 11, 0.3);
+    outline: 2px solid rgba(245, 158, 11, 0.85);
+    outline-offset: 3px;
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0);
+    outline: 2px solid rgba(245, 158, 11, 0);
+    outline-offset: 4px;
+  }
+}
+.dsh-it-jump-highlight {
+  border-radius: 10px;
+  animation: dshItJumpFlash 2.4s cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+.dsh-it-history-box {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--it-chrome-border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.dsh-it-history-title {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--it-text-secondary);
+}
+.dsh-it-history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+.dsh-it-history-left {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.dsh-it-history-time {
+  font-size: 9.5px;
+  color: var(--it-text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.dsh-it-history-desc {
+  color: var(--it-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh-it-history-webui {
+  font-size: 9.5px;
+  color: var(--it-text-muted);
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px dashed var(--it-chrome-border);
+  flex-shrink: 0;
+}
 
 .dsh-it-corr-box {
   padding: 8px 10px;
@@ -2104,6 +2447,9 @@ window.__ModuleLoader__.load({
   padding: 3.5px 7px;
   border-radius: 8px;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .dsh-it-causal-chip:hover {
   border-color: var(--it-accent-gold);
@@ -2623,7 +2969,7 @@ window.__ModuleLoader__.load({
 @keyframes dshItCatSweep { 0% { transform: scale(0.75) rotate(0deg); opacity: 1; } 70% { transform: scale(1.45) rotate(180deg); opacity: 0.85; } 100% { transform: scale(1.85) rotate(240deg); opacity: 0; } }
 @keyframes dshItUnlockWave { 0% { transform: scale(0.8); opacity: 0.95; } 100% { transform: scale(2.15); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .dsh-it-running-orbit, .dsh-it-live-dot, .dsh-it-pulse-ring, .dsh-it-violet-pulse, .dsh-it-edge-dep {
+  .dsh-it-running-orbit, .dsh-it-mini-spin, .dsh-it-drawer-icon.is-live-running::after, .dsh-it-live-dot, .dsh-it-pulse-ring, .dsh-it-violet-pulse, .dsh-it-edge-dep {
     animation: none !important;
   }
 }
@@ -4209,7 +4555,7 @@ window.__ModuleLoader__.load({
       {
         id: 'rule:completed',
         title: '已完成',
-        description: '整棵子树已全部验收完工的归档根（在画布中默认收起为单个节点，不改动节点原状态与归属）',
+        description: '整棵子树已全部完工，默认在画布中收起为单个归档根。',
         builtin: true,
         enabled: true,
         scope: 'roots',
@@ -4377,17 +4723,18 @@ window.__ModuleLoader__.load({
 
     function formatRuleMatchSummary(rule) {
       if (!rule) return ''
+      const stLabel = (s) => STATUS_META[s]?.short || STATUS_META[s]?.label || s
       const parts = []
       const m = rule.match || {}
-      if (Array.isArray(m.allStatuses) && m.allStatuses.length > 0) parts.push(`整树全员 ${m.allStatuses.join('/')}`)
-      if (Array.isArray(m.statuses) && m.statuses.length > 0) parts.push(`状态 ${m.statuses.join('/')}`)
-      if (Array.isArray(m.anyStatuses) && m.anyStatuses.length > 0) parts.push(`含 ${m.anyStatuses.join('/')}`)
+      if (Array.isArray(m.allStatuses) && m.allStatuses.length > 0) parts.push(`整树全部 ${m.allStatuses.map(stLabel).join('/')}`)
+      if (Array.isArray(m.statuses) && m.statuses.length > 0) parts.push(`状态 ${m.statuses.map(stLabel).join('/')}`)
+      if (Array.isArray(m.anyStatuses) && m.anyStatuses.length > 0) parts.push(`含 ${m.anyStatuses.map(stLabel).join('/')}`)
       if (m.dormantDays) parts.push(`>${m.dormantDays}天未动`)
       if (m.minRefCount) parts.push(`引用≥${m.minRefCount}`)
       if (m.titleContains) parts.push(`含「${m.titleContains}」`)
       if (Array.isArray(m.nodeIds) && m.nodeIds.length > 0) parts.push(`指定 ${m.nodeIds.length} 项`)
       if (m.excludePinned) parts.push('排除置顶')
-      parts.push(rule.foldFromMain ? '收纳出主画布' : '非互斥引用视图')
+      parts.push(rule.foldFromMain ? '从主画布收纳' : '跨树引用视图')
       return parts.join(' · ')
     }
 
@@ -4823,6 +5170,310 @@ window.__ModuleLoader__.load({
         console.warn('[dsh-workspace-intent-tree] Failed to save view state:', err)
         throw err
       }
+    }
+
+    async function apiResolveAnchor({ sessionId, quote = '', callId = null, createdAt = null, role = '' } = {}) {
+      if (!isClientDispatchableSessionId(sessionId)) return null
+      const params = new URLSearchParams()
+      params.set('sessionId', String(sessionId).trim())
+      if (quote) params.set('quote', String(quote).slice(0, 260))
+      if (callId) params.set('callId', String(callId).trim())
+      if (createdAt) params.set('createdAt', String(createdAt))
+      if (role) params.set('role', String(role))
+      try {
+        const res = await apiGet(`/api/dsh-intent-tree.resolve-anchor?${params.toString()}`)
+        return res?.anchor || null
+      } catch {
+        return null
+      }
+    }
+
+    function shortSessionLabel(sessionId) {
+      if (!sessionId || typeof sessionId !== 'string') return ''
+      const s = sessionId.trim()
+      if (s.length <= 8) return s
+      return s.slice(-6)
+    }
+
+    function formatAnchorJumpLabel(anchor, { fallbackLabel = '定位', originSessionId = null } = {}) {
+      const sid = anchor?.sessionId || null
+      const turn = Number.isInteger(anchor?.turn) && anchor.turn > 0 ? anchor.turn : null
+      const crossSession = Boolean(sid && originSessionId && sid !== originSessionId)
+      if (crossSession && turn) return `${shortSessionLabel(sid)}·T${turn} ↗`
+      if (crossSession) return `会话 ${shortSessionLabel(sid)} ↗`
+      if (turn) return `T${turn} ↗`
+      return `${fallbackLabel} ↗`
+    }
+
+    function formatAnchorTooltip(anchor, fallbackSessionId = null) {
+      const sid = anchor?.sessionId || fallbackSessionId || ''
+      const parts = []
+      if (sid) parts.push(`会话 ${sid}`)
+      if (Number.isInteger(anchor?.turn) && anchor.turn > 0) {
+        parts.push(
+          Number.isInteger(anchor?.step) && anchor.step > 0
+            ? `第 ${anchor.turn} 轮 · 第 ${anchor.step} 步`
+            : `第 ${anchor.turn} 轮`,
+        )
+      }
+      if (anchor?.timestamp) {
+        parts.push(String(anchor.timestamp).slice(0, 19).replace('T', ' '))
+      }
+      return parts.length > 0 ? `跳转到：${parts.join(' · ')}` : '跳转到来源位置'
+    }
+
+    function formatStatusTagZh(raw) {
+      if (!raw || typeof raw !== 'string') return ''
+      if (raw.startsWith('archived:')) {
+        const reason = raw.slice('archived:'.length)
+        if (reason === 'merged') return '已合并'
+        if (reason === 'failed') return '已失败'
+        return '已取消'
+      }
+      return STATUS_META[raw]?.label || raw
+    }
+
+    function formatStatusActionPrefix(action, status) {
+      if (action === 'finished' || status === 'accepted') return '完工于'
+      if (action === 'decided') return '拍板于'
+      if (action === 'archived') return '归档于'
+      if (action === 'assigned') return '开工于'
+      return '变更于'
+    }
+
+    function formatShortTimestamp(iso) {
+      if (!iso || typeof iso !== 'string') return ''
+      const d = new Date(iso)
+      if (Number.isNaN(d.getTime())) return iso.slice(5, 16).replace('T', ' ')
+      const pad = (n) => String(n).padStart(2, '0')
+      return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+    }
+
+    function formatHistoryEntryDesc(entry) {
+      if (!entry || typeof entry !== 'object') return ''
+      const toZh = formatStatusTagZh(entry.to)
+      if (entry.action === 'created') return `创建为 ${toZh}`
+      if (entry.action === 'decided') return `拍板 → ${toZh}`
+      if (entry.action === 'finished') return `验收完工`
+      if (entry.action === 'archived') return `归档（${toZh}）`
+      const fromZh = formatStatusTagZh(entry.from)
+      return fromZh ? `${fromZh} → ${toZh}` : `→ ${toZh}`
+    }
+
+    function splitCompositeQuotes(rawQuote) {
+      if (typeof rawQuote !== 'string') return []
+      const trimmed = rawQuote.trim()
+      if (!trimmed) return []
+      if (!/[｜|]/.test(trimmed)) return [trimmed]
+      const parts = trimmed.split(/\s*[｜|]\s*/).map(s => s.trim()).filter(Boolean)
+      const meaningful = parts.filter(s => s.length >= 6)
+      return meaningful.length >= 2 ? parts : [trimmed]
+    }
+
+    function normalizeClientMatchText(text) {
+      if (typeof text !== 'string') return ''
+      return text
+        .replace(/[\u200B-\u200D\uFEFF]/g, '')
+        .replace(/[「」『』“”"'`~*_#<>]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase()
+    }
+
+    function isOutsideIntentPanels(el) {
+      if (!el || typeof el.closest !== 'function') return true
+      return !el.closest('.dsh-it-root, [data-intent-tree-root], [data-node-tree-root]')
+    }
+
+    function isElementVisiblyShown(el) {
+      if (!el) return false
+      if (typeof el.closest === 'function' && el.closest('[data-turn-process-hidden], [hidden]')) {
+        return false
+      }
+      return true
+    }
+
+    function scoreClientTextMatch(needleNorm, hayNorm) {
+      if (!needleNorm || !hayNorm) return 0
+      if (hayNorm === needleNorm) return 1000
+      if (hayNorm.includes(needleNorm)) return 800 + Math.min(180, needleNorm.length)
+      const clean = needleNorm.replace(/…+$/g, '').trim()
+      if (clean.length >= 8) {
+        const head = clean.slice(0, Math.min(28, clean.length))
+        if (hayNorm.includes(head)) return 620 + head.length
+        const midStart = Math.floor(clean.length / 3)
+        const mid = clean.slice(midStart, midStart + Math.min(24, clean.length - midStart))
+        if (mid.length >= 8 && hayNorm.includes(mid)) return 560 + mid.length
+      }
+      return 0
+    }
+
+    function escapeAttrVal(value) {
+      const str = String(value ?? '')
+      if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+        return CSS.escape(str)
+      }
+      return str.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    }
+
+    function findChatElementForAnchor(anchor, doc = (typeof document !== 'undefined' ? document : null)) {
+      if (!anchor || !doc || typeof doc.querySelectorAll !== 'function') return null
+      const pickVisible = (selector) => {
+        const list = Array.from(doc.querySelectorAll(selector)).filter(isOutsideIntentPanels)
+        if (list.length === 0) return null
+        return list.find(isElementVisiblyShown) || list[0]
+      }
+
+      // 1. Exact tool callId anchor
+      if (anchor.callId) {
+        const callEl = pickVisible(`[data-chat-call-id="${escapeAttrVal(anchor.callId)}"]`)
+        if (callEl) {
+          if (isElementVisiblyShown(callEl)) return callEl
+          const turnWrap = typeof callEl.closest === 'function' ? callEl.closest('[data-chat-turn]') : null
+          if (turnWrap && isOutsideIntentPanels(turnWrap)) return turnWrap
+        }
+      }
+
+      // 2. Exact messageId anchor
+      if (anchor.messageId) {
+        const esc = escapeAttrVal(anchor.messageId)
+        const msgEl = pickVisible(`[data-chat-message-id="${esc}"], [data-message-id="${esc}"], [data-placement-id="${esc}"]`)
+        if (msgEl) return msgEl
+      }
+
+      const turn = Number.isInteger(anchor.turn) && anchor.turn > 0 ? anchor.turn : null
+      const excerptNorm = normalizeClientMatchText(anchor.excerpt || '')
+
+      // 3. Turn + role matching
+      if (turn !== null) {
+        if (anchor.role === 'user') {
+          const userEls = Array.from(
+            doc.querySelectorAll(
+              `[data-chat-turn="${turn}"][data-chat-flow-kind="user"], [data-chat-turn="${turn}"][data-chat-flow-kind="steering"], [data-chat-turn="${turn}"] [data-message-role="user"]`,
+            ),
+          ).filter(isOutsideIntentPanels)
+          if (userEls.length > 0) {
+            if (excerptNorm) {
+              let bestEl = userEls[0]
+              let bestScore = -1
+              for (const el of userEls) {
+                const sc = scoreClientTextMatch(excerptNorm, normalizeClientMatchText(el.textContent || ''))
+                if (sc > bestScore) {
+                  bestScore = sc
+                  bestEl = el
+                }
+              }
+              return bestEl
+            }
+            return userEls[0]
+          }
+        }
+        if (anchor.role === 'tool') {
+          const procEl = pickVisible(`[data-chat-turn="${turn}"][data-chat-flow-kind="turn-process"]`)
+          if (procEl) return procEl
+        }
+        const respEl = pickVisible(`[data-chat-turn="${turn}"][data-chat-group-part="response"]`)
+        if (respEl) return respEl
+        const anyTurnEl = pickVisible(`[data-chat-turn="${turn}"]`)
+        if (anyTurnEl) return anyTurnEl
+      }
+
+      // 4. Excerpt fallback across rendered chat message elements
+      if (excerptNorm && excerptNorm.length >= 6) {
+        const selector = anchor.role === 'user'
+          ? '[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"], [data-message-role="user"], [data-message-bubble]'
+          : '[data-chat-flow-kind], [data-message-role], [data-message-bubble]'
+        const candidates = Array.from(doc.querySelectorAll(selector)).filter(isOutsideIntentPanels)
+        let bestEl = null
+        let bestScore = 0
+        for (const el of candidates) {
+          const sc = scoreClientTextMatch(excerptNorm, normalizeClientMatchText(el.textContent || ''))
+          if (sc > bestScore) {
+            bestScore = sc
+            bestEl = el
+          }
+        }
+        if (bestEl && bestScore >= 560) return bestEl
+      }
+
+      return null
+    }
+
+    let activeAnchorLocatorCleanup = null
+    function locateAndScrollToAnchor(anchor, { timeoutMs = 3500, doc = (typeof document !== 'undefined' ? document : null) } = {}) {
+      if (typeof activeAnchorLocatorCleanup === 'function') {
+        try { activeAnchorLocatorCleanup() } catch {}
+        activeAnchorLocatorCleanup = null
+      }
+      if (!anchor || !doc) return false
+
+      const highlightAndScroll = (el) => {
+        try {
+          if (typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+          }
+          if (el.classList) {
+            el.classList.remove('dsh-it-jump-highlight')
+            // Force reflow so repeated clicks replay animation
+            void el.offsetWidth
+            el.classList.add('dsh-it-jump-highlight')
+            setTimeout(() => {
+              try { el.classList.remove('dsh-it-jump-highlight') } catch {}
+            }, 2600)
+          }
+        } catch {}
+      }
+
+      const immediate = findChatElementForAnchor(anchor, doc)
+      if (immediate) {
+        highlightAndScroll(immediate)
+        return true
+      }
+
+      let finished = false
+      let observer = null
+      let pollTimer = null
+      let stopTimer = null
+
+      const cleanup = () => {
+        if (finished) return
+        finished = true
+        if (observer) {
+          try { observer.disconnect() } catch {}
+          observer = null
+        }
+        if (pollTimer) {
+          clearInterval(pollTimer)
+          pollTimer = null
+        }
+        if (stopTimer) {
+          clearTimeout(stopTimer)
+          stopTimer = null
+        }
+        if (activeAnchorLocatorCleanup === cleanup) {
+          activeAnchorLocatorCleanup = null
+        }
+      }
+
+      const tryFind = () => {
+        if (finished) return
+        const found = findChatElementForAnchor(anchor, doc)
+        if (found) {
+          cleanup()
+          highlightAndScroll(found)
+        }
+      }
+
+      activeAnchorLocatorCleanup = cleanup
+      if (typeof MutationObserver === 'function' && doc.body) {
+        try {
+          observer = new MutationObserver(tryFind)
+          observer.observe(doc.body, { childList: true, subtree: true })
+        } catch {}
+      }
+      pollTimer = setInterval(tryFind, 120)
+      stopTimer = setTimeout(cleanup, timeoutMs)
+      return false
     }
 
     /* ======================================================================
@@ -5806,21 +6457,69 @@ window.__ModuleLoader__.load({
       return !CLIENT_NON_SESSION_HOLDERS.has(clean.toLowerCase())
     }
 
+    const STALE_INTERNAL_HOLDER_LABELS = new Set([
+      '已转入正式欠账槽',
+      'phase 2 欠账槽',
+      'worker 施工中',
+      '90% 开放灵感池',
+      'worker',
+      'lead',
+      'agent',
+      'boss',
+      'user',
+    ])
+
+    function cleanHolderLabelText(raw) {
+      if (typeof raw !== 'string') return ''
+      const trimmed = raw.trim()
+      if (!trimmed) return ''
+      if (STALE_INTERNAL_HOLDER_LABELS.has(trimmed.toLowerCase())) return ''
+      return trimmed
+        .replace(/^老板已拍板\s*·\s*/, '已拍板 · ')
+        .replace(/^老板退回重拟/, '退回重拟')
+        .replace(/^老板已暂缓/, '已暂缓')
+        .replace(/^执行者请求老板拍板$/, '待拍板')
+    }
+
     function formatNodeHolderDisplay(node, { isOpen = false, isArchiveRoot = false } = {}) {
-      if (isOpen) return '90% 开放灵感池'
+      if (isOpen) return '开放灵感'
       if (isArchiveRoot || node?.isRuleRoot || node?.status === 'archive_root') return '归档根'
-      const label = typeof node?.holderLabel === 'string' ? node.holderLabel.trim() : ''
+      const label = cleanHolderLabelText(node?.holderLabel)
       if (label) return label
       const holder = typeof node?.holder === 'string' ? node.holder.trim() : ''
-      if (holder) return holder
+      if (holder && !STALE_INTERNAL_HOLDER_LABELS.has(holder.toLowerCase())) return holder
       if (node?.status === 'accepted' || Boolean(node?.archivedReason)) return '已完工'
       return '待认领'
     }
 
+    function extractDocPathsFromText(text, extraPaths = []) {
+      const seen = new Set()
+      const out = []
+      const add = (raw) => {
+        if (typeof raw !== 'string') return
+        const clean = raw.trim().replace(/[),.;:，。；：、）】》」』]+$/g, '')
+        if (!clean || clean.length < 4 || seen.has(clean)) return
+        seen.add(clean)
+        out.push(clean)
+      }
+      for (const p of extraPaths) add(p)
+      if (typeof text === 'string' && text) {
+        const absRe = /(?:^|[\s:：(（【「])(\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+)/g
+        let m
+        while ((m = absRe.exec(text)) !== null) {
+          add(m[1])
+          if (out.length >= 4) break
+        }
+      }
+      return out.slice(0, 4)
+    }
+
     function formatBindingRoleZh(role) {
+      if (role === 'focus') return '本轮处理'
       if (role === 'inspector') return '督察'
+      if (role === 'span') return '轨迹'
       if (role === 'origin') return '来源'
-      return '持票'
+      return '关联'
     }
 
     function readRunningSessionIdsFromClientState(sessionsState) {
@@ -5859,7 +6558,7 @@ window.__ModuleLoader__.load({
       return out
     }
 
-    function computeClientSessionBindings(snapshot, liveRunningInput = [], clientTitles = null) {
+    function computeClientSessionBindings(snapshot, liveRunningInput = [], clientTitles = null, focusBySessionInput = null) {
       const runningSet = liveRunningInput instanceof Set
         ? new Set(Array.from(liveRunningInput).filter(Boolean).map(s => String(s).trim()))
         : new Set((Array.isArray(liveRunningInput) ? liveRunningInput : []).filter(Boolean).map(s => String(s).trim()))
@@ -5878,9 +6577,46 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const rawFocusMap = focusBySessionInput && typeof focusBySessionInput === 'object'
+        ? focusBySessionInput
+        : (snapshot?.liveSessions?.focusBySession && typeof snapshot.liveSessions.focusBySession === 'object'
+            ? snapshot.liveSessions.focusBySession
+            : {})
+
+      const activeFocusBySession = new Map()
+      const activeFocusByNode = new Map()
+      for (const [rawSid, rec] of Object.entries(rawFocusMap)) {
+        if (!isClientDispatchableSessionId(rawSid)) continue
+        const sid = rawSid.trim()
+        if (!runningSet.has(sid)) continue
+        const rawIds = Array.isArray(rec) ? rec : (Array.isArray(rec?.activeNodeIds) ? rec.activeNodeIds : (Array.isArray(rec?.nodeIds) ? rec.nodeIds : []))
+        const idSet = new Set(rawIds.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim()))
+        if (idSet.size === 0) continue
+        const claimedSet = new Set(Array.isArray(rec?.claimedNodeIds) ? rec.claimedNodeIds.map(x => String(x).trim()).filter(Boolean) : (rec?.explicit ? Array.from(idSet) : []))
+        const touchedSet = new Set(Array.isArray(rec?.touchedNodeIds) ? rec.touchedNodeIds.map(x => String(x).trim()).filter(Boolean) : [])
+        const info = {
+          nodeIds: idSet,
+          claimedSet,
+          touchedSet,
+          explicit: Boolean(rec?.explicit || claimedSet.size > 0),
+          note: typeof rec?.note === 'string' ? rec.note.trim() : '',
+        }
+        activeFocusBySession.set(sid, info)
+        for (const nid of idSet) {
+          if (!activeFocusByNode.has(nid)) activeFocusByNode.set(nid, [])
+          activeFocusByNode.get(nid).push({
+            sessionId: sid,
+            explicit: info.explicit,
+            claimOnly: claimedSet.has(nid) && !touchedSet.has(nid),
+            note: info.note,
+          })
+        }
+      }
+
       const byNodeId = {}
       const bySessionId = {}
       const activeNodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : []
+      const allSessionEntries = new Map()
 
       for (const n of activeNodes) {
         if (!n || !n.id) continue
@@ -5889,39 +6625,75 @@ window.__ModuleLoader__.load({
         const seenForNode = new Set()
         const nodeBindings = []
 
-        const addBinding = (rawSid, role) => {
+        const addBinding = (rawSid, role, { isActiveTurn = false, explicit = false, claimOnly = false, note = '' } = {}) => {
           if (!isClientDispatchableSessionId(rawSid)) return false
           const sid = rawSid.trim()
           if (seenForNode.has(sid)) return false
           seenForNode.add(sid)
 
           const title = (clientTitles && clientTitles[sid]) || backendTitleBySid[sid] || null
+          const isRunning = runningSet.has(sid)
+          const activeTurn = Boolean(isRunning && isActiveTurn && n.status !== 'accepted')
           const entry = {
             sessionId: sid,
             role,
-            isRunning: runningSet.has(sid),
+            isRunning,
+            isActiveTurn: activeTurn,
+            ...(explicit ? { explicit: true } : {}),
+            ...(claimOnly && activeTurn ? { claimOnly: true } : {}),
+            ...(note ? { note } : {}),
             ...(title ? { title } : {}),
           }
           nodeBindings.push(entry)
 
-          if (!bySessionId[sid]) bySessionId[sid] = []
-          bySessionId[sid].push({
+          const sessItem = {
             nodeId: n.id,
             title: n.title || n.id,
             status: n.status || 'debt',
             role,
-          })
+            isActiveTurn: activeTurn,
+            ...(claimOnly && activeTurn ? { claimOnly: true } : {}),
+            ...(note ? { note } : {}),
+          }
+          if (!allSessionEntries.has(sid)) allSessionEntries.set(sid, [])
+          allSessionEntries.get(sid).push(sessItem)
           return true
         }
 
-        const hasExplicitHolder = addBinding(n.holder, 'holder')
+        const holderSid = isClientDispatchableSessionId(n.holder) ? n.holder.trim() : null
+        const originSid = isClientDispatchableSessionId(n.originSession) ? n.originSession.trim() : null
+        if (n.status !== 'accepted') {
+          const focusedList = activeFocusByNode.get(n.id) || []
+          for (const f of focusedList) {
+            const role = f.sessionId === holderSid
+              ? 'holder'
+              : (f.explicit ? 'focus' : (f.sessionId === originSid ? 'origin' : 'focus'))
+            addBinding(f.sessionId, role, {
+              isActiveTurn: true,
+              explicit: f.explicit,
+              claimOnly: f.claimOnly,
+              note: f.note,
+            })
+          }
+        }
+
+        const hasExplicitHolder = addBinding(n.holder, 'holder', {
+          isActiveTurn: false,
+        }) || Boolean(holderSid && seenForNode.has(holderSid))
 
         if (Array.isArray(n.inspections)) {
           for (const insp of n.inspections) {
             if (!insp) continue
             if (insp.status === 'pending' || insp.status === 'running') {
-              addBinding(insp.inspectorSessionId, 'inspector')
+              addBinding(insp.inspectorSessionId, 'inspector', { isActiveTurn: true })
             }
+          }
+        }
+
+        const serverEntriesForNode = serverByNode && Array.isArray(serverByNode[n.id]) ? serverByNode[n.id] : []
+        for (const sb of serverEntriesForNode) {
+          if (sb?.sessionId && sb.role === 'span') {
+            addBinding(sb.sessionId, 'span', { isActiveTurn: false })
           }
         }
 
@@ -5930,15 +6702,22 @@ window.__ModuleLoader__.load({
           const activeFallback =
             !hasExplicitHolder &&
             (n.status === 'running' || n.status === 'needs_decision' || n.status === 'correction')
-          const liveOriginOnActiveNode = n.status !== 'accepted' && runningSet.has(originSid)
-          if (activeFallback || liveOriginOnActiveNode) {
-            addBinding(originSid, 'origin')
+          if (activeFallback) {
+            addBinding(originSid, 'origin', { isActiveTurn: false })
           }
         }
 
         if (nodeBindings.length > 0) {
           byNodeId[n.id] = nodeBindings
         }
+      }
+
+      for (const [sid, entries] of allSessionEntries.entries()) {
+        entries.sort((a, b) => {
+          if (a.isActiveTurn !== b.isActiveTurn) return a.isActiveTurn ? -1 : 1
+          return 0
+        })
+        bySessionId[sid] = entries
       }
 
       return { byNodeId, bySessionId, runningSessionIds }
@@ -6141,6 +6920,12 @@ window.__ModuleLoader__.load({
         return cache.titles
       }) || sessionTitlesCacheRef.current.titles
       const [sseLiveRunningIds, setSseLiveRunningIds] = useState(null)
+      const [sseLiveFocusBySession, setSseLiveFocusBySession] = useState(null)
+      const [summaryExpandedId, setSummaryExpandedId] = useState(null)
+      const [childrenExpandedId, setChildrenExpandedId] = useState(null)
+      const [archiveConfirmId, setArchiveConfirmId] = useState(null)
+      const [wrapSearch, setWrapSearch] = useState('')
+      const [editStatus, setEditStatus] = useState('')
 
       const [theme, setTheme] = useState('garden')
       const [layoutDirection, setLayoutDirection] = useState(() => readSavedLayoutDirection())
@@ -6852,6 +7637,22 @@ window.__ModuleLoader__.load({
               if (Array.isArray(msg.runningIds)) {
                 setSseLiveRunningIds(msg.runningIds)
               }
+              if (msg.activeSpanBySession && typeof msg.activeSpanBySession === 'object' && Object.keys(msg.activeSpanBySession).length > 0) {
+                const derived = {}
+                for (const [sid, sp] of Object.entries(msg.activeSpanBySession)) {
+                  if (!sp || !sp.open) continue
+                  derived[sid] = {
+                    nodeIds: Array.isArray(sp.activeNodeIds) ? sp.activeNodeIds : (sp.nodeIds || []),
+                    claimedNodeIds: Array.isArray(sp.claimedNodeIds) ? sp.claimedNodeIds : [],
+                    touchedNodeIds: Array.isArray(sp.touchedNodeIds) ? sp.touchedNodeIds : [],
+                    explicit: Array.isArray(sp.claimedNodeIds) && sp.claimedNodeIds.length > 0,
+                    note: sp.note || '',
+                  }
+                }
+                setSseLiveFocusBySession(derived)
+              } else if (msg.focusBySession && typeof msg.focusBySession === 'object') {
+                setSseLiveFocusBySession(msg.focusBySession)
+              }
             } catch {}
           })
 
@@ -7216,13 +8017,45 @@ window.__ModuleLoader__.load({
         return set
       }, [isGlobalMode, globalData, sseLiveRunningIds, snapshot?.liveSessions?.runningIds, clientRunningSessionIds])
 
+      const liveFocusBySession = useMemo(() => {
+        const merged = {}
+        const snapFocus = snapshot?.liveSessions?.focusBySession
+        if (snapFocus && typeof snapFocus === 'object') {
+          Object.assign(merged, snapFocus)
+        }
+        if (isGlobalMode && Array.isArray(globalData?.workspaces)) {
+          for (const w of globalData.workspaces) {
+            const wsFocus = w?.snapshot?.liveSessions?.focusBySession
+            if (wsFocus && typeof wsFocus === 'object') {
+              for (const [sid, rec] of Object.entries(wsFocus)) {
+                const rawIds = Array.isArray(rec?.nodeIds) ? rec.nodeIds : []
+                const namespacedIds = rawIds.map(id => fedNodeId(w.workspace, id))
+                if (!merged[sid]) {
+                  merged[sid] = { ...rec, nodeIds: namespacedIds }
+                } else {
+                  merged[sid] = {
+                    ...merged[sid],
+                    nodeIds: Array.from(new Set([...(merged[sid].nodeIds || []), ...namespacedIds])),
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (!isGlobalMode && sseLiveFocusBySession && typeof sseLiveFocusBySession === 'object') {
+          return sseLiveFocusBySession
+        }
+        return merged
+      }, [isGlobalMode, globalData, snapshot?.liveSessions?.focusBySession, sseLiveFocusBySession])
+
       const sessionBindings = useMemo(
         () => computeClientSessionBindings(
           isGlobalMode ? { nodes } : snapshot,
           liveRunningSet,
           clientSessionTitles,
+          liveFocusBySession,
         ),
-        [isGlobalMode, nodes, snapshot, liveRunningSet, clientSessionTitles],
+        [isGlobalMode, nodes, snapshot, liveRunningSet, clientSessionTitles, liveFocusBySession],
       )
 
       const decisionNodes = useMemo(() => {
@@ -7818,9 +8651,12 @@ window.__ModuleLoader__.load({
           setEditTitle(d.title || '')
           setEditSummary(d.summary || '')
           setEditParentId(d.parentId || '')
+          setEditStatus(d.status || 'debt')
           setWrapTitle('')
           setWrapChildIds([d.id])
+          setWrapSearch('')
           setMergeTargetId('')
+          setArchiveConfirmId(null)
         }
       }, [selectedId, selectedEntry?.kind === 'node' ? selectedEntry.data.epoch : 0])
 
@@ -7836,7 +8672,7 @@ window.__ModuleLoader__.load({
         showToast(`会话 ID：${sessionId}`)
       }, [ctx, showToast])
 
-      const jumpToSession = useCallback((sessionId, nodeId = null) => {
+      const jumpToSession = useCallback((sessionId, nodeId = null, anchor = null) => {
         if (!sessionId) return
         openSession(sessionId)
         try {
@@ -7847,12 +8683,73 @@ window.__ModuleLoader__.load({
                 workspace: currentWs,
                 sessionId,
                 nodeId,
+                ...(anchor ? { anchor } : {}),
                 source: 'intent-tree',
               },
             }))
           }
         } catch {}
       }, [openSession, snapshot?.workspacePath, workspacePath])
+
+      const jumpToAnchor = useCallback(async (rawAnchor, {
+        nodeId = null,
+        fallbackSessionId = null,
+        quote = '',
+        callId = null,
+        createdAt = null,
+        role = '',
+      } = {}) => {
+        const baseSessionId = rawAnchor?.sessionId || fallbackSessionId || null
+        if (!isClientDispatchableSessionId(baseSessionId)) {
+          if (baseSessionId) showToast(`会话 ID：${baseSessionId}`)
+          return null
+        }
+        const initialAnchor = {
+          ...(rawAnchor && typeof rawAnchor === 'object' ? rawAnchor : {}),
+          sessionId: baseSessionId,
+          ...(quote && !rawAnchor?.excerpt ? { excerpt: quote.slice(0, 120) } : {}),
+          ...(role && !rawAnchor?.role ? { role } : {}),
+        }
+        const needsResolve = !(Number.isInteger(initialAnchor.turn) && initialAnchor.turn > 0) && !initialAnchor.callId
+        // Switch session right away for snappy responsiveness
+        openSession(baseSessionId)
+
+        let resolved = initialAnchor
+        if (needsResolve) {
+          const lookedUp = await apiResolveAnchor({
+            sessionId: baseSessionId,
+            quote,
+            callId: callId || initialAnchor.callId || null,
+            createdAt,
+            role: role || initialAnchor.role || '',
+          })
+          if (lookedUp && lookedUp.sessionId) {
+            resolved = {
+              ...initialAnchor,
+              ...lookedUp,
+              excerpt: lookedUp.excerpt || initialAnchor.excerpt,
+            }
+          }
+        }
+
+        try {
+          const currentWs = snapshot?.workspacePath || activeWorkspaceRef.current || workspacePath || ''
+          if (typeof window !== 'undefined' && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('dsh:node-tree:focus-session', {
+              detail: {
+                workspace: currentWs,
+                sessionId: resolved.sessionId,
+                nodeId,
+                anchor: resolved,
+                source: 'intent-tree',
+              },
+            }))
+          }
+        } catch {}
+
+        locateAndScrollToAnchor(resolved)
+        return resolved
+      }, [openSession, showToast, snapshot?.workspacePath, workspacePath])
 
       /* ---- Status Capsule Toggle + Smooth Camera Fly ---- */
       const handleCapsuleClick = (st) => {
@@ -7890,7 +8787,29 @@ window.__ModuleLoader__.load({
         }
       }
 
-      /* ---- Boss Actions ---- */
+      /* ---- User Actions ---- */
+      const openOrCopyDocPath = (docPath) => {
+        if (!docPath) return
+        try {
+          const opener = ctx?.uiWorkspace?.openFile || ctx?.fileViewer?.openFile
+          if (typeof opener === 'function') {
+            opener(docPath)
+            return
+          }
+          if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('dsh:file-viewer:open', { detail: { path: docPath } }))
+          }
+        } catch {}
+        try {
+          if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+            void navigator.clipboard.writeText(docPath)
+            showToast(`已复制路径：${basenameOfPath(docPath)}`)
+            return
+          }
+        } catch {}
+        showToast(docPath)
+      }
+
       const finishDecisionToast = (node, res, baseMsg, closesSelection = false) => {
         if (!res) return
         triggerFx(node.id, 'unlock')
@@ -7898,10 +8817,10 @@ window.__ModuleLoader__.load({
         const nStatus = res.notifyStatus || res.result?.notifyStatus
         const nSid = res.notifiedSessionId || res.result?.notifiedSessionId
         const notifySuffix = nStatus === 'notified'
-          ? ` · 已唤醒会话 ${nSid}`
+          ? ` · 已通知会话 ${shortSessionLabel(nSid)}`
           : nStatus === 'session_inactive'
             ? ` · ${formatNotifyStatus(nStatus)}`
-            : ' · 已同步总账'
+            : ''
         showToast(`${baseMsg}${notifySuffix}`)
         if (closesSelection) setSelectedId(null)
       }
@@ -7919,15 +8838,15 @@ window.__ModuleLoader__.load({
         )
         const nextStatus = res?.result?.nextStatus || res?.snapshot?.nodes?.find(n => n.id === node.id)?.status
         const suffix = eff === 'open'
-          ? ' · 已转开放池'
+          ? ' · 已转开放灵感'
           : eff === 'reject'
-            ? ' · 已退回重拟'
+            ? ' · 已退回调整'
             : eff === 'defer'
-              ? ' · 已暂缓阻塞'
+              ? ' · 已暂缓'
               : nextStatus === 'accepted'
-                ? ' · 裁决门已通过'
-                : ' · 已进入施工待交付'
-        finishDecisionToast(node, res, `✦ 已选定「${opt.label}」${suffix}`, eff === 'open')
+                ? ' · 已通过'
+                : ' · 已确认推进'
+        finishDecisionToast(node, res, `✦ 已选「${opt.label}」${suffix}`, eff === 'open')
       }
 
       const handleDecide = async (node, choice, rulingText = '') => {
@@ -7943,19 +8862,19 @@ window.__ModuleLoader__.load({
         )
         const nextStatus = res?.result?.nextStatus || res?.snapshot?.nodes?.find(n => n.id === node.id)?.status
         const baseMsg = choice === 'approve'
-          ? (nextStatus === 'accepted' ? '✦ 裁决门已批准通过' : '✦ 已拍板定方向（进入施工中，待交付验收）')
+          ? (nextStatus === 'accepted' ? '✦ 已通过' : '✦ 已确认方向，进入推进')
           : choice === 'revise'
-            ? '↺ 已退回重拟方案'
+            ? '↺ 已退回调整'
             : choice === 'to_open'
-              ? '✦ 已放入开放灵感池 · 下游已解锁'
-              : (nextStatus === 'accepted' ? '✦ 已记录老板裁决并放行' : '✦ 已记录老板裁决（待施工交付）')
+              ? '✦ 已转入开放灵感'
+              : (nextStatus === 'accepted' ? '✦ 已提交决定并放行' : '✦ 已提交决定')
         finishDecisionToast(node, res, baseMsg, choice === 'to_open')
       }
 
       const handlePromoteOpen = async (openItem) => {
         const res = await runMutation(
           { action: 'promote_open', openId: openItem.id },
-          `＋ 「${openItem.title}」已转入待点亮节点！`,
+          `＋ 「${openItem.title}」已转为待办节点`,
         )
         if (res?.result?.nodeId) {
           setSelectedId(res.result.nodeId)
@@ -7976,7 +8895,7 @@ window.__ModuleLoader__.load({
         )
         if (res) {
           const sid = res.result?.inspectorSessionId
-          showToast(sid ? `🐾 独立督察猫（${sid}）巡检中…` : `🐾 已创建「${node.title}」督察单（${formatInspectionStatus('pending')}）`)
+          showToast(sid ? `🐾 独立督察猫（${shortSessionLabel(sid)}）核查中…` : `🐾 已派发「${node.title}」核查任务`)
         } else {
           await loadSnapshot(snapshot?.workspacePath || workspacePath)
         }
@@ -7987,42 +8906,42 @@ window.__ModuleLoader__.load({
         const completedInsp = Array.isArray(node.inspections)
           ? [...node.inspections].reverse().find(i => i.status === 'completed' && i.reportPath)
           : null
-        if (!node.handoffPath && !completedInsp) {
-          openComposer('finish')
-          return
-        }
         const res = await runMutation(
           {
             action: 'finish',
             id: node.id,
             expectedEpoch: node.epoch,
-            reply: `老板在侧边栏确认「${node.title}」验收完工`,
+            reply: `已确认「${node.title}」完工`,
             ...(completedInsp ? { inspectionId: completedInsp.id } : {}),
             ...(node.handoffPath ? { evidence: node.handoffPath } : {}),
           },
-          `✓ 「${node.title}」已点亮已完工！`,
+          `✓ 「${node.title}」已标记完工`,
         )
         if (res) triggerFx(node.id, 'unlock')
       }
 
-      const handleStartRunning = async (node) => {
-        await runMutation(
+      const handleArchiveNode = async (node, reason = 'cancelled') => {
+        const label = reason === 'failed' ? '已标记失败并归档' : '已取消并归档'
+        const res = await runMutation(
           {
-            action: 'assign',
+            action: 'archive',
             id: node.id,
-            holder: 'worker',
-            holderLabel: 'worker 施工中',
-            status: 'running',
+            reason,
             expectedEpoch: node.epoch,
           },
-          `▶ 「${node.title}」已开工`,
+          `已归档「${node.title}」（${label}）`,
         )
+        if (res) {
+          setArchiveConfirmId(null)
+          setSelectedId(null)
+        }
       }
 
       useEffect(() => {
         setAskDecisionTargetId(null)
         setAskDecisionQuestion('')
         setAskDecisionOptionsText('')
+        setArchiveConfirmId(null)
       }, [selectedId, workspacePath])
 
       const openAskDecisionForm = (node) => {
@@ -8065,7 +8984,7 @@ window.__ModuleLoader__.load({
             ...(decisionOptions.length > 0 ? { decisionOptions } : {}),
             expectedEpoch: node.epoch,
           },
-          `🟠 「${node.title}」已提交老板拍板`,
+          `🟠 「${node.title}」已标记为待拍板`,
         )
         if (res) {
           setAskDecisionTargetId(null)
@@ -8090,7 +9009,11 @@ window.__ModuleLoader__.load({
         const isRoot = isArchiveRoot || isGlobalRoot || isWorkspaceRoot || Boolean(layout.isRootMap[hoveredId])
         const hasCollapsePill = isArchiveRoot || isWorkspaceRoot || isGlobalRoot || Boolean(!isOpen && descendantStats[hoveredId]?.hasChildren)
         const nodeBindings = !isOpen && !isArchiveRoot && !isGlobalRoot && !isWorkspaceRoot ? (sessionBindings.byNodeId[hoveredId] || []) : []
-        const hasLiveRunning = !isOpen && !isArchiveRoot && !isGlobalRoot && !isWorkspaceRoot && d.status !== 'accepted' && nodeBindings.some(b => b.isRunning)
+        const activeTurnBindings = !isOpen && !isArchiveRoot && !isGlobalRoot && !isWorkspaceRoot && d.status !== 'accepted'
+          ? nodeBindings.filter(b => b.isRunning && b.isActiveTurn !== false)
+          : []
+        const hasLiveRunning = activeTurnBindings.length > 0
+        const focusNote = activeTurnBindings.find(b => b.note)?.note || ''
         const pendingKids = !isOpen && Array.isArray(d.pendingDecisionChildren) ? d.pendingDecisionChildren : []
         const hasTopPill = !isOpen && !isArchiveRoot && !isGlobalRoot && !isWorkspaceRoot && (
           hasLiveRunning ||
@@ -8165,22 +9088,23 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsh-it-hb-top' },
             h('span', { style: { color: meta.color } },
               hasLiveRunning
-                ? '● 会话运行中'
+                ? '● 本轮处理中'
                 : (!isOpen && d.status === 'running' && d.decisionApproved
                     ? '● 施工中（已拍板）'
                     : `● ${meta.label}`),
             ),
-            h('span', { className: 'dsh-it-hb-who' }, holderText),
+            h('span', { className: 'dsh-it-hb-who' }, holderText === '待认领' ? '' : holderText),
           ),
+          focusNote && h('div', { className: 'dsh-it-hb-note', style: { color: '#0284c7', fontWeight: 600 } }, `▸ ${focusNote}`),
           pendingKids.length > 0
             ? h(React.Fragment, null,
-                h('div', { className: 'dsh-it-hb-quote', style: { fontWeight: 700 } }, `📋 下有 ${pendingKids.length} 项子决策待拍板`),
-                h('div', { className: 'dsh-it-hb-note' }, `${pendingKids[0].title}：${pendingKids[0].decisionQuestion || '点击汇总并一键跳转'}`),
+                h('div', { className: 'dsh-it-hb-quote', style: { fontWeight: 700 } }, `📋 下有 ${pendingKids.length} 项待拍板`),
+                h('div', { className: 'dsh-it-hb-note' }, `${pendingKids[0].title}：${pendingKids[0].decisionQuestion || '点击查看并拍板'}`),
               )
             : !isOpen && d.status === 'needs_decision'
               ? h(React.Fragment, null,
                   h('div', { className: 'dsh-it-hb-quote', style: { fontWeight: 700 } }, `❓ ${decisionQ || d.summary || d.title}`),
-                  h('div', { className: 'dsh-it-hb-note' }, optCount > 0 ? `含 ${optCount} 个备选方案 · 点击直接拍板` : '点击展开拍板卡片'),
+                  h('div', { className: 'dsh-it-hb-note' }, optCount > 0 ? `含 ${optCount} 个方案 · 点击拍板` : '点击展开拍板'),
                 )
               : h(React.Fragment, null,
                   d.userQuote && h('div', { className: 'dsh-it-hb-quote' }, `「${d.userQuote}」`),
@@ -8189,10 +9113,10 @@ window.__ModuleLoader__.load({
           nodeBindings.length > 0 && h('div', { className: 'dsh-it-hb-sessions' },
             ...nodeBindings.slice(0, 3).map((b) => h('span', {
               key: b.sessionId,
-              className: `dsh-it-hb-sess-chip${b.isRunning ? ' is-running' : ''}`,
+              className: `dsh-it-hb-sess-chip${b.isRunning && b.isActiveTurn !== false ? ' is-running' : ''}`,
             },
-              h('i', { className: `dsh-it-live-dot${b.isRunning ? '' : ' is-idle'}` }),
-              `${formatBindingRoleZh(b.role)} · ${b.title || b.sessionId}`,
+              h('i', { className: `dsh-it-live-dot${b.isRunning && b.isActiveTurn !== false ? '' : ' is-idle'}` }),
+              `${formatBindingRoleZh(b.role)} · ${b.title || shortSessionLabel(b.sessionId)}`,
             )),
             nodeBindings.length > 3 && h('span', { className: 'dsh-it-hb-sess-chip' }, `+${nodeBindings.length - 3}`),
           ),
@@ -8717,7 +9641,7 @@ window.__ModuleLoader__.load({
                   'aria-label': '关闭抽屉',
                 }, '×'),
               ),
-              h('p', { className: 'dsh-it-summary' }, d.summary || '在画布中默认收起为单个特殊根节点，展开后直接生长出归档子树，与 Agent 视野 1:1 同构。'),
+              h('p', { className: 'dsh-it-summary' }, d.summary || '默认收起为单个归档根，点击可在画布中展开查看。'),
               h('div', { style: { fontSize: '10.5px', color: 'var(--it-text-muted)' } }, formatRuleMatchSummary(rule)),
               h('div', { className: 'dsh-it-btn-row' },
                 h('button', {
@@ -8826,7 +9750,60 @@ window.__ModuleLoader__.load({
           ? d.inspections[d.inspections.length - 1]
           : null
         const drawerBindings = !isOpen ? (sessionBindings.byNodeId[d.id] || []) : []
-        const drawerHolderText = formatNodeHolderDisplay(d, { isOpen, isArchiveRoot: false })
+        const activeDrawerBindings = drawerBindings.filter(b => b.isRunning && b.isActiveTurn !== false)
+        const otherDrawerBindings = drawerBindings.filter(b => !(b.isRunning && b.isActiveTurn !== false))
+        const drawerHolderRaw = formatNodeHolderDisplay(d, { isOpen, isArchiveRoot: false })
+        const showDrawerHolder = Boolean(
+          drawerHolderRaw &&
+          drawerHolderRaw !== '待认领' &&
+          drawerHolderRaw !== '开放灵感' &&
+          drawerHolderRaw !== meta.label &&
+          !isClientDispatchableSessionId(drawerHolderRaw),
+        )
+        const summaryBody = isOpen ? (d.text || '') : (d.summary || '')
+        const isLongSummary = summaryBody.length > 160 || summaryBody.split('\n').length > 4
+        const isSummaryExpanded = summaryExpandedId === d.id
+        const docPaths = !isOpen
+          ? extractDocPathsFromText(summaryBody, d.handoffPath ? [d.handoffPath] : [])
+          : (d.path ? [d.path] : [])
+        const wrapSearchLower = wrapSearch.trim().toLowerCase()
+        const filteredWrapNodes = wrapSearchLower
+          ? nodes.filter(n => (n.title || '').toLowerCase().includes(wrapSearchLower) || wrapChildIds.includes(n.id))
+          : nodes
+        const showAllChildren = childrenExpandedId === d.id
+        const visibleDownstream = showAllChildren ? downstream : downstream.slice(0, 6)
+        const hiddenDownstreamCount = Math.max(0, downstream.length - visibleDownstream.length)
+        const originSessionId = d.originAnchor?.sessionId || d.originSession || null
+        const canJumpOrigin = isClientDispatchableSessionId(originSessionId)
+        const originAnchorObj = d.originAnchor || (canJumpOrigin ? { sessionId: originSessionId, role: 'tool' } : null)
+        const primaryQuoteSessionId = d.userQuoteAnchor?.sessionId || originSessionId || null
+        const canJumpPrimaryQuote = isClientDispatchableSessionId(primaryQuoteSessionId)
+        const primaryQuoteAnchorObj = d.userQuoteAnchor || (canJumpPrimaryQuote ? { sessionId: primaryQuoteSessionId, role: 'user', excerpt: d.userQuote } : null)
+        const primaryQuoteSegments = splitCompositeQuotes(d.userQuote || '')
+        const mergedQuoteEntries = !isOpen
+          ? (Array.isArray(d.mergedQuoteLinks) && d.mergedQuoteLinks.length > 0
+              ? d.mergedQuoteLinks
+              : (Array.isArray(d.mergedQuotes) ? d.mergedQuotes.map(q => ({ quote: q, anchor: null })) : []))
+          : []
+        const hasStatusChange = !isOpen && Boolean(d.statusChangedAction && d.statusChangedAt)
+        const statusAnchorObj = d.statusAnchor || null
+        const statusSessionId = statusAnchorObj?.sessionId || (isClientDispatchableSessionId(d.statusChangedBy) ? d.statusChangedBy : null)
+        const canJumpStatus = hasStatusChange && isClientDispatchableSessionId(statusSessionId)
+        const statusActionPrefix = formatStatusActionPrefix(d.statusChangedAction, d.status)
+        const statusJumpBadge = (() => {
+          if (!canJumpStatus) return ''
+          const cross = Boolean(statusSessionId && originSessionId && statusSessionId !== originSessionId)
+          const turn = Number.isInteger(statusAnchorObj?.turn) && statusAnchorObj.turn > 0 ? statusAnchorObj.turn : null
+          if (cross && turn) return `${statusActionPrefix} ${shortSessionLabel(statusSessionId)}·T${turn} ↗`
+          if (cross) return `${statusActionPrefix} ${shortSessionLabel(statusSessionId)} ↗`
+          if (turn) return `${statusActionPrefix} T${turn} ↗`
+          return `${statusActionPrefix}原会话 ↗`
+        })()
+        const isStatusWebUiOnly = hasStatusChange && !canJumpStatus && (
+          d.statusChangedRole === 'user' || d.statusChangedBy === 'boss' || d.statusChangedBy === 'user'
+        )
+        const showStatusInCompletedBox = hasStatusChange && (d.status === 'accepted' || d.statusChangedAction === 'finished') && Boolean(d.reply || evidenceText)
+        const statusHistoryList = !isOpen && Array.isArray(d.statusHistory) ? d.statusHistory : []
 
         return h('section', {
           className: 'dsh-it-drawer',
@@ -8837,18 +9814,21 @@ window.__ModuleLoader__.load({
         },
           h('div', { className: 'dsh-it-drawer-scroll', onWheel: (e) => e.stopPropagation() },
             conflictError && h('div', { className: 'dsh-it-conflict', role: 'alert', 'data-testid': 'intent-tree-conflict' },
-              h('strong', null, '⚠ 发现账本版本冲突（已阻止静默覆盖）'),
+              h('strong', null, '⚠ 内容已在别处更新'),
               h('div', null, conflictError.message),
               h('button', {
                 type: 'button',
                 className: 'dsh-it-act-btn primary-amber',
                 onClick: () => loadSnapshot(workspacePath),
-              }, '↻ 拉取最新版本并重试'),
+              }, '↻ 刷新后重试'),
             ),
 
             h('div', { className: 'dsh-it-drawer-head' },
               h('div', { className: 'dsh-it-drawer-title-wrap' },
-                h('div', { className: 'dsh-it-drawer-icon', style: { color: meta.color, borderColor: meta.color } },
+                h('div', {
+                  className: `dsh-it-drawer-icon${activeDrawerBindings.length > 0 ? ' is-live-running' : ''}`,
+                  style: { color: meta.color, borderColor: meta.color },
+                },
                   h(Glyph, { name: resolveNodeGlyph(d, isOpen), size: 18 }),
                 ),
                 h('div', null,
@@ -8862,9 +9842,38 @@ window.__ModuleLoader__.load({
                       style: { padding: '1px 6px', fontSize: '10px' },
                       onClick: () => drillIntoWorkspace(d.workspacePath),
                     }, `${d.workspaceName || basenameOfPath(d.workspacePath)} ↗`),
-                    h('span', { style: { fontSize: '10.5px', color: 'var(--it-text-muted)' } },
-                      drawerHolderText,
+                    showDrawerHolder && h('span', { style: { fontSize: '10.5px', color: 'var(--it-text-muted)' } },
+                      drawerHolderRaw,
                     ),
+                    canJumpOrigin && h('button', {
+                      type: 'button',
+                      className: 'dsh-it-jump-link',
+                      'data-testid': 'btn-jump-origin',
+                      title: formatAnchorTooltip(originAnchorObj, originSessionId),
+                      onClick: () => jumpToAnchor(originAnchorObj, {
+                        nodeId: d.id,
+                        fallbackSessionId: originSessionId,
+                        createdAt: d.createdAt,
+                        role: originAnchorObj?.role || 'tool',
+                      }),
+                    }, originAnchorObj?.turn ? `创建于 T${originAnchorObj.turn} ↗` : '原会话 ↗'),
+                    !showStatusInCompletedBox && canJumpStatus && h('button', {
+                      type: 'button',
+                      className: 'dsh-it-jump-link',
+                      'data-testid': 'btn-jump-status',
+                      title: formatAnchorTooltip(statusAnchorObj, statusSessionId),
+                      onClick: () => jumpToAnchor(statusAnchorObj, {
+                        nodeId: d.id,
+                        fallbackSessionId: statusSessionId,
+                        createdAt: d.statusChangedAt,
+                        role: statusAnchorObj?.role || 'tool',
+                      }),
+                    }, statusJumpBadge),
+                    !showStatusInCompletedBox && isStatusWebUiOnly && h('span', {
+                      className: 'dsh-it-history-webui',
+                      'data-testid': 'status-origin-webui',
+                      title: `${statusActionPrefix}页面操作 · ${formatShortTimestamp(d.statusChangedAt)}`,
+                    }, `${statusActionPrefix}页面`),
                   ),
                 ),
               ),
@@ -8881,34 +9890,71 @@ window.__ModuleLoader__.load({
               'data-testid': 'node-bound-sessions',
             },
               h('div', { className: 'dsh-it-bound-sessions-head' },
-                h('span', null, `关联会话（${drawerBindings.length}）`),
-                drawerBindings.some(b => b.isRunning) && h('span', { style: { color: '#0284c7' } }, '● 实时运行中'),
+                h('span', null, activeDrawerBindings.length > 0 ? `本轮正在处理（${activeDrawerBindings.length}）` : `关联会话（${drawerBindings.length}）`),
+                activeDrawerBindings.length > 0 && h('span', { style: { color: '#0284c7', display: 'inline-flex', alignItems: 'center', gap: '4px' } },
+                  h('i', { className: 'dsh-it-mini-spin' }),
+                  '本轮推进中',
+                ),
+              ),
+              activeDrawerBindings.some(b => b.note) && h('div', { className: 'dsh-it-focus-note' },
+                activeDrawerBindings.find(b => b.note)?.note,
               ),
               h('div', { className: 'dsh-it-bound-sess-list' },
-                ...drawerBindings.map((b) => h('button', {
-                  key: b.sessionId,
-                  type: 'button',
-                  className: `dsh-it-bound-sess-btn${b.isRunning ? ' is-running' : ''}`,
-                  'data-testid': `btn-jump-session-${b.sessionId}`,
-                  'data-session-running': b.isRunning ? 'true' : 'false',
-                  title: `跳转到会话 ${b.sessionId}`,
-                  onClick: () => jumpToSession(b.sessionId, d.id),
-                },
-                  h('i', { className: `dsh-it-live-dot${b.isRunning ? '' : ' is-idle'}` }),
-                  h('span', { className: 'dsh-it-bound-sess-role' }, formatBindingRoleZh(b.role)),
-                  h('span', null, b.title || b.sessionId),
-                  h('span', null, '↗'),
-                )),
+                ...[...activeDrawerBindings, ...otherDrawerBindings].map((b) => {
+                  const isLiveActive = Boolean(b.isRunning && b.isActiveTurn !== false)
+                  return h('button', {
+                    key: b.sessionId,
+                    type: 'button',
+                    className: `dsh-it-bound-sess-btn${isLiveActive ? ' is-running' : ''}`,
+                    'data-testid': `btn-jump-session-${b.sessionId}`,
+                    'data-session-running': isLiveActive ? 'true' : 'false',
+                    title: `跳转到会话 ${b.sessionId}`,
+                    onClick: () => jumpToSession(b.sessionId, d.id),
+                  },
+                    h('i', { className: `dsh-it-live-dot${isLiveActive ? '' : ' is-idle'}` }),
+                    h('span', { className: 'dsh-it-bound-sess-role' }, formatBindingRoleZh(b.role)),
+                    h('span', null, b.title || shortSessionLabel(b.sessionId)),
+                    h('span', null, '↗'),
+                  )
+                }),
               ),
+              (() => {
+                const rawTraj = !isGlobalMode ? (snapshot?.sessionBindings?.trajectoryByNodeId?.[d.id] || []) : []
+                if (!Array.isArray(rawTraj) || rawTraj.length === 0) return null
+                return h('div', { className: 'dsh-it-traj-list', 'data-testid': 'node-trajectory-list' },
+                  ...rawTraj.slice(0, 6).map((tr, idx) => {
+                    const sessTitle = clientSessionTitles[tr.sid] || shortSessionLabel(tr.sid)
+                    const turnLabel = tr.kind === 'touch'
+                      ? `T${tr.startTurn} · ${tr.action || 'touch'}`
+                      : (tr.open
+                          ? `T${tr.startTurn}–T${tr.lastTurn || tr.startTurn}${tr.isRunning ? ' · 运行中' : ''}`
+                          : (tr.endTurn && tr.endTurn !== tr.startTurn ? `T${tr.startTurn}–T${tr.endTurn}` : `T${tr.startTurn}`))
+                    const suffix = tr.finishTurn ? ` ✓T${tr.finishTurn}` : (tr.claimOnly && tr.isRunning ? ' · 已声明' : '')
+                    return h('button', {
+                      key: `${tr.sid}-${tr.startTurn}-${idx}`,
+                      type: 'button',
+                      className: `dsh-it-traj-row${tr.isRunning ? ' is-running' : ''}`,
+                      title: `跳转到 ${tr.sid} 第 ${tr.startTurn} 轮`,
+                      onClick: () => jumpToSession(tr.sid, d.id, { sessionId: tr.sid, turn: tr.startTurn }),
+                    },
+                      h('span', { className: 'dsh-it-traj-main' },
+                        h('i', { className: `dsh-it-live-dot${tr.isRunning ? '' : ' is-idle'}` }),
+                        h('span', null, sessTitle),
+                      ),
+                      h('span', { className: 'dsh-it-traj-turns' }, `${turnLabel}${suffix} ↗`),
+                    )
+                  }),
+                )
+              })(),
             ),
 
-            // Top-of-Drawer Parent Aggregation Card (root summarizes & jumps only)
+            // Top-of-Drawer Parent Aggregation Card
             !isOpen && pendingKids.length > 0 && h('div', {
               className: 'dsh-it-pending-children-card',
               'data-testid': 'pending-decision-children-card',
             },
               h('div', { className: 'dsh-it-pending-children-title' },
-                `📋 下有 ${pendingKids.length} 项子决策待拍板（根仅汇总与跳转）`,
+                `📋 下有 ${pendingKids.length} 项待拍板`,
               ),
               h('div', { className: 'dsh-it-pending-children-list' },
                 ...pendingKids.map(kid => h('div', {
@@ -8918,7 +9964,7 @@ window.__ModuleLoader__.load({
                 },
                   h('div', { className: 'dsh-it-pending-child-info' },
                     h('div', { className: 'dsh-it-pending-child-name' }, kid.title),
-                    h('div', { className: 'dsh-it-pending-child-q' }, kid.decisionQuestion || '点击前往查看具体分歧并拍板'),
+                    h('div', { className: 'dsh-it-pending-child-q' }, kid.decisionQuestion || '点击查看详情并拍板'),
                   ),
                   h('button', {
                     type: 'button',
@@ -8940,14 +9986,14 @@ window.__ModuleLoader__.load({
               const options = Array.isArray(d.decisionOptions) ? d.decisionOptions : []
               return h('div', { className: 'dsh-it-decision-focus', 'data-testid': 'decision-focus-card' },
                 h('div', { className: 'dsh-it-decision-focus-head' },
-                  h('span', { className: 'dsh-it-decision-focus-tag' }, '❓ 需要你拍板'),
-                  h('span', { className: 'dsh-it-decision-focus-sub' }, options.length > 0 ? '点选即落盘并同步' : '直接拍板或退回重拟'),
+                  h('span', { className: 'dsh-it-decision-focus-tag' }, '❓ 待拍板'),
+                  h('span', { className: 'dsh-it-decision-focus-sub' }, options.length > 0 ? '点选即生效' : '可直接批准或写一句决定'),
                 ),
                 h('p', { className: 'dsh-it-decision-q', 'data-testid': 'decision-question-text' },
                   decisionQ || d.summary || d.title,
                 ),
                 !decisionQ && h('p', { className: 'dsh-it-decision-fallback-hint', 'data-testid': 'decision-fallback-hint' },
-                  '（未附分歧说明，可直接批准按此推进、退回重拟或写一句决定）',
+                  '可直接批准推进、退回调整，或写一句决定',
                 ),
                 options.length > 0
                   ? h('div', { className: 'dsh-it-opt-list', 'data-testid': 'decision-options-list' },
@@ -8979,14 +10025,14 @@ window.__ModuleLoader__.load({
                         disabled: busy,
                         'data-testid': 'btn-decide-approve',
                         onClick: () => handleDecide(d, 'approve'),
-                      }, '✓ 批准按此推进'),
+                      }, '✓ 批准推进'),
                       h('button', {
                         type: 'button',
                         className: 'dsh-it-act-btn secondary-solid',
                         disabled: busy,
                         'data-testid': 'btn-decide-revise',
                         onClick: () => handleDecide(d, 'revise'),
-                      }, '↺ 退回重拟方案'),
+                      }, '↺ 退回调整'),
                     ),
                 h('div', { className: 'dsh-it-decision-aux' },
                   h('div', { className: 'dsh-it-btn-row' },
@@ -8996,14 +10042,14 @@ window.__ModuleLoader__.load({
                       disabled: busy,
                       'data-testid': 'btn-decide-to-open',
                       onClick: () => handleDecide(d, 'to_open'),
-                    }, '☁ 丢进开放池'),
+                    }, '☁ 转成开放灵感'),
                   ),
                   h('div', { className: 'dsh-it-btn-row' },
                     h('input', {
                       type: 'text',
                       className: 'dsh-it-input',
                       style: { flex: 1 },
-                      placeholder: '或写一句自定义拍板意见…',
+                      placeholder: '或写一句自定义决定…',
                       value: customRuling,
                       onChange: e => setCustomRuling(e.target.value),
                     }),
@@ -9014,16 +10060,16 @@ window.__ModuleLoader__.load({
                       disabled: busy || !customRuling.trim(),
                       'data-testid': 'btn-decide-custom',
                       onClick: () => handleDecide(d, 'custom', customRuling.trim()),
-                    }, '落盘裁决'),
+                    }, '提交决定'),
                   ),
                 ),
               )
             })(),
 
-            // Clear Approved-but-Running Banner (natural Chinese notify status!)
+            // Clear Approved-but-Running Banner
             isApprovedRunning && h('div', { className: 'dsh-it-approved-running', 'data-testid': 'decision-approved-banner' },
               h('div', { className: 'dsh-it-approved-running-head' },
-                h('span', null, '✓ 老板已拍板（待施工交付）'),
+                h('span', null, '✓ 已拍板 · 推进中'),
                 decisionRec?.timestamp && h('span', { className: 'dsh-it-approved-running-time' }, decisionRec.timestamp.slice(0, 16).replace('T', ' ')),
               ),
               decisionRec && h('div', null,
@@ -9034,43 +10080,125 @@ window.__ModuleLoader__.load({
                 style: { fontSize: '10.5px', opacity: 0.88, display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' },
               },
                 h('span', null,
-                  `${decisionRec.notifyStatus === 'notified' ? '✓ ' : decisionRec.notifyStatus === 'session_inactive' ? '⚠ ' : '· '}${formatNotifyStatus(decisionRec.notifyStatus)}`,
+                  `${decisionRec.notifyStatus === 'notified' ? '✓ ' : decisionRec.notifyStatus === 'session_inactive' ? '· ' : '· '}${formatNotifyStatus(decisionRec.notifyStatus)}`,
                 ),
                 decisionRec.notifiedSessionId && h('button', {
                   type: 'button',
                   className: 'dsh-it-causal-chip',
                   onClick: () => openSession(decisionRec.notifiedSessionId),
-                }, `查看会话 ${decisionRec.notifiedSessionId} ↗`),
+                }, `查看会话 ${shortSessionLabel(decisionRec.notifiedSessionId)} ↗`),
               ),
             ),
 
-            h('p', { className: 'dsh-it-summary' }, isOpen ? d.text : (d.summary || '暂无补充说明')),
-
-            d.userQuote && h('div', { className: 'dsh-it-quote' },
-              h('span', { className: 'dsh-it-quote-label' }, '老板原话（不可篡改）'),
-              `「${d.userQuote}」`,
+            h('div', { className: 'dsh-it-summary-wrap' },
+              h('p', {
+                className: `dsh-it-summary${isLongSummary && !isSummaryExpanded ? ' is-clamped' : ''}`,
+                'data-testid': 'node-summary-text',
+              }, summaryBody || '暂无说明'),
+              isLongSummary && h('button', {
+                type: 'button',
+                className: 'dsh-it-summary-toggle',
+                'data-testid': 'btn-toggle-summary',
+                onClick: () => setSummaryExpandedId(prev => (prev === d.id ? null : d.id)),
+              }, isSummaryExpanded ? '收起说明 ▴' : '展开全文 ▾'),
+              docPaths.length > 0 && h('div', { className: 'dsh-it-doc-links', 'data-testid': 'node-doc-links' },
+                ...docPaths.map((p) => h('button', {
+                  key: p,
+                  type: 'button',
+                  className: 'dsh-it-doc-chip',
+                  title: p,
+                  onClick: () => openOrCopyDocPath(p),
+                }, `📄 ${basenameOfPath(p)}`)),
+              ),
             ),
 
-            !isOpen && Array.isArray(d.mergedQuotes) && d.mergedQuotes.length > 0 && h('div', { className: 'dsh-it-quote' },
-              h('span', { className: 'dsh-it-quote-label' }, `合并保留原话（${d.mergedQuotes.length}）`),
-              ...d.mergedQuotes.map((q, idx) => h('div', { key: idx, style: { marginTop: idx > 0 ? '3px' : 0 } }, `「${q}」`)),
+            d.userQuote && h('div', { className: 'dsh-it-quote', 'data-testid': 'node-user-quote' },
+              h('div', { className: 'dsh-it-quote-head' },
+                h('span', { className: 'dsh-it-quote-label' }, '原话'),
+                canJumpPrimaryQuote && primaryQuoteSegments.length <= 1 && h('button', {
+                  type: 'button',
+                  className: 'dsh-it-jump-link',
+                  'data-testid': 'btn-jump-user-quote',
+                  title: formatAnchorTooltip(primaryQuoteAnchorObj, primaryQuoteSessionId),
+                  onClick: () => jumpToAnchor(primaryQuoteAnchorObj, {
+                    nodeId: d.id,
+                    fallbackSessionId: primaryQuoteSessionId,
+                    quote: d.userQuote,
+                    createdAt: d.createdAt,
+                    role: 'user',
+                  }),
+                }, formatAnchorJumpLabel(primaryQuoteAnchorObj, { fallbackLabel: '定位原话', originSessionId })),
+              ),
+              primaryQuoteSegments.length > 1
+                ? h('div', { className: 'dsh-it-quote-list' },
+                    ...primaryQuoteSegments.map((seg, idx) => h('div', { key: idx, className: 'dsh-it-quote-row' },
+                      h('span', { className: 'dsh-it-quote-text' }, `「${seg}」`),
+                      canJumpPrimaryQuote && h('button', {
+                        type: 'button',
+                        className: 'dsh-it-jump-link',
+                        'data-testid': `btn-jump-user-quote-${idx}`,
+                        title: `跳转到原话位置（会话 ${primaryQuoteSessionId}）`,
+                        onClick: () => jumpToAnchor(
+                          { sessionId: primaryQuoteSessionId, role: 'user', excerpt: seg },
+                          {
+                            nodeId: d.id,
+                            fallbackSessionId: primaryQuoteSessionId,
+                            quote: seg,
+                            createdAt: d.createdAt,
+                            role: 'user',
+                          },
+                        ),
+                      }, '定位 ↗'),
+                    )),
+                  )
+                : `「${d.userQuote}」`,
+            ),
+
+            !isOpen && mergedQuoteEntries.length > 0 && h('div', { className: 'dsh-it-quote', 'data-testid': 'node-merged-quotes' },
+              h('div', { className: 'dsh-it-quote-head' },
+                h('span', { className: 'dsh-it-quote-label' }, `关联原话（${mergedQuoteEntries.length}）`),
+              ),
+              h('div', { className: 'dsh-it-quote-list' },
+                ...mergedQuoteEntries.map((entry, idx) => {
+                  const qText = typeof entry === 'string' ? entry : (entry?.quote || '')
+                  const qAnchor = typeof entry === 'object' && entry?.anchor ? entry.anchor : null
+                  const qSessionId = qAnchor?.sessionId || originSessionId || null
+                  const canJumpQ = isClientDispatchableSessionId(qSessionId)
+                  return h('div', { key: idx, className: 'dsh-it-quote-row' },
+                    h('span', { className: 'dsh-it-quote-text' }, `「${qText}」`),
+                    canJumpQ && h('button', {
+                      type: 'button',
+                      className: 'dsh-it-jump-link',
+                      'data-testid': `btn-jump-merged-quote-${idx}`,
+                      title: formatAnchorTooltip(qAnchor, qSessionId),
+                      onClick: () => jumpToAnchor(qAnchor || { sessionId: qSessionId, role: 'user', excerpt: qText }, {
+                        nodeId: d.id,
+                        fallbackSessionId: qSessionId,
+                        quote: qText,
+                        createdAt: d.createdAt,
+                        role: 'user',
+                      }),
+                    }, formatAnchorJumpLabel(qAnchor, { fallbackLabel: '定位', originSessionId })),
+                  )
+                }),
+              ),
             ),
 
             !isOpen && !isApprovedRunning && decisionRec && h('div', { className: 'dsh-it-cat-report', 'data-testid': 'decision-record' },
-              h('strong', null, '已落盘老板裁决：'),
+              h('strong', null, '已决定：'),
               decisionRec.optionLabel ? `【${decisionRec.optionLabel}】` : '',
               decisionRec.ruling,
               decisionRec.notifyStatus && h('div', {
                 style: { marginTop: '4px', fontSize: '10.5px', opacity: 0.88, display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' },
               },
                 h('span', null,
-                  `${decisionRec.notifyStatus === 'notified' ? '✓ ' : decisionRec.notifyStatus === 'session_inactive' ? '⚠ ' : '· '}${formatNotifyStatus(decisionRec.notifyStatus)}`,
+                  `${decisionRec.notifyStatus === 'notified' ? '✓ ' : '· '}${formatNotifyStatus(decisionRec.notifyStatus)}`,
                 ),
                 decisionRec.notifiedSessionId && h('button', {
                   type: 'button',
                   className: 'dsh-it-causal-chip',
                   onClick: () => openSession(decisionRec.notifiedSessionId),
-                }, `查看会话 ${decisionRec.notifiedSessionId} ↗`),
+                }, `查看会话 ${shortSessionLabel(decisionRec.notifiedSessionId)} ↗`),
               ),
             ),
 
@@ -9084,11 +10212,43 @@ window.__ModuleLoader__.load({
               'data-testid': 'node-completion-evidence',
             },
               d.reply && h(React.Fragment, null,
-                h('span', { className: 'dsh-it-completed-box-label' }, '✓ 验收结论'),
+                h('div', { className: 'dsh-it-quote-head' },
+                  h('span', { className: 'dsh-it-completed-box-label' }, '✓ 完工说明'),
+                  showStatusInCompletedBox && canJumpStatus && h('button', {
+                    type: 'button',
+                    className: 'dsh-it-jump-link',
+                    'data-testid': 'btn-jump-status',
+                    title: formatAnchorTooltip(statusAnchorObj, statusSessionId),
+                    onClick: () => jumpToAnchor(statusAnchorObj, {
+                      nodeId: d.id,
+                      fallbackSessionId: statusSessionId,
+                      createdAt: d.statusChangedAt,
+                      role: statusAnchorObj?.role || 'tool',
+                    }),
+                  }, statusJumpBadge),
+                  showStatusInCompletedBox && isStatusWebUiOnly && h('span', {
+                    className: 'dsh-it-history-webui',
+                    'data-testid': 'status-origin-webui',
+                  }, `${statusActionPrefix}页面`),
+                ),
                 h('div', null, d.reply),
               ),
               evidenceText && h(React.Fragment, null,
-                h('span', { className: 'dsh-it-completed-box-label' }, '📄 落盘证据'),
+                h('div', { className: 'dsh-it-quote-head' },
+                  h('span', { className: 'dsh-it-completed-box-label' }, '📄 验收记录'),
+                  !d.reply && showStatusInCompletedBox && canJumpStatus && h('button', {
+                    type: 'button',
+                    className: 'dsh-it-jump-link',
+                    'data-testid': 'btn-jump-status',
+                    title: formatAnchorTooltip(statusAnchorObj, statusSessionId),
+                    onClick: () => jumpToAnchor(statusAnchorObj, {
+                      nodeId: d.id,
+                      fallbackSessionId: statusSessionId,
+                      createdAt: d.statusChangedAt,
+                      role: statusAnchorObj?.role || 'tool',
+                    }),
+                  }, statusJumpBadge),
+                ),
                 h('div', { className: 'dsh-it-completed-evidence' }, evidenceText),
               ),
             ),
@@ -9097,7 +10257,7 @@ window.__ModuleLoader__.load({
               className: 'dsh-it-accepted-refs',
               'data-testid': 'accepted-ref-chips',
             },
-              h('span', { className: 'dsh-it-accepted-refs-label' }, `参考已完工地基（${acceptedReferences.length}）`),
+              h('span', { className: 'dsh-it-accepted-refs-label' }, `关联已完成项（${acceptedReferences.length}）`),
               h('div', { className: 'dsh-it-accepted-ref-list' },
                 ...acceptedReferences.map(({ node: refNode }) => {
                   const refTip = [refNode.reply || refNode.summary || '', formatEvidenceList(refNode)].filter(Boolean).join(' · ')
@@ -9106,68 +10266,95 @@ window.__ModuleLoader__.load({
                     type: 'button',
                     className: 'dsh-it-accepted-ref-chip',
                     'data-testid': `accepted-ref-chip-${refNode.id}`,
-                    title: refTip || `查看已完工节点「${refNode.title}」（保持已完工状态不变）`,
+                    title: refTip || `查看已完成节点「${refNode.title}」`,
                     onClick: () => {
                       setSelectedId(refNode.id)
                       if (layout.positions[refNode.id]) {
                         focusNodeById(refNode.id, true)
                       }
                     },
-                  }, `📎 参考已完工：${refNode.title}`)
+                  }, `📎 ${refNode.title}`)
                 }),
               ),
             ),
 
-            (upstream.length > 0 || downstream.length > 0 || relatedPeers.length > 0) && h('div', { className: 'dsh-it-causal' },
-              ...upstream.map(({ edge, item }) => h('button', {
-                key: `u-${edge.id}`,
-                type: 'button',
-                className: 'dsh-it-causal-chip',
-                onClick: () => {
-                  setSelectedId(item.data.id)
-                  if (layout.positions[item.data.id]) focusNodeById(item.data.id, true)
-                },
-              }, `↑ ${edge.kind === 'dep' ? '前置解锁' : '归属自'}：${item.data.title}`)),
-              ...downstream.map(({ edge, item }) => h('button', {
-                key: `d-${edge.id}`,
-                type: 'button',
-                className: 'dsh-it-causal-chip',
-                onClick: () => {
-                  setSelectedId(item.data.id)
-                  if (layout.positions[item.data.id]) focusNodeById(item.data.id, true)
-                },
-              }, `↓ ${edge.kind === 'dep' ? '解锁下游' : (item.kind === 'open' ? '延伸灵感' : '下属')}：${item.data.title}`)),
-              ...relatedPeers.map(({ edge, item }) => h('button', {
-                key: `r-${edge.id}`,
-                type: 'button',
-                className: 'dsh-it-causal-chip',
-                onClick: () => {
-                  setSelectedId(item.data.id)
-                  if (layout.positions[item.data.id]) focusNodeById(item.data.id, true)
-                },
-              }, `↔ 关联：${item.data.title}`)),
+            (upstream.length > 0 || downstream.length > 0 || relatedPeers.length > 0) && h('div', { className: 'dsh-it-causal-section' },
+              downstream.length > 0 && h('div', { className: 'dsh-it-causal-head' },
+                h('span', null, `关联与子项（${upstream.length + downstream.length + relatedPeers.length}）`),
+                hiddenDownstreamCount > 0 && h('button', {
+                  type: 'button',
+                  className: 'dsh-it-summary-toggle',
+                  onClick: () => setChildrenExpandedId(d.id),
+                }, `展开全部 +${hiddenDownstreamCount}`),
+                showAllChildren && downstream.length > 6 && h('button', {
+                  type: 'button',
+                  className: 'dsh-it-summary-toggle',
+                  onClick: () => setChildrenExpandedId(null),
+                }, '收起'),
+              ),
+              h('div', { className: 'dsh-it-causal' },
+                ...upstream.map(({ edge, item }) => {
+                  const dotColor = STATUS_META[item.kind === 'open' ? 'open' : (layout.visualStatus[item.data.id] || item.data.status)]?.color || '#94a3b8'
+                  return h('button', {
+                    key: `u-${edge.id}`,
+                    type: 'button',
+                    className: 'dsh-it-causal-chip',
+                    onClick: () => {
+                      setSelectedId(item.data.id)
+                      if (layout.positions[item.data.id]) focusNodeById(item.data.id, true)
+                    },
+                  },
+                    h('i', { className: 'dsh-it-causal-dot', style: { background: dotColor } }),
+                    `↑ ${edge.kind === 'dep' ? '前置' : '上级'}：${item.data.title}`,
+                  )
+                }),
+                ...visibleDownstream.map(({ edge, item }) => {
+                  const dotColor = STATUS_META[item.kind === 'open' ? 'open' : (layout.visualStatus[item.data.id] || item.data.status)]?.color || '#94a3b8'
+                  return h('button', {
+                    key: `d-${edge.id}`,
+                    type: 'button',
+                    className: 'dsh-it-causal-chip',
+                    onClick: () => {
+                      setSelectedId(item.data.id)
+                      if (layout.positions[item.data.id]) focusNodeById(item.data.id, true)
+                    },
+                  },
+                    h('i', { className: 'dsh-it-causal-dot', style: { background: dotColor } }),
+                    `${edge.kind === 'dep' ? '→ 下游：' : (item.kind === 'open' ? '☁ ' : '')}${item.data.title}`,
+                  )
+                }),
+                ...relatedPeers.map(({ edge, item }) => {
+                  const dotColor = STATUS_META[item.kind === 'open' ? 'open' : (layout.visualStatus[item.data.id] || item.data.status)]?.color || '#94a3b8'
+                  return h('button', {
+                    key: `r-${edge.id}`,
+                    type: 'button',
+                    className: 'dsh-it-causal-chip',
+                    onClick: () => {
+                      setSelectedId(item.data.id)
+                      if (layout.positions[item.data.id]) focusNodeById(item.data.id, true)
+                    },
+                  },
+                    h('i', { className: 'dsh-it-causal-dot', style: { background: dotColor } }),
+                    `↔ ${item.data.title}`,
+                  )
+                }),
+              ),
             ),
 
-            // Boss-first contextual actions
+            // Contextual user actions
             isOpen
               ? h('div', { className: 'dsh-it-actions' },
-                  h('div', { className: 'dsh-it-action-label' }, '开放灵感处置（默认不强行收束）'),
                   h('div', { className: 'dsh-it-btn-row' },
-                    h('button', {
-                      type: 'button',
-                      className: 'dsh-it-act-btn soft-ghost',
-                      onClick: () => showToast('已留在开放灵感区轻飘，不强行收束'),
-                    }, '☁ 先飘着'),
                     h('button', {
                       type: 'button',
                       className: 'dsh-it-act-btn secondary-solid',
                       disabled: busy || d.source?.endsWith('-open'),
-                      title: d.source?.endsWith('-open') ? '来自磁盘扫描的只读开放文件' : '转为待点亮节点',
+                      title: d.source?.endsWith('-open') ? '来自磁盘扫描的只读开放文件' : '转为待办意图节点',
                       onClick: () => handlePromoteOpen(d),
-                    }, '＋ 转入待点亮'),
+                    }, '＋ 转为待办节点'),
                   ),
                   nodes.length > 0 && h('label', { className: 'dsh-it-field', style: { marginTop: '4px' } },
-                    h('span', null, '挂靠到节点旁（随时绑定或解绑）'),
+                    h('span', null, '挂靠到节点旁'),
                     h('select', {
                       className: 'dsh-it-select',
                       disabled: busy,
@@ -9177,84 +10364,62 @@ window.__ModuleLoader__.load({
                         const nextAnchor = e.target.value || null
                         void runStructureMutate(
                           { action: 'anchor_open', openId: d.id, anchorNodeId: nextAnchor },
-                          nextAnchor ? '✦ 已将灵感挂靠到节点旁' : '☁ 已解绑为自由飘浮灵感',
+                          nextAnchor ? '✦ 已将灵感挂靠到节点旁' : '☁ 已解绑为独立灵感',
                         )
                       },
                     },
-                      h('option', { value: '' }, '（无主独立飘浮）'),
+                      h('option', { value: '' }, '（独立飘浮）'),
                       ...nodes.map(n => h('option', { key: n.id, value: n.id }, `${n.title}`)),
                     ),
                   ),
                 )
               : h(React.Fragment, null,
-                  d.status === 'debt' && h('div', { className: 'dsh-it-btn-row' },
-                    h('button', {
+                  d.status !== 'accepted' && h('div', { className: 'dsh-it-btn-row' },
+                    d.status !== 'needs_decision' && h('button', {
                       type: 'button',
                       className: 'dsh-it-act-btn secondary-solid',
                       disabled: busy,
-                      onClick: () => handleStartRunning(d),
-                    }, '▶ 开始施工'),
-                    h('button', {
-                      type: 'button',
-                      className: 'dsh-it-act-btn',
-                      'data-testid': 'btn-ask-decision',
-                      disabled: busy,
-                      onClick: () => openAskDecisionForm(d),
-                    }, '🟠 挂起待拍板'),
-                  ),
-
-                  (d.status === 'running' || d.status === 'correction') && h('div', { className: 'dsh-it-btn-row' },
-                    h('button', {
-                      type: 'button',
-                      className: 'dsh-it-act-btn secondary-solid',
-                      disabled: busy,
+                      'data-testid': 'btn-finish-node',
                       onClick: () => handleQuickFinish(d),
-                    }, '✓ 验收完工'),
+                    }, '✓ 标记完工'),
                     h('button', {
                       type: 'button',
-                      className: 'dsh-it-act-btn',
-                      'data-testid': 'btn-ask-decision',
+                      className: 'dsh-it-act-btn danger-ghost',
+                      style: { flex: d.status === 'needs_decision' ? 1 : '0 0 auto', padding: '7px 12px' },
                       disabled: busy,
-                      onClick: () => openAskDecisionForm(d),
-                    }, '🟠 请老板拍板'),
+                      'data-testid': 'btn-archive-node',
+                      onClick: () => setArchiveConfirmId(prev => (prev === d.id ? null : d.id)),
+                    }, '归档'),
                   ),
 
-                  askDecisionTargetId === d.id && d.status !== 'needs_decision' && h('div', {
-                    className: 'dsh-it-ask-decision-box',
-                    'data-testid': 'ask-decision-panel',
+                  archiveConfirmId === d.id && h('div', {
+                    className: 'dsh-it-inline-confirm',
+                    'data-testid': 'archive-confirm-panel',
                   },
-                    h('div', { className: 'dsh-it-ask-decision-title' }, '🟠 提交老板拍板（必填核心问题，防止空壳挂起）'),
-                    h('input', {
-                      type: 'text',
-                      className: 'dsh-it-ask-decision-input',
-                      'data-testid': 'ask-decision-question-input',
-                      placeholder: '必填：一句话写清待拍板的分歧或核心决定…',
-                      value: askDecisionQuestion,
-                      onChange: (e) => setAskDecisionQuestion(e.target.value),
-                    }),
-                    h('textarea', {
-                      className: 'dsh-it-ask-decision-textarea',
-                      'data-testid': 'ask-decision-options-input',
-                      placeholder: '可选：每行写 1 个备选方案（最多 3 个，留空则由老板直接拍板）',
-                      value: askDecisionOptionsText,
-                      onChange: (e) => setAskDecisionOptionsText(e.target.value),
-                    }),
-                    h('div', { className: 'dsh-it-ask-decision-hint' }, '填写核心待决问题后才允许提交，避免误触空壳写库。'),
+                    h('span', null, `归档「${d.title}」将从主画布移除（保留历史记录）：`),
                     h('div', { className: 'dsh-it-btn-row' },
                       h('button', {
                         type: 'button',
-                        className: 'dsh-it-act-btn primary',
-                        'data-testid': 'btn-confirm-ask-decision',
-                        disabled: busy || !askDecisionQuestion.trim(),
-                        onClick: () => handleConfirmAskDecision(d),
-                      }, '确认提交拍板'),
+                        className: 'dsh-it-act-btn',
+                        style: { color: '#dc2626', borderColor: 'rgba(220,38,38,0.35)' },
+                        disabled: busy,
+                        'data-testid': 'btn-confirm-archive-cancelled',
+                        onClick: () => handleArchiveNode(d, 'cancelled'),
+                      }, '取消此项'),
                       h('button', {
                         type: 'button',
                         className: 'dsh-it-act-btn',
-                        'data-testid': 'btn-cancel-ask-decision',
                         disabled: busy,
-                        onClick: handleCancelAskDecision,
-                      }, '取消'),
+                        'data-testid': 'btn-confirm-archive-failed',
+                        onClick: () => handleArchiveNode(d, 'failed'),
+                      }, '标记失败'),
+                      h('button', {
+                        type: 'button',
+                        className: 'dsh-it-act-btn soft-ghost',
+                        style: { flex: 'none' },
+                        disabled: busy,
+                        onClick: () => setArchiveConfirmId(null),
+                      }, '返回'),
                     ),
                   ),
 
@@ -9265,10 +10430,10 @@ window.__ModuleLoader__.load({
                   },
                     h('strong', null,
                       latestInsp.status === 'failed'
-                        ? `⚠ 督察任务（${formatInspectionStatus(latestInsp.status)}）：`
-                        : `🐾 督察猫快报（${formatInspectionStatus(latestInsp.status)}）：`,
+                        ? `⚠ 核查任务（${formatInspectionStatus(latestInsp.status)}）：`
+                        : `🐾 督察猫核查（${formatInspectionStatus(latestInsp.status)}）：`,
                     ),
-                    latestInsp.summary || (latestInsp.status === 'pending' ? '独立只读督察会话正在核查…' : ''),
+                    latestInsp.summary || (latestInsp.status === 'pending' ? '独立只读会话正在核查…' : ''),
                     latestInsp.inspectorSessionId && h('div', {
                       style: { marginTop: '5px', display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' },
                     },
@@ -9277,16 +10442,16 @@ window.__ModuleLoader__.load({
                         className: 'dsh-it-causal-chip',
                         'data-testid': 'btn-open-inspector-session',
                         onClick: () => openSession(latestInsp.inspectorSessionId),
-                      }, `打开督察会话 ${latestInsp.inspectorSessionId} ↗`),
+                      }, `打开核查会话 ${shortSessionLabel(latestInsp.inspectorSessionId)} ↗`),
                       latestInsp.status === 'pending' && h('button', {
                         type: 'button',
                         className: 'dsh-it-causal-chip',
                         onClick: () => loadSnapshot(workspacePath),
-                      }, '↻ 刷新巡检状态'),
+                      }, '↻ 刷新状态'),
                     ),
                     latestInsp.reportPath && h('div', {
                       style: { marginTop: '4px', fontFamily: 'var(--it-font-mono)', fontSize: '10px', opacity: 0.8 },
-                    }, `${latestInsp.status === 'completed' ? '报告路径' : '计划报告路径'}：${latestInsp.reportPath}`),
+                    }, `${latestInsp.status === 'completed' ? '报告' : '报告路径'}：${latestInsp.reportPath}`),
                   ),
 
                   h('div', { className: 'dsh-it-btn-row' },
@@ -9296,14 +10461,61 @@ window.__ModuleLoader__.load({
                       disabled: busy,
                       'data-testid': 'btn-dispatch-cat',
                       onClick: () => handleDispatchCat(d),
-                    }, h(Glyph, { name: 'pawMini', size: 13 }), ' 派督察猫核查 / 复盘'),
+                    }, h(Glyph, { name: 'pawMini', size: 13 }), ' 派督察猫核查'),
+                    d.status !== 'needs_decision' && d.status !== 'accepted' && h('button', {
+                      type: 'button',
+                      className: 'dsh-it-act-btn',
+                      style: { flex: '0 0 auto', padding: '7px 10px' },
+                      'data-testid': 'btn-ask-decision',
+                      disabled: busy,
+                      title: '给这个节点记一个待决问题，留到之后拍板',
+                      onClick: () => openAskDecisionForm(d),
+                    }, '记待拍板'),
+                  ),
+
+                  askDecisionTargetId === d.id && d.status !== 'needs_decision' && h('div', {
+                    className: 'dsh-it-ask-decision-box',
+                    'data-testid': 'ask-decision-panel',
+                  },
+                    h('div', { className: 'dsh-it-ask-decision-title' }, '🟠 记录待拍板问题'),
+                    h('input', {
+                      type: 'text',
+                      className: 'dsh-it-ask-decision-input',
+                      'data-testid': 'ask-decision-question-input',
+                      placeholder: '一句话写清待决问题或分歧…',
+                      value: askDecisionQuestion,
+                      onChange: (e) => setAskDecisionQuestion(e.target.value),
+                    }),
+                    h('textarea', {
+                      className: 'dsh-it-ask-decision-textarea',
+                      'data-testid': 'ask-decision-options-input',
+                      placeholder: '可选：每行写 1 个备选方案（最多 3 个）',
+                      value: askDecisionOptionsText,
+                      onChange: (e) => setAskDecisionOptionsText(e.target.value),
+                    }),
+                    h('div', { className: 'dsh-it-btn-row' },
+                      h('button', {
+                        type: 'button',
+                        className: 'dsh-it-act-btn primary',
+                        'data-testid': 'btn-confirm-ask-decision',
+                        disabled: busy || !askDecisionQuestion.trim(),
+                        onClick: () => handleConfirmAskDecision(d),
+                      }, '确认标记'),
+                      h('button', {
+                        type: 'button',
+                        className: 'dsh-it-act-btn',
+                        'data-testid': 'btn-cancel-ask-decision',
+                        disabled: busy,
+                        onClick: handleCancelAskDecision,
+                      }, '取消'),
+                    ),
                   ),
 
                   // Lightweight Structure & Relation Editor
                   h('details', { className: 'dsh-it-struct-edit', 'data-testid': 'intent-tree-structure-editor' },
                     h('summary', null,
-                      h('span', null, '✎ 编辑结构与关系'),
-                      h('span', { style: { fontSize: '10px', fontWeight: 500, color: 'var(--it-text-muted)' } }, '改名 / 改父 / 依赖 / 关联 / 上提'),
+                      h('span', null, '✎ 整理结构与关系'),
+                      h('span', { style: { fontSize: '10px', fontWeight: 500, color: 'var(--it-text-muted)' } }, '标题 / 状态 / 归属 / 依赖 / 合并'),
                     ),
                     h('div', { className: 'dsh-it-struct-body' },
                       h('label', { className: 'dsh-it-field' },
@@ -9317,7 +10529,7 @@ window.__ModuleLoader__.load({
                         }),
                       ),
                       h('label', { className: 'dsh-it-field' },
-                        h('span', null, '摘要'),
+                        h('span', null, '说明'),
                         h('textarea', {
                           className: 'dsh-it-textarea',
                           rows: 2,
@@ -9326,8 +10538,23 @@ window.__ModuleLoader__.load({
                           onChange: e => setEditSummary(e.target.value),
                         }),
                       ),
+                      d.status !== 'accepted' && h('label', { className: 'dsh-it-field' },
+                        h('span', null, '状态'),
+                        h('select', {
+                          className: 'dsh-it-select',
+                          'data-testid': 'edit-node-status',
+                          value: editStatus || d.status,
+                          onChange: e => setEditStatus(e.target.value),
+                        },
+                          h('option', { value: 'debt' }, '待点亮'),
+                          h('option', { value: 'running' }, '施工中'),
+                          h('option', { value: 'correction' }, '事实更正'),
+                          h('option', { value: 'blocked' }, '阻塞等前置'),
+                          d.status === 'needs_decision' && h('option', { value: 'needs_decision' }, '待拍板'),
+                        ),
+                      ),
                       h('label', { className: 'dsh-it-field' },
-                        h('span', null, '归属父节点'),
+                        h('span', null, '上级节点'),
                         h('select', {
                           className: 'dsh-it-select',
                           'data-testid': 'edit-node-parent',
@@ -9351,16 +10578,19 @@ window.__ModuleLoader__.load({
                             title: editTitle.trim(),
                             summary: editSummary.trim(),
                             parentId: editParentId || null,
+                            ...(editStatus && editStatus !== d.status && editStatus !== 'needs_decision'
+                              ? { status: editStatus }
+                              : {}),
                           },
-                          '✓ 已更新节点结构',
+                          '✓ 已保存修改',
                         ),
-                      }, '保存标题 / 摘要 / 归属'),
+                      }, '保存修改'),
 
                       h('div', { className: 'dsh-it-struct-divider' }),
 
                       // dependsOn quick add/remove
                       h('div', { className: 'dsh-it-field' },
-                        h('span', null, '前置依赖（dependsOn · 阻塞锁）'),
+                        h('span', null, '前置依赖（完成后自动解锁）'),
                         currentDeps.length > 0 && h('div', { className: 'dsh-it-rel-tags' },
                           ...currentDeps.map(depId => {
                             const depNode = itemMap.get(depId)?.data
@@ -9410,7 +10640,7 @@ window.__ModuleLoader__.load({
 
                       // relatesTo quick add/remove
                       h('div', { className: 'dsh-it-field' },
-                        h('span', null, '主题关联（relatesTo · 跨树软连线）'),
+                        h('span', null, '跨树关联'),
                         currentRels.length > 0 && h('div', { className: 'dsh-it-rel-tags' },
                           ...currentRels.map(relId => {
                             const relNode = itemMap.get(relId)?.data
@@ -9420,7 +10650,7 @@ window.__ModuleLoader__.load({
                                 type: 'button',
                                 className: 'dsh-it-rel-tag-rm',
                                 disabled: busy,
-                                title: '移除此主题关联',
+                                title: '移除此关联',
                                 onClick: () => void runStructureMutate(
                                   {
                                     action: 'update',
@@ -9428,7 +10658,7 @@ window.__ModuleLoader__.load({
                                     expectedEpoch: d.epoch,
                                     relatesTo: currentRels.filter(x => x !== relId),
                                   },
-                                  '已移除主题关联',
+                                  '已移除关联',
                                 ),
                               }, '×'),
                             )
@@ -9449,11 +10679,11 @@ window.__ModuleLoader__.load({
                                 expectedEpoch: d.epoch,
                                 relatesTo: [...currentRels, picked],
                               },
-                              '已建立跨树主题关联',
+                              '已建立跨树关联',
                             )
                           },
                         },
-                          h('option', { value: '' }, '＋ 添加主题关联…'),
+                          h('option', { value: '' }, '＋ 添加关联…'),
                           ...addableRels.map(n => h('option', { key: n.id, value: n.id }, `${n.title}`)),
                         ),
                       ),
@@ -9462,17 +10692,24 @@ window.__ModuleLoader__.load({
 
                       // Wrap (lift into parent intent)
                       h('div', { className: 'dsh-it-field' },
-                        h('span', null, '上提建母意图（wrap · 归拢同类节点）'),
+                        h('span', null, '归拢到新上级主题'),
                         h('input', {
                           type: 'text',
                           className: 'dsh-it-input',
                           'data-testid': 'input-wrap-title',
-                          placeholder: '输入新的上层母意图标题…',
+                          placeholder: '输入新的上级主题标题…',
                           value: wrapTitle,
                           onChange: e => setWrapTitle(e.target.value),
                         }),
-                        h('div', { className: 'dsh-it-wrap-peers' },
-                          ...nodes.map(n => {
+                        nodes.length > 8 && h('input', {
+                          type: 'text',
+                          className: 'dsh-it-input',
+                          placeholder: '筛选要归拢的节点…',
+                          value: wrapSearch,
+                          onChange: e => setWrapSearch(e.target.value),
+                        }),
+                        h('div', { className: 'dsh-it-wrap-peers', style: { maxHeight: '112px', overflowY: 'auto' } },
+                          ...filteredWrapNodes.map(n => {
                             const checked = wrapChildIds.includes(n.id)
                             return h('label', { key: n.id, className: 'dsh-it-wrap-peer' },
                               h('input', {
@@ -9503,21 +10740,21 @@ window.__ModuleLoader__.load({
                                 childIds: wrapChildIds,
                                 parentId: d.parentId || null,
                               },
-                              `↑ 已上提归拢为「${wrapTitle.trim()}」`,
+                              `↑ 已归拢为「${wrapTitle.trim()}」`,
                             )
                             if (res?.result?.nodeId) {
                               setWrapTitle('')
                               setSelectedId(res.result.nodeId)
                             }
                           },
-                        }, `↑ 上提归拢（已选 ${wrapChildIds.length} 项）`),
+                        }, `↑ 归拢（已选 ${wrapChildIds.length} 项）`),
                       ),
 
                       // Merge into target node
                       mergeCandidates.length > 0 && h(React.Fragment, null,
                         h('div', { className: 'dsh-it-struct-divider' }),
                         h('div', { className: 'dsh-it-field' },
-                          h('span', null, '合并本节点入其他节点（保留全部原话与子项）'),
+                          h('span', null, '合并到其他节点（保留全部原话与子项）'),
                           h('div', { className: 'dsh-it-btn-row' },
                             h('select', {
                               className: 'dsh-it-select',
@@ -9525,7 +10762,7 @@ window.__ModuleLoader__.load({
                               value: mergeTargetId,
                               onChange: e => setMergeTargetId(e.target.value),
                             },
-                              h('option', { value: '' }, '选择保留的目标节点…'),
+                              h('option', { value: '' }, '选择目标节点…'),
                               ...mergeCandidates.map(n => h('option', { key: n.id, value: n.id }, `${n.title}`)),
                             ),
                             h('button', {
@@ -9537,7 +10774,7 @@ window.__ModuleLoader__.load({
                               onClick: async () => {
                                 const res = await runStructureMutate(
                                   { action: 'merge', sourceId: d.id, targetId: mergeTargetId },
-                                  '⇄ 已合并意图并保留原话',
+                                  '⇄ 已合并节点',
                                 )
                                 if (res?.result?.targetId) {
                                   setSelectedId(res.result.targetId)
@@ -9551,27 +10788,88 @@ window.__ModuleLoader__.load({
                   ),
                 ),
 
-            // Backstage & Maintenance Folded Section (keeps Handoff Path & rev/epoch completely out of boss main flow)
-            h('details', { className: 'dsh-it-backstage', 'data-testid': 'intent-tree-backstage' },
-              h('summary', null, '▸ 后厨详情与维护（登记交接路径 / 节点 ID / 版本）'),
+            // User-Useful Status History Timeline (surfaced out of technical details!)
+            statusHistoryList.length > 0 && h('details', {
+              className: 'dsh-it-backstage',
+              'data-testid': 'node-status-history',
+            },
+              h('summary', null, `▸ 变更记录（${statusHistoryList.length}）`),
               h('div', { className: 'dsh-it-backstage-body' },
-                !isOpen && h('button', {
-                  type: 'button',
-                  className: 'dsh-it-act-btn',
-                  disabled: busy,
-                  'data-testid': 'btn-record-handoff',
-                  onClick: () => openComposer('handoff'),
-                }, '📎 登记交接路径'),
+                h('div', { className: 'dsh-it-history-box' },
+                  ...statusHistoryList.map((entry, idx) => {
+                    const hAnchor = entry.anchor || null
+                    const hSessionId = hAnchor?.sessionId || (isClientDispatchableSessionId(entry.actor) ? entry.actor : null)
+                    const canJumpH = isClientDispatchableSessionId(hSessionId)
+                    const isWebUi = !canJumpH && (entry.actorRole === 'user' || entry.actor === 'boss' || entry.actor === 'user')
+                    return h('div', {
+                      key: `${entry.action}-${entry.timestamp || idx}`,
+                      className: 'dsh-it-history-row',
+                      'data-testid': `status-history-row-${idx}`,
+                    },
+                      h('div', { className: 'dsh-it-history-left' },
+                        h('span', { className: 'dsh-it-history-time' }, formatShortTimestamp(entry.timestamp)),
+                        h('span', {
+                          className: 'dsh-it-history-desc',
+                          title: entry.note ? `${formatHistoryEntryDesc(entry)} · ${entry.note}` : formatHistoryEntryDesc(entry),
+                        }, formatHistoryEntryDesc(entry)),
+                      ),
+                      canJumpH
+                        ? h('button', {
+                            type: 'button',
+                            className: 'dsh-it-jump-link',
+                            'data-testid': `btn-jump-history-${idx}`,
+                            title: formatAnchorTooltip(hAnchor, hSessionId),
+                            onClick: () => jumpToAnchor(hAnchor, {
+                              nodeId: d.id,
+                              fallbackSessionId: hSessionId,
+                              createdAt: entry.timestamp,
+                              role: hAnchor?.role || 'tool',
+                            }),
+                          }, formatAnchorJumpLabel(hAnchor, { fallbackLabel: '定位', originSessionId }))
+                        : (isWebUi && h('span', { className: 'dsh-it-history-webui' }, '页面操作')),
+                    )
+                  }),
+                ),
+              ),
+            ),
+
+            // Minimal Technical Info Folded Section (zero agent-only forms)
+            h('details', { className: 'dsh-it-backstage', 'data-testid': 'intent-tree-backstage' },
+              h('summary', null, '▸ 技术信息'),
+              h('div', { className: 'dsh-it-backstage-body' },
                 h('div', { className: 'dsh-it-backstage-grid' },
-                  `节点 ID：${d.id}`, h('br'),
-                  !isOpen && `账本版本：rev ${snapshot?.revision ?? 0} · epoch ${d.epoch ?? 1}`, !isOpen && h('br'),
-                  !isOpen && d.originSession && `来源会话：${d.originSession}`, !isOpen && d.originSession && h('br'),
-                  !isOpen && d.holder && `持票人：${d.holder}`, !isOpen && d.holder && h('br'),
-                  !isOpen && d.handoffPath && `交接路径：${d.handoffPath}`, !isOpen && d.handoffPath && h('br'),
-                  isOpen && d.path && `灵感路径：${d.path}`, isOpen && d.path && h('br'),
-                  !isOpen && d.guildTicketId && `公会外链：${d.guildTicketId}`, !isOpen && d.guildTicketId && h('br'),
-                  `工作区账本：${snapshot?.storagePath || '.intent-tree'}/${snapshot?.eventsFile || 'ledger.events.jsonl'}`,
-                  snapshot?.catnestCompat?.detected ? `（已复用 catnest: ${snapshot.catnestCompat.openDir}）` : '',
+                  `ID：${d.id}`, h('br'),
+                  !isOpen && `版本：rev ${snapshot?.revision ?? 0} · epoch ${d.epoch ?? 1}`, !isOpen && h('br'),
+                  originSessionId && h(React.Fragment, null,
+                    '来源会话：',
+                    canJumpOrigin
+                      ? h('button', {
+                          type: 'button',
+                          className: 'dsh-it-inline-link',
+                          'data-testid': 'btn-jump-backstage-origin',
+                          title: formatAnchorTooltip(originAnchorObj, originSessionId),
+                          onClick: () => jumpToAnchor(originAnchorObj, {
+                            nodeId: d.id,
+                            fallbackSessionId: originSessionId,
+                            createdAt: d.createdAt,
+                            role: originAnchorObj?.role || 'tool',
+                          }),
+                        }, originAnchorObj?.turn ? `${originSessionId} (T${originAnchorObj.turn}) ↗` : `${originSessionId} ↗`)
+                      : originSessionId,
+                    h('br'),
+                  ),
+                  !isOpen && d.handoffPath && h(React.Fragment, null,
+                    '交接文档：',
+                    h('button', {
+                      type: 'button',
+                      className: 'dsh-it-inline-link',
+                      onClick: () => openOrCopyDocPath(d.handoffPath),
+                    }, d.handoffPath),
+                    h('br'),
+                  ),
+                  isOpen && d.path && `文件路径：${d.path}`, isOpen && d.path && h('br'),
+                  !isOpen && d.guildTicketId && `关联公会票：${d.guildTicketId}`, !isOpen && d.guildTicketId && h('br'),
+                  `存储位置：${snapshot?.storagePath || '.intent-tree'}/${snapshot?.eventsFile || 'ledger.events.jsonl'}`,
                 ),
               ),
             ),
@@ -9680,6 +10978,7 @@ window.__ModuleLoader__.load({
             const res = await apiMutate({
               workspace: ws,
               expectedRevision: snapshot?.revision,
+              ...(isClientDispatchableSessionId(boundSessionId) ? { activeSessionId: boundSessionId } : {}),
               ...payload,
             })
             if (res?.snapshot) {
@@ -9817,7 +11116,7 @@ window.__ModuleLoader__.load({
                   className: 'dsh-it-rule-preset-btn',
                   onClick: () => {
                     setFormTitle('远期待办')
-                    setFormSummary('纯 debt 根树统一收纳')
+                    setFormSummary('纯待点亮根树统一收纳')
                     setRuleFormScope('roots')
                     setRuleFormFold(true)
                     setRuleFormAllStatuses(['debt'])
@@ -9943,9 +11242,9 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dsh-it-header-row' },
               h('strong', { style: { fontSize: '13px' } },
                 composerMode === 'create' ? '＋ 新建意图节点'
-                  : composerMode === 'open' ? '☁ 记录 90% 开放灵感'
-                    : composerMode === 'finish' ? '✓ 提交外部验收证据'
-                      : '📎 登记交接文件路径',
+                  : composerMode === 'open' ? '☁ 记录开放灵感'
+                    : composerMode === 'finish' ? '✓ 标记完工'
+                      : '📎 登记交接文档',
               ),
               h('button', { type: 'button', className: 'dsh-it-close', onClick: () => setComposerMode(null) }, '×'),
             ),
@@ -9988,24 +11287,24 @@ window.__ModuleLoader__.load({
             ),
 
             !isPathMode && h('label', { className: 'dsh-it-field' },
-              h('span', null, '老板原话（可选，不可篡改留存）'),
+              h('span', null, '原话摘录（可选）'),
               h('input', {
                 className: 'dsh-it-input',
-                placeholder: '原话直录…',
+                placeholder: '记下原始想法或表述…',
                 value: formQuote,
                 onChange: e => setFormQuote(e.target.value),
               }),
             ),
 
             !isPathMode && nodes.length > 0 && h('label', { className: 'dsh-it-field' },
-              h('span', null, composerMode === 'open' ? '轻挂在哪个节点旁（可选）' : '归属父节点（实线）'),
+              h('span', null, composerMode === 'open' ? '挂靠在哪个节点旁（可选）' : '归属上级节点'),
               h('select', {
                 className: 'dsh-it-select',
                 value: formParent,
                 onChange: e => setFormParent(e.target.value),
               },
                 h('option', { value: '' }, '（作为根目标 / 独立漂浮）'),
-                ...nodes.map(n => h('option', { key: n.id, value: n.id }, `${n.title} (${n.id})`)),
+                ...nodes.map(n => h('option', { key: n.id, value: n.id }, `${n.title}`)),
               ),
             ),
 
@@ -10018,7 +11317,7 @@ window.__ModuleLoader__.load({
               },
                 h('option', { value: 'debt' }, '⚪ 待点亮'),
                 h('option', { value: 'running' }, '🔵 施工中'),
-                h('option', { value: 'needs_decision' }, '🟠 待老板拍板'),
+                h('option', { value: 'needs_decision' }, '🟠 待拍板'),
                 h('option', { value: 'correction' }, '🟣 事实更正'),
               ),
             ),
@@ -10051,7 +11350,7 @@ window.__ModuleLoader__.load({
 
             h('div', { className: 'dsh-it-btn-row', style: { marginTop: '4px' } },
               h('button', { type: 'button', className: 'dsh-it-act-btn', onClick: () => setComposerMode(null) }, '取消'),
-              h('button', { type: 'submit', className: 'dsh-it-act-btn primary-amber', disabled: busy }, '确认落盘'),
+              h('button', { type: 'submit', className: 'dsh-it-act-btn primary-amber', disabled: busy }, '确认保存'),
             ),
           ),
         )
@@ -10335,7 +11634,7 @@ window.__ModuleLoader__.load({
             : ''
           const nodeBindings = sessionBindings.byNodeId[n.id] || []
           const liveRunningBindings = n.status !== 'accepted'
-            ? nodeBindings.filter(b => b.isRunning)
+            ? nodeBindings.filter(b => b.isRunning && b.isActiveTurn !== false)
             : []
           const hasLiveRunningSession = liveRunningBindings.length > 0
 
@@ -10376,7 +11675,10 @@ window.__ModuleLoader__.load({
               pendingChildCount > 0 && h('span', { className: 'dsh-it-micro-pill child-decision' }, `子项待拍板 (${pendingChildCount})`),
               vStatus === 'accepted' && h('span', { className: 'dsh-it-seal dsh-it-seal-check' }, h(Glyph, { name: 'checkMini', size: 10 })),
               hasLiveRunningSession && h(React.Fragment, null,
-                h('div', { className: 'dsh-it-running-orbit', 'data-testid': `running-orbit-${n.id}` }),
+                h('div', {
+                  className: `dsh-it-running-orbit${liveRunningBindings.every(b => b.claimOnly) ? ' is-claim-only' : ''}`,
+                  'data-testid': `running-orbit-${n.id}`,
+                }),
                 pendingChildCount === 0 && h('button', {
                   type: 'button',
                   className: 'dsh-it-micro-pill live-run',
@@ -10389,14 +11691,9 @@ window.__ModuleLoader__.load({
                     jumpToSession(liveRunningBindings[0].sessionId, n.id)
                   },
                 },
-                  h('i', { className: 'dsh-it-live-dot on-pill' }),
+                  h('i', { className: 'dsh-it-mini-spin' }),
                   liveRunningBindings.length > 1 ? `${liveRunningBindings.length} 会话 ↗` : '运行中 ↗',
                 ),
-              ),
-              vStatus === 'running' && !hasLiveRunningSession && pendingChildCount === 0 && (
-                n.decisionApproved
-                  ? h('span', { className: 'dsh-it-micro-pill approved-run' }, '已拍板·推进中')
-                  : h('span', { className: 'dsh-it-micro-pill worker-calm' }, '推进中')
               ),
               vStatus === 'needs_decision' && pendingChildCount === 0 && !hasLiveRunningSession && h(React.Fragment, null,
                 h('div', { className: 'dsh-it-pulse-ring' }),
@@ -10689,7 +11986,7 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button',
                 className: 'dsh-it-btn',
-                title: isGlobalMode ? '记录一条全局开放灵感' : '记一条 90% 开放灵感',
+                title: isGlobalMode ? '记录一条全局开放灵感' : '记一条开放灵感',
                 'data-testid': 'btn-add-open',
                 onClick: () => openComposer('open', isGlobalMode ? GLOBAL_WORKSPACE_ID : null),
               }, isGlobalMode ? '＋全局灵感' : '＋灵感'),
@@ -10948,11 +12245,9 @@ window.__ModuleLoader__.load({
             isEmpty
               ? h('div', { className: 'dsh-it-empty', 'data-testid': 'intent-tree-empty' },
                   h('div', { style: { fontSize: '26px' } }, theme === 'garden' ? '❀' : '✦'),
-                  h('h4', null, '当前工作区意图树已就绪'),
+                  h('h4', null, '还没有意图节点'),
                   h('p', null,
-                    `已零配置自动准备 ${snapshot?.storagePath || '.intent-tree'}/ 账本目录`,
-                    snapshot?.catnestCompat?.detected ? '（并自动衔接现有 catnest 开放池）' : '',
-                    '。可直接种下第一个主目标，或载入演示树体验工作区意图树。',
+                    '可以直接新建第一个主目标，或在对话中提出需求由助手自动梳理。',
                   ),
                   h('div', { className: 'dsh-it-btn-row' },
                     h('button', {
@@ -11146,6 +12441,11 @@ window.__ModuleLoader__.load({
         readSessionTitlesFromClientState,
         computeClientSessionBindings,
         computeHoverBubbleLayout,
+        formatAnchorJumpLabel,
+        formatAnchorTooltip,
+        splitCompositeQuotes,
+        findChatElementForAnchor,
+        locateAndScrollToAnchor,
         IntentTreeApp,
       },
       apply(ctx) {

@@ -45,4 +45,11 @@ description: Workspace Intent Tree (`intent_tree`) 完整操作规范。调用 i
   - `archiveRoots[]` 镜像画布上的特殊归档规则根（默认 `rule:completed` 已完成：折叠时占 1 行，展开时显示归档树；`debt`/安静树绝不自动归档）。
 - 自定义归档规则根通过 `action="rule_root" op="upsert"` 创建或更新。
 - 按需查看折叠子树或归档树时使用 `intent_tree(action="read", nodeId=..., depth=1)` 或 `action="read", ruleRootId="rule:completed"`，不会改变用户画布折叠态。
-- 新工作关联已完成基础时使用 `relatesTo`，不要重新打开已完成节点。
+## 6. 会话跨度声明（`action="claim"`，兼容别名 `focus`）
+
+- 切到不同意图主题，或计划在无用户干预下串行推进多项任务时，调一次 `intent_tree(action="claim", nodeIds=[...], mode="replace", note="...")`；普通单步回合或闲聊不需要调用。
+- `claim` 追加写入独立的 `.intent-tree/activity.jsonl`（不涨账本 revision），并由纯函数按回合折叠为会话跨度（span）：
+  - 意图树只在「会话正在运行 ∧ 节点位于其当前未闭合跨度中」时旋转该节点；
+  - 节点树直接把这些跨度渲染为历史轨迹章程带；
+  - `create` / `triage` 默认的 `debt` 节点只记 `touch`、不会污染活跃跨度；`finish` / `archive` 会把对应节点自动移出当前跨度，全部收尾后跨度自然闭合。
+- 可用 `mode="add"` 中途补充跨度，`mode="clear"` 显式收束当前跨度。

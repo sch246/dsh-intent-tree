@@ -8,6 +8,7 @@ export const INTENT_TREE_PROMPT_SECTION_NAME = 'tool:intent_tree'
 export const INTENT_TREE_SYSTEM_PROMPT = [
   'Workspace Intent Tree (`intent_tree`): before calling `intent_tree` or restructuring nodes/rules/inspections, load the `intent-tree` skill for full rules.',
   '- On workspace requirements or mixed messages, call `intent_tree(action="triage")` once to keep exploratory ideas in `open[]`, active tasks in `nodes[]`, and deferred items in `debt[]` while preserving immutable `userQuote`.',
+  '- When switching to a different intent topic or starting a multi-intent serial batch without user intervention, call `intent_tree(action="claim", nodeIds=[...], mode="replace")` (ordinary single-step turns or casual chats do not need it).',
   '- When setting `status="needs_decision"`, fill both `decisionQuestion` and 2–3 concrete `decisionOptions`; never put `needs_decision` on both a parent node and its child nodes for the same matter.',
   '- Never fabricate completion (require real evidence paths or an independent inspection) and never add unauthorized restrictions. Default views use `detail="horizon"`.',
 ].join('\n')
