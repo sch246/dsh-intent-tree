@@ -249,6 +249,9 @@ export function registerIntentTreeTool(ctx, { service }) {
         },
         text: { type: 'string', description: 'Open idea text (for action="open").' },
         inspector: { type: 'string', description: 'Independent inspector label (for action="inspect").' },
+        inspectorProvider: { type: 'string', description: 'Optional provider override for the dispatched inspector session (default: acp-antigravity).' },
+        inspectorModel: { type: 'string', description: 'Optional model override for the dispatched inspector session, e.g. "gemini-4-neon" or "google/gemini-4-helium@high" (default: gemini-4-neon).' },
+        inspectorReasoningEffort: { type: 'string', description: 'Optional reasoningEffort override for the dispatched inspector session (default: xhigh).' },
         needsDecision: { type: 'string', description: 'Legacy short question alias requiring boss ruling; prefer decisionQuestion + decisionOptions.' },
         decisionOnly: {
           type: 'boolean',

@@ -23,6 +23,7 @@ export async function apply(ctx, config = {}) {
     defaultWorkspace: config.defaultWorkspace || process.cwd(),
     dshHome: config.dshHome,
     extraWorkspaces: config.extraWorkspaces,
+    inspectorModel: config.inspectorModel,
   })
 
   if (typeof ctx.effect === 'function') {

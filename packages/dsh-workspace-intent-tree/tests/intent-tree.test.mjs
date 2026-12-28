@@ -37,6 +37,7 @@ function createFakeSessionController({ failPromptFor = new Set(), createdPrefix 
   let seq = 0
   const createdSessions = []
   const renamedSessions = []
+  const selectedModels = []
   const promptedMessages = []
 
   const controller = {
@@ -50,6 +51,10 @@ function createFakeSessionController({ failPromptFor = new Set(), createdPrefix 
       renamedSessions.push(req)
       return { title: req.title, seq: 1 }
     },
+    async selectModel(req) {
+      selectedModels.push(req)
+      return { provider: req.provider, model: req.model, reasoningEffort: req.reasoningEffort }
+    },
     async prompt(req, signal) {
       // Mirror real DSH SessionController.prompt(request, signal) which calls signal.throwIfAborted()
       assert.ok(signal && typeof signal.throwIfAborted === 'function', 'sessionController.prompt must receive an AbortSignal')
@@ -62,7 +67,7 @@ function createFakeSessionController({ failPromptFor = new Set(), createdPrefix 
     },
   }
 
-  return { controller, createdSessions, renamedSessions, promptedMessages }
+  return { controller, createdSessions, renamedSessions, selectedModels, promptedMessages }
 }
 
 test('1. Idempotent .intent-tree/ initialization & snapshot auto-rebuild from event log', async () => {
@@ -512,6 +517,18 @@ test('7. Real inspector dispatch loop: pending first, never fabricates on unavai
     // Verify independent DSH session was created & prompted with read-only adversarial instructions + complete_inspect callback
     assert.equal(fakeSc.createdSessions.length, 1)
     assert.equal(fakeSc.createdSessions[0].req.cwd, fs.realpathSync(ws))
+    assert.equal(fakeSc.selectedModels.length, 1)
+    assert.deepEqual(fakeSc.selectedModels[0], {
+      sessionId: 'session-insp-1',
+      provider: 'acp-antigravity',
+      model: 'gemini-4-neon',
+      reasoningEffort: 'xhigh',
+    })
+    assert.deepEqual(insp.result.model, {
+      provider: 'acp-antigravity',
+      model: 'gemini-4-neon',
+      reasoningEffort: 'xhigh',
+    })
     assert.equal(fakeSc.promptedMessages.length, 1)
     const promptBody = fakeSc.promptedMessages[0].content[0].text
     assert.match(promptBody, /严禁糊弄假报告/)

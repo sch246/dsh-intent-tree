@@ -204,6 +204,63 @@ function buildDecisionNotificationText({
   return lines.join('\n')
 }
 
+export const DEFAULT_INSPECTOR_MODEL = Object.freeze({
+  provider: 'acp-antigravity',
+  model: 'gemini-4-neon',
+  reasoningEffort: 'xhigh',
+})
+
+function normalizeInspectorModelSpec(raw, fallback = null) {
+  if (raw === false) return null
+  if (raw === undefined || raw === null || raw === '') return fallback ? { ...fallback } : null
+
+  let provider = fallback?.provider || ''
+  let model = fallback?.model || ''
+  let reasoningEffort = fallback?.reasoningEffort || ''
+
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed) return fallback ? { ...fallback } : null
+    const [modelPart, effortPart] = trimmed.split('@')
+    if (effortPart !== undefined) reasoningEffort = effortPart.trim()
+    const slashIdx = modelPart.indexOf('/')
+    if (slashIdx > 0) {
+      provider = modelPart.slice(0, slashIdx).trim()
+      model = modelPart.slice(slashIdx + 1).trim()
+    } else {
+      model = modelPart.trim()
+    }
+  } else if (typeof raw === 'object') {
+    if (typeof raw.provider === 'string' && raw.provider.trim()) {
+      provider = raw.provider.trim()
+    }
+    if (typeof raw.model === 'string' && raw.model.trim()) {
+      const mRaw = raw.model.trim()
+      const [modelPart, effortPart] = mRaw.split('@')
+      if (effortPart !== undefined && !raw.reasoningEffort) {
+        reasoningEffort = effortPart.trim()
+      }
+      const slashIdx = modelPart.indexOf('/')
+      if (slashIdx > 0 && !raw.provider) {
+        provider = modelPart.slice(0, slashIdx).trim()
+        model = modelPart.slice(slashIdx + 1).trim()
+      } else {
+        model = modelPart.trim()
+      }
+    }
+    if (raw.reasoningEffort !== undefined) {
+      reasoningEffort = raw.reasoningEffort === null ? '' : String(raw.reasoningEffort).trim()
+    }
+  }
+
+  if (!provider || !model) return null
+  return {
+    provider,
+    model,
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+  }
+}
+
 export class IntentTreeService {
   constructor({
     ctx = null,
@@ -211,6 +268,7 @@ export class IntentTreeService {
     dshHome = null,
     extraWorkspaces = [],
     inspectorDispatcher = null,
+    inspectorModel = undefined,
     sessionNotifier = null,
   } = {}) {
     this.ctx = ctx
@@ -218,6 +276,11 @@ export class IntentTreeService {
     this.dshHome = dshHome || null
     this.extraWorkspaces = Array.isArray(extraWorkspaces) ? [...extraWorkspaces] : []
     this.inspectorDispatcher = typeof inspectorDispatcher === 'function' ? inspectorDispatcher : null
+    const envInspectorModel = process.env.DSH_INTENT_TREE_INSPECTOR_MODEL
+    const configuredModel = inspectorModel !== undefined
+      ? inspectorModel
+      : (envInspectorModel && envInspectorModel.trim() ? envInspectorModel.trim() : DEFAULT_INSPECTOR_MODEL)
+    this.inspectorModel = normalizeInspectorModelSpec(configuredModel, DEFAULT_INSPECTOR_MODEL)
     this.sessionNotifier = typeof sessionNotifier === 'function' ? sessionNotifier : null
     this._listeners = new Map()
     this._allListeners = new Set()
@@ -959,6 +1022,30 @@ export class IntentTreeService {
       } catch {}
     }
 
+    const overrideSpec = dispatchCtx.inspectorModel
+      || dispatchCtx.inspectorProvider
+      || dispatchCtx.inspectorReasoningEffort !== undefined
+      ? {
+          provider: dispatchCtx.inspectorProvider,
+          model: dispatchCtx.inspectorModel,
+          reasoningEffort: dispatchCtx.inspectorReasoningEffort,
+        }
+      : null
+    const targetModel = overrideSpec
+      ? normalizeInspectorModelSpec(overrideSpec, this.inspectorModel || DEFAULT_INSPECTOR_MODEL)
+      : (this.inspectorModel ? { ...this.inspectorModel } : null)
+
+    let selectedModel = null
+    if (targetModel && typeof sc.selectModel === 'function') {
+      await sc.selectModel({
+        sessionId: inspectorSessionId,
+        provider: targetModel.provider,
+        model: targetModel.model,
+        ...(targetModel.reasoningEffort ? { reasoningEffort: targetModel.reasoningEffort } : {}),
+      })
+      selectedModel = targetModel
+    }
+
     const promptText = buildInspectorBrief(dispatchCtx)
     const requestId = `intent-tree-inspect-${dispatchCtx.inspectionId}-${randomUUID().slice(0, 8)}`
     const abort = new AbortController()
@@ -973,7 +1060,7 @@ export class IntentTreeService {
       abort.signal,
     )
 
-    return { inspectorSessionId, title }
+    return { inspectorSessionId, title, selectedModel }
   }
 
   async _notifySession(sessionId, text, meta = {}) {
@@ -3352,6 +3439,9 @@ export class IntentTreeService {
           scope: plannedScope,
           reportPath: plannedReportPath,
           absReportPath: plannedAbsReportPath,
+          inspectorProvider: args.inspectorProvider,
+          inspectorModel: args.inspectorModel,
+          inspectorReasoningEffort: args.inspectorReasoningEffort,
         })
 
         const inspectorSessionId = dispatched?.inspectorSessionId ? String(dispatched.inspectorSessionId).trim() : ''
@@ -3361,6 +3451,10 @@ export class IntentTreeService {
             '督察会话调度未返回有效 inspectorSessionId',
           )
         }
+        const selectedModel = dispatched?.selectedModel || null
+        const modelLabel = selectedModel
+          ? `${selectedModel.provider}/${selectedModel.model}${selectedModel.reasoningEffort ? `@${selectedModel.reasoningEffort}` : ''}`
+          : null
 
         const updatedRes = await this._mutate(
           workspacePath,
@@ -3372,8 +3466,11 @@ export class IntentTreeService {
                 inspectionId: plannedInspectionId,
                 status: 'pending',
                 inspectorSessionId,
+                ...(selectedModel ? { model: selectedModel } : {}),
                 dispatchedAt: new Date().toISOString(),
-                summary: `独立督察猫会话（${inspectorSessionId}）已启动，只读巡检中…`,
+                summary: modelLabel
+                  ? `独立督察猫会话（${inspectorSessionId} · ${modelLabel}）已启动，只读巡检中…`
+                  : `独立督察猫会话（${inspectorSessionId}）已启动，只读巡检中…`,
               },
             },
             resultSummary: {
@@ -3381,6 +3478,7 @@ export class IntentTreeService {
               nodeId: targetNodeSnapshot.id,
               inspector: plannedInspector,
               inspectorSessionId,
+              ...(selectedModel ? { model: selectedModel } : {}),
               reportPath: plannedReportPath,
               status: 'pending',
             },
