@@ -151,6 +151,9 @@ export function normalizeActivityEvent(raw) {
   const source = typeof raw.source === 'string' && raw.source.trim()
     ? raw.source.trim().slice(0, 40)
     : undefined
+  const originWorkspace = typeof raw.originWorkspace === 'string' && raw.originWorkspace.trim()
+    ? raw.originWorkspace.trim().slice(0, 320)
+    : undefined
 
   if (type === 'turn') {
     if (!turn) return null
@@ -161,6 +164,7 @@ export function normalizeActivityEvent(raw) {
       ...(userMessageId ? { userMessageId } : {}),
       ...(raw.noise ? { noise: true } : {}),
       ...(source ? { source } : {}),
+      ...(originWorkspace ? { originWorkspace } : {}),
       at,
     }
   }
@@ -185,6 +189,7 @@ export function normalizeActivityEvent(raw) {
       nodeIds,
       mode: normalizedMode,
       source: source || 'agent',
+      ...(originWorkspace ? { originWorkspace } : {}),
       ...(note ? { note } : {}),
       at,
     }
@@ -213,6 +218,7 @@ export function normalizeActivityEvent(raw) {
       ...(raw.explicitRunning ? { explicitRunning: true } : {}),
       ...(callId ? { callId } : {}),
       ...(source ? { source } : {}),
+      ...(originWorkspace ? { originWorkspace } : {}),
       at,
     }
   }
@@ -358,6 +364,8 @@ function finalizeSpanRecord(span, { closed = false, closeReason = null, endTurnO
     nodes,
     ...(finishedNodes.length > 0 ? { finishedNodes } : {}),
     sources: Array.from(span.sources),
+    ...(span.originWorkspace ? { originWorkspace: span.originWorkspace } : {}),
+    ...(span.crossWorkspace ? { crossWorkspace: true } : {}),
     ...(span.note ? { note: span.note } : {}),
     startedAt: span.startedAt,
     updatedAt: span.updatedAt,
@@ -434,8 +442,14 @@ export function foldActivitySpans(events = [], snapshot = null, options = {}) {
   const activeSpanBySession = {}
   const currentTurnBySession = {}
   const noiseTurnsBySession = {}
+  const originWorkspaceBySession = {}
   const trajectoryByNodeId = {}
 
+  const targetWorkspace = typeof options.targetWorkspace === 'string' && options.targetWorkspace.trim()
+    ? options.targetWorkspace.trim()
+    : (typeof snapshot?.workspacePath === 'string' && snapshot.workspacePath.trim()
+        ? snapshot.workspacePath.trim()
+        : null)
   const typeOrder = (t) => (t === 'turn' ? 0 : (t === 'claim' ? 1 : 2))
 
   for (const [sid, rawList] of grouped.entries()) {
@@ -451,6 +465,18 @@ export function foldActivitySpans(events = [], snapshot = null, options = {}) {
       return a.idx - b.idx
     })
 
+    const hasLocalTurnEvents = list.some(item => item.ev.type === 'turn')
+    let sessionOriginWorkspace = null
+    for (const item of list) {
+      if (item.ev.originWorkspace) sessionOriginWorkspace = item.ev.originWorkspace
+    }
+    if (sessionOriginWorkspace) {
+      originWorkspaceBySession[sid] = sessionOriginWorkspace
+    }
+    const isCrossWorkspaceSession = Boolean(
+      sessionOriginWorkspace && targetWorkspace && sessionOriginWorkspace !== targetWorkspace,
+    )
+
     let currentTurn = 0
     let lastNonNoiseTurn = 0
     let lastNonNoiseUserMessageId = null
@@ -461,8 +487,9 @@ export function foldActivitySpans(events = [], snapshot = null, options = {}) {
     const touches = []
     const noiseTurns = new Set()
 
-    const createOpenSpan = (startTurn, { userMessageId = null, source = 'agent', note = '', at }) => {
+    const createOpenSpan = (startTurn, { userMessageId = null, source = 'agent', note = '', originWorkspace = null, at }) => {
       spanSeq += 1
+      const resolvedOrigin = originWorkspace || sessionOriginWorkspace || null
       return {
         id: `${sid}:S${spanSeq}`,
         sid,
@@ -476,6 +503,10 @@ export function foldActivitySpans(events = [], snapshot = null, options = {}) {
         touchedNodeIds: new Set(),
         finishedNodeTurns: new Map(),
         sources: new Set(source ? [source] : []),
+        originWorkspace: resolvedOrigin,
+        crossWorkspace: Boolean(
+          (resolvedOrigin && targetWorkspace && resolvedOrigin !== targetWorkspace) || isCrossWorkspaceSession,
+        ),
         note: note || '',
         startedAt: at,
         updatedAt: at,
@@ -498,6 +529,8 @@ export function foldActivitySpans(events = [], snapshot = null, options = {}) {
       if (ev.turn) return ev.turn
       if (lastNonNoiseTurn > 0) return lastNonNoiseTurn
       if (currentTurn > 0) return currentTurn
+      // Cross-workspace sessions have no local `turn` events in this workspace's activity.jsonl;
+      // default cleanly to turn 1 so spans and touches still fold deterministically.
       return 1
     }
 
@@ -556,6 +589,7 @@ export function foldActivitySpans(events = [], snapshot = null, options = {}) {
               openSpan.allNodeIds.add(nid)
             }
             if (ev.source) openSpan.sources.add(ev.source)
+            if (ev.originWorkspace && !openSpan.originWorkspace) openSpan.originWorkspace = ev.originWorkspace
             if (ev.note) openSpan.note = ev.note
             if (t > openSpan.lastTurn && !noiseTurns.has(t)) openSpan.lastTurn = t
             openSpan.updatedAt = ev.at
@@ -567,7 +601,7 @@ export function foldActivitySpans(events = [], snapshot = null, options = {}) {
                   openSpan.startTurn,
                   prevNonNoiseTurn >= openSpan.startTurn && prevNonNoiseTurn < t
                     ? prevNonNoiseTurn
-                    : Math.min(openSpan.lastTurn, t - 1),
+                    : (hasLocalTurnEvents ? Math.min(openSpan.lastTurn, t - 1) : openSpan.lastTurn),
                 )
               : openSpan.startTurn
             closeOpenSpan('replaced', closeAt)
@@ -576,6 +610,7 @@ export function foldActivitySpans(events = [], snapshot = null, options = {}) {
             userMessageId: msgId,
             source: ev.source || 'agent',
             note: ev.note || '',
+            originWorkspace: ev.originWorkspace || null,
             at: ev.at,
           })
           for (const nid of ids) {
@@ -592,12 +627,14 @@ export function foldActivitySpans(events = [], snapshot = null, options = {}) {
             userMessageId: msgId,
             source: ev.source || 'agent',
             note: ev.note || '',
+            originWorkspace: ev.originWorkspace || null,
             at: ev.at,
           })
         } else {
           if (t > openSpan.lastTurn && !noiseTurns.has(t)) openSpan.lastTurn = t
           if (msgId) openSpan.lastUserMessageId = msgId
           if (ev.source) openSpan.sources.add(ev.source)
+          if (ev.originWorkspace && !openSpan.originWorkspace) openSpan.originWorkspace = ev.originWorkspace
           if (ev.note) openSpan.note = ev.note
           openSpan.updatedAt = ev.at
         }
@@ -618,6 +655,7 @@ export function foldActivitySpans(events = [], snapshot = null, options = {}) {
         }
         const msgId = ev.userMessageId || lastNonNoiseUserMessageId || lastUserMessageId
         const snapNode = snapshotNodeMap.get(ev.nodeId) || null
+        const touchOriginWs = ev.originWorkspace || sessionOriginWorkspace || null
         const touchEntry = {
           sid,
           turn: t,
@@ -629,6 +667,7 @@ export function foldActivitySpans(events = [], snapshot = null, options = {}) {
           ...(ev.explicitRunning ? { explicitRunning: true } : {}),
           ...(ev.callId ? { callId: ev.callId } : {}),
           ...(ev.source ? { source: ev.source } : {}),
+          ...(touchOriginWs ? { originWorkspace: touchOriginWs } : {}),
           at: ev.at,
         }
         touches.push(touchEntry)
@@ -672,17 +711,20 @@ export function foldActivitySpans(events = [], snapshot = null, options = {}) {
           openSpan.allNodeIds.add(ev.nodeId)
           if (t > openSpan.lastTurn && !noiseTurns.has(t)) openSpan.lastTurn = t
           if (msgId) openSpan.lastUserMessageId = msgId
+          if (touchOriginWs && !openSpan.originWorkspace) openSpan.originWorkspace = touchOriginWs
           openSpan.updatedAt = ev.at
         } else if (entersActiveSpan) {
           if (!openSpan) {
             openSpan = createOpenSpan(t, {
               userMessageId: msgId,
               source: ev.source || 'touch',
+              originWorkspace: touchOriginWs,
               at: ev.at,
             })
           } else {
             if (t > openSpan.lastTurn && !noiseTurns.has(t)) openSpan.lastTurn = t
             if (msgId) openSpan.lastUserMessageId = msgId
+            if (touchOriginWs && !openSpan.originWorkspace) openSpan.originWorkspace = touchOriginWs
             openSpan.updatedAt = ev.at
           }
           openSpan.activeNodeIds.add(ev.nodeId)
@@ -733,6 +775,8 @@ export function foldActivitySpans(events = [], snapshot = null, options = {}) {
           finishTurn: nodeEntry.finishTurn || null,
           closeReason: sp.closeReason || null,
           note: sp.note || '',
+          ...(sp.originWorkspace ? { originWorkspace: sp.originWorkspace } : {}),
+          ...(sp.crossWorkspace ? { crossWorkspace: true } : {}),
           startedAt: sp.startedAt,
           updatedAt: sp.updatedAt,
         })
@@ -755,6 +799,8 @@ export function foldActivitySpans(events = [], snapshot = null, options = {}) {
         isRunning: false,
         action: tc.action,
         ...(tc.status ? { status: tc.status } : {}),
+        ...(tc.originWorkspace ? { originWorkspace: tc.originWorkspace } : {}),
+        ...(tc.originWorkspace && targetWorkspace && tc.originWorkspace !== targetWorkspace ? { crossWorkspace: true } : {}),
         startedAt: tc.at,
         updatedAt: tc.at,
       })
@@ -776,6 +822,7 @@ export function foldActivitySpans(events = [], snapshot = null, options = {}) {
     activeSpanBySession,
     currentTurnBySession,
     noiseTurnsBySession,
+    originWorkspaceBySession,
     trajectoryByNodeId,
   }
 }

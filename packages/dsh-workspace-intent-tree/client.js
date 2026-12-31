@@ -17,6 +17,7 @@ window.__ModuleLoader__.load({
        CENTRALIZED STATUS META & NATURAL CHINESE MAPPINGS
        ====================================================================== */
     const STATUS_META = {
+      intent: { label: '架构意图', short: '意图', color: '#7c65d6' },
       accepted: { label: '已完工', short: '已完工', color: '#10b981' },
       running: { label: '施工中', short: '施工', color: '#38bdf8' },
       needs_decision: { label: '待拍板', short: '待拍板', color: '#f59e0b' },
@@ -29,7 +30,7 @@ window.__ModuleLoader__.load({
       workspace_root: { label: '工作区', short: '工作区', color: '#0d9488' },
     }
 
-    const CAPSULE_ORDER = ['needs_decision', 'running', 'blocked', 'correction', 'accepted', 'debt', 'open']
+    const CAPSULE_ORDER = ['intent', 'needs_decision', 'running', 'blocked', 'correction', 'accepted', 'debt', 'open']
 
     const NOTIFY_STATUS_ZH = {
       notified: '已通知关联会话',
@@ -68,6 +69,7 @@ window.__ModuleLoader__.load({
         return 'statusOpen'
       }
       if (node?.icon && node.icon !== 'spark') return node.icon
+      if (node?.kind === 'intent') return 'globalCompass'
       const st = node?.status || 'debt'
       if (st === 'needs_decision') return 'statusDecision'
       if (st === 'running') return 'statusRunning'
@@ -126,6 +128,11 @@ window.__ModuleLoader__.load({
   --it-accepted-rim: #c99a44;
   --it-accepted-glow: rgba(42, 148, 112, 0.28);
   --it-accepted-badge: #1d8a64;
+
+  --it-intent-fill-1: #6b58b8;
+  --it-intent-fill-2: #48388a;
+  --it-intent-rim: #c9a45c;
+  --it-intent-glow: rgba(107, 88, 184, 0.28);
 
   --it-running-fill-1: #2a7bb0;
   --it-running-fill-2: #1e5982;
@@ -227,6 +234,11 @@ window.__ModuleLoader__.load({
   --it-accepted-rim: #e8c77a;
   --it-accepted-glow: rgba(45, 212, 152, 0.36);
   --it-accepted-badge: #10b981;
+
+  --it-intent-fill-1: #5b48a8;
+  --it-intent-fill-2: #34266d;
+  --it-intent-rim: #e4c17a;
+  --it-intent-glow: rgba(139, 118, 224, 0.42);
 
   --it-running-fill-1: #1a5b94;
   --it-running-fill-2: #10355b;
@@ -353,21 +365,64 @@ window.__ModuleLoader__.load({
   opacity: 0.95;
 }
 
+.dsh-it-ws-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 175px;
+}
+.dsh-it-ws-select-wrap::after {
+  content: '▾';
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-52%);
+  font-size: 9px;
+  color: var(--it-text-muted);
+  pointer-events: none;
+  opacity: 0.72;
+}
+.dsh-it-ws-select-wrap:hover::after {
+  color: var(--it-text-primary);
+  opacity: 1;
+}
+
 .dsh-it-ws-select {
   appearance: none;
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
+  border-radius: 5px;
   color: var(--it-text-muted);
   font-family: inherit;
   font-size: 10.5px;
-  max-width: 155px;
+  font-weight: 500;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
-  padding: 0;
+  padding: 0 14px 0 3px;
+  line-height: 1.45;
   outline: none;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
 }
-.dsh-it-ws-select:hover { color: var(--it-text-primary); }
+.dsh-it-ws-select:hover {
+  color: var(--it-text-primary);
+  background: var(--it-pill-bg);
+}
+.dsh-it-ws-select.is-override {
+  color: var(--it-accent-gold);
+  background: var(--it-accent-gold-soft);
+  border-color: var(--it-pill-border);
+  font-weight: 600;
+}
+.dsh-it-root.is-compact .dsh-it-ws-select-wrap {
+  max-width: 132px;
+}
+.dsh-it-root.is-compact .dsh-it-ws-select-wrap.has-follow-btn {
+  max-width: 108px;
+}
 
 .dsh-it-ws-readonly {
   display: inline-block;
@@ -401,6 +456,7 @@ window.__ModuleLoader__.load({
   white-space: nowrap;
   flex-shrink: 0;
   line-height: 1.35;
+  transition: border-color 0.14s ease, color 0.14s ease;
 }
 .dsh-it-ws-follow-btn:hover {
   border-color: var(--it-accent-gold);
@@ -611,6 +667,7 @@ window.__ModuleLoader__.load({
   flex-shrink: 0;
 }
 
+.dsh-it-capsule[data-st="intent"] .dot { background: #7c65d6; box-shadow: 0 0 5px rgba(124, 101, 214, 0.55); }
 .dsh-it-capsule[data-st="needs_decision"] .dot { background: #f59e0b; box-shadow: 0 0 6px #f59e0b; }
 .dsh-it-capsule[data-st="running"] .dot { background: #38bdf8; box-shadow: 0 0 5px #38bdf8; }
 .dsh-it-capsule[data-st="blocked"] .dot { background: #f87171; }
@@ -848,6 +905,27 @@ window.__ModuleLoader__.load({
 .dsh-it-edge-group.is-focused .dsh-it-edge-relates_to { opacity: 1; stroke-width: 2.5; }
 .dsh-it-edge-group.is-focused .dsh-it-edge-tether { opacity: 0.92; }
 .dsh-it-edge-group.is-focused .dsh-it-edge-glow { opacity: 0.3; }
+.dsh-it-edge-note-bg {
+  fill: var(--it-tooltip-bg);
+  stroke: var(--it-edge-relates);
+  stroke-width: 1;
+}
+.dsh-it-edge-note-text {
+  fill: var(--it-text-primary);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: var(--it-font-sans);
+  pointer-events: none;
+  user-select: none;
+}
+.dsh-it-edge-notes-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 6;
+  pointer-events: none;
+  overflow: visible;
+}
 
 /* Nodes */
 .dsh-it-nodes {
@@ -924,6 +1002,7 @@ window.__ModuleLoader__.load({
   opacity: 0.56;
   pointer-events: none;
 }
+.dsh-it-node[data-it-visual="intent"] .dsh-it-root-ring { border-color: var(--it-intent-rim); border-style: solid; opacity: 0.78; }
 .dsh-it-node[data-it-visual="accepted"] .dsh-it-root-ring { border-color: var(--it-accepted-rim); opacity: 0.72; }
 .dsh-it-node[data-it-visual="running"] .dsh-it-root-ring { border-color: var(--it-running-rim); opacity: 0.7; }
 .dsh-it-node[data-it-visual="needs_decision"] .dsh-it-root-ring { border-color: var(--it-decision-rim); opacity: 0.8; }
@@ -933,6 +1012,47 @@ window.__ModuleLoader__.load({
 
 .dsh-it-node.is-selected .dsh-it-medallion {
   box-shadow: 0 0 0 3px var(--it-accent-gold), 0 0 22px var(--it-accent-gold-soft);
+}
+
+.dsh-it-node[data-it-visual="intent"] .dsh-it-medallion {
+  background: radial-gradient(circle at 30% 25%, var(--it-intent-fill-1), var(--it-intent-fill-2));
+  border: 2px solid var(--it-intent-rim);
+  box-shadow: 0 0 15px var(--it-intent-glow), 0 4px 12px rgba(0, 0, 0, 0.22);
+  color: #f4efff;
+}
+.dsh-it-intent-ring {
+  position: absolute;
+  inset: -5px;
+  border-radius: 50%;
+  border: 1.5px solid var(--it-intent-rim);
+  opacity: 0.56;
+  pointer-events: none;
+}
+.dsh-it-liminal-ring {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 1.5px dashed var(--it-edge-relates);
+  opacity: 0.72;
+  pointer-events: none;
+}
+.dsh-it-liminal-banner {
+  margin-top: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px dashed var(--it-edge-relates);
+  background: rgba(126, 112, 182, 0.08);
+  font-size: 11.5px;
+  color: var(--it-text-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.dsh-it-chip-note {
+  font-size: 10px;
+  color: var(--it-text-muted);
+  margin-left: 3px;
 }
 
 .dsh-it-node[data-it-visual="accepted"] .dsh-it-medallion {
@@ -1432,12 +1552,18 @@ window.__ModuleLoader__.load({
   text-align: center;
   width: max-content;
   max-width: 82px;
+  word-break: break-word;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+.dsh-it-node.is-root .dsh-it-label {
+  max-width: 108px;
+}
+.dsh-it-label-text {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  word-break: break-word;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  max-height: calc(2 * 1.28em);
 }
 .dsh-it-label-expand {
   display: none;
@@ -1827,6 +1953,7 @@ window.__ModuleLoader__.load({
   background: var(--it-pill-bg);
   color: var(--it-text-secondary);
 }
+.dsh-it-chip.intent { background: rgba(124, 101, 214, 0.16); color: #5b45b3; }
 .dsh-it-chip.accepted { background: rgba(16, 185, 129, 0.16); color: #166e50; }
 .dsh-it-chip.running { background: rgba(56, 189, 248, 0.16); color: #1a6394; }
 .dsh-it-chip.needs_decision { background: rgba(245, 158, 11, 0.18); color: #b45309; }
@@ -1834,6 +1961,7 @@ window.__ModuleLoader__.load({
 .dsh-it-chip.blocked { background: rgba(248, 113, 113, 0.18); color: #b91c1c; }
 .dsh-it-chip.open { border: 1px dashed rgba(148, 163, 184, 0.5); }
 
+.dsh-it-root[data-it-theme="starlight"] .dsh-it-chip.intent { color: #c4b5fd; }
 .dsh-it-root[data-it-theme="starlight"] .dsh-it-chip.accepted { color: #34d399; }
 .dsh-it-root[data-it-theme="starlight"] .dsh-it-chip.running { color: #38bdf8; }
 .dsh-it-root[data-it-theme="starlight"] .dsh-it-chip.needs_decision { color: #fbbf24; }
@@ -2454,6 +2582,11 @@ window.__ModuleLoader__.load({
 .dsh-it-causal-chip:hover {
   border-color: var(--it-accent-gold);
   color: var(--it-text-primary);
+}
+.dsh-it-cross-ws-tag {
+  color: var(--it-text-muted);
+  font-weight: 500;
+  font-size: 9.5px;
 }
 
 .dsh-it-actions {
@@ -4007,7 +4140,9 @@ window.__ModuleLoader__.load({
       const rootIds = nodes.filter(n => !n.parentId || !byId.has(n.parentId)).map(n => n.id)
       const rootSet = new Set(rootIds)
       for (const n of nodes) {
-        visualStatus[n.id] = n.status
+        visualStatus[n.id] = (n.kind === 'intent' && n.status !== 'needs_decision' && n.status !== 'correction' && n.status !== 'blocked')
+          ? 'intent'
+          : n.status
         isRootMap[n.id] = rootSet.has(n.id)
       }
       for (const o of openItems) {
@@ -4427,14 +4562,36 @@ window.__ModuleLoader__.load({
         }
       } else if (edge.kind === 'relates_to') {
         // Soft thematic relation arc (non-blocking, gentle curve distinct from owner/dep)
-        const dist = Math.hypot(dx, dy) || 1
-        const nx = -dy / dist
-        const ny = dx / dist
-        const sweep = clamp(dist * 0.16, 24, 78) * (dy >= 0 ? 1 : -1)
-        c1x = x1 + dx * 0.3 + nx * sweep
-        c1y = y1 + dy * 0.3 + ny * sweep
-        c2x = x1 + dx * 0.7 + nx * sweep
-        c2y = y1 + dy * 0.7 + ny * sweep
+        if (!isLR && Math.abs(dy) < 18) {
+          // Same-row horizontal relation: long jumps bow cleanly above intermediate sibling cards;
+          // adjacent pairs bow gently in the gap between cards.
+          const span = Math.abs(dx)
+          const lift = span > 260
+            ? -clamp(span * 0.17, 52, 86)
+            : clamp(span * 0.12, 18, 30)
+          c1x = x1 + dx * 0.3
+          c1y = y1 + lift
+          c2x = x1 + dx * 0.7
+          c2y = y2 + lift
+        } else if (isLR && Math.abs(dx) < 18) {
+          const span = Math.abs(dy)
+          const bow = span > 220
+            ? clamp(span * 0.18, 48, 86)
+            : clamp(span * 0.12, 22, 34)
+          c1x = x1 + bow
+          c1y = y1 + dy * 0.3
+          c2x = x2 + bow
+          c2y = y1 + dy * 0.7
+        } else {
+          const dist = Math.hypot(dx, dy) || 1
+          const nx = -dy / dist
+          const ny = dx / dist
+          const sweep = clamp(dist * 0.16, 24, 78) * (dy >= 0 ? 1 : -1)
+          c1x = x1 + dx * 0.3 + nx * sweep
+          c1y = y1 + dy * 0.3 + ny * sweep
+          c2x = x1 + dx * 0.7 + nx * sweep
+          c2y = y1 + dy * 0.7 + ny * sweep
+        }
       } else {
         // Gentle dotted tether from anchor node to its beside open inspiration
         if (isLR && dx > 48) {
@@ -4464,8 +4621,13 @@ window.__ModuleLoader__.load({
       const ex = x2 - (edx / elen) * rb
       const ey = y2 - (edy / elen) * rb
 
+      const midX = 0.125 * sx + 0.375 * c1x + 0.375 * c2x + 0.125 * ex
+      const midY = 0.125 * sy + 0.375 * c1y + 0.375 * c2y + 0.125 * ey
+
       return {
         d: `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`,
+        midX,
+        midY,
         isCross: edge.kind === 'dep' && !isIntraTree,
       }
     }
@@ -4955,9 +5117,73 @@ window.__ModuleLoader__.load({
         if (!stat?.hasChildren) continue
         if (collapsedIds.has(n.id)) {
           effectiveCollapsedIds.add(n.id)
-        } else if (autoCollapseCompletedSubtrees && stat.allChildrenAccepted && !expandedOverrideIds.has(n.id)) {
+        } else if (autoCollapseCompletedSubtrees && n.kind !== 'intent' && stat.allChildrenAccepted && !expandedOverrideIds.has(n.id)) {
           effectiveCollapsedIds.add(n.id)
           autoCollapsedIds.add(n.id)
+        }
+      }
+
+      // Derive lightweight liminal (uncategorized / cross-direction) hints when intent nodes exist
+      const liminalById = new Map()
+      const intentNodes = nodes.filter(n => n.kind === 'intent')
+      if (intentNodes.length > 0) {
+        const intentIdSet = new Set(intentNodes.map(n => n.id))
+        const containerIntentSet = new Set()
+        for (const n of intentNodes) {
+          if ((childrenOf.get(n.id) || []).some(cid => intentIdSet.has(cid))) {
+            containerIntentSet.add(n.id)
+          }
+        }
+        const inboundIntents = new Map()
+        for (const intentNode of intentNodes) {
+          for (const refId of [...(intentNode.relatesTo || []), ...(intentNode.dependsOn || [])]) {
+            if (!byId.has(refId) || intentIdSet.has(refId)) continue
+            if (!inboundIntents.has(refId)) inboundIntents.set(refId, new Set())
+            inboundIntents.get(refId).add(intentNode.id)
+          }
+        }
+        const isAnc = (ancId, nodeId) => {
+          let cur = byId.get(nodeId)?.parentId || null
+          const seen = new Set([nodeId])
+          while (cur && !seen.has(cur)) {
+            if (cur === ancId) return true
+            seen.add(cur)
+            cur = byId.get(cur)?.parentId || null
+          }
+          return false
+        }
+        for (const n of nodes) {
+          if (intentIdSet.has(n.id)) continue
+          const uncategorized = Boolean(n.parentId && containerIntentSet.has(n.parentId))
+          const rawDirs = new Set()
+          let cur = n.parentId
+          const seen = new Set([n.id])
+          while (cur && !seen.has(cur)) {
+            seen.add(cur)
+            const anc = byId.get(cur)
+            if (!anc) break
+            if (intentIdSet.has(anc.id)) {
+              if (!containerIntentSet.has(anc.id)) rawDirs.add(anc.id)
+              break
+            }
+            cur = anc.parentId
+          }
+          for (const refId of [...(n.relatesTo || []), ...(n.dependsOn || [])]) {
+            if (intentIdSet.has(refId)) rawDirs.add(refId)
+          }
+          const inb = inboundIntents.get(n.id)
+          if (inb) for (const id of inb) rawDirs.add(id)
+          const dirIds = Array.from(rawDirs).filter(id => (
+            !containerIntentSet.has(id) || !Array.from(rawDirs).some(o => o !== id && isAnc(id, o))
+          ))
+          const crossDirection = dirIds.length >= 2
+          if (uncategorized || crossDirection) {
+            liminalById.set(n.id, {
+              uncategorized,
+              crossDirection,
+              directions: dirIds.map(id => ({ id, title: byId.get(id)?.title || id })),
+            })
+          }
         }
       }
 
@@ -5051,6 +5277,7 @@ window.__ModuleLoader__.load({
       return {
         viewSnapshot,
         heatById,
+        liminalById,
         hiddenFreeOpenCount,
         descendantStats,
         hiddenNodeIds,
@@ -5120,7 +5347,7 @@ window.__ModuleLoader__.load({
       return data
     }
 
-    async function apiPost(endpoint, payload) {
+    async function apiPost(endpoint, payload, { retriedToken = false } = {}) {
       if (!cachedUiBossToken) {
         try {
           await apiGet('/api/dsh-intent-tree.workspaces')
@@ -5139,7 +5366,18 @@ window.__ModuleLoader__.load({
         headers,
         body: JSON.stringify(payload),
       })
+      captureUiToken(resp)
       const data = await resp.json().catch(() => ({ ok: false, error: { code: 'BAD_JSON', message: 'Invalid JSON response' } }))
+      if (resp.status === 403 && !retriedToken) {
+        // Host restarts rotate the in-memory UI token; refresh it once transparently and retry.
+        cachedUiBossToken = ''
+        try {
+          await apiGet('/api/dsh-intent-tree.workspaces')
+        } catch {}
+        if (cachedUiBossToken) {
+          return apiPost(endpoint, payload, { retriedToken: true })
+        }
+      }
       if (!resp.ok || data.ok === false) {
         const err = new Error(data?.error?.message || `HTTP ${resp.status}`)
         err.code = data?.error?.code || `HTTP_${resp.status}`
@@ -5485,6 +5723,112 @@ window.__ModuleLoader__.load({
     const ARCHIVE_WORKSPACES_ROOT_ID = 'fed:archive-workspaces'
     const MAX_FEDERATED_TRUNK_OPENS = 3
 
+    function parseCrossWorkspaceRef(raw) {
+      if (typeof raw !== 'string') return null
+      const trimmed = raw.trim()
+      if (!trimmed.startsWith('ws:')) return null
+      const rest = trimmed.slice(3)
+      const sepIdx = rest.lastIndexOf('::')
+      if (sepIdx <= 0) return null
+      const workspace = rest.slice(0, sepIdx).trim()
+      const nodeId = rest.slice(sepIdx + 2).trim()
+      if (!workspace || !nodeId) return null
+      return {
+        workspace,
+        nodeId,
+        raw: `ws:${workspace}::${nodeId}`,
+      }
+    }
+
+    function parseFederatedNodeId(raw) {
+      if (typeof raw !== 'string') return null
+      const trimmed = raw.trim()
+      if (!trimmed.startsWith('fed:node:') && !trimmed.startsWith('fed:open:')) return null
+      const prefixLen = trimmed.startsWith('fed:node:') ? 9 : 9
+      const rest = trimmed.slice(prefixLen)
+      const sepIdx = rest.lastIndexOf('::')
+      if (sepIdx <= 0) return null
+      const workspace = rest.slice(0, sepIdx).trim()
+      const nodeId = rest.slice(sepIdx + 2).trim()
+      if (!workspace || !nodeId) return null
+      return {
+        kind: trimmed.startsWith('fed:open:') ? 'open' : 'node',
+        workspace,
+        nodeId,
+      }
+    }
+
+    function resolveWorkspaceDisplayName(wsPath, workspacesList = []) {
+      if (!wsPath || typeof wsPath !== 'string') return ''
+      const clean = wsPath.trim()
+      if (!clean) return ''
+      if (clean === GLOBAL_WORKSPACE_ID) return '✦ 全局'
+      if (Array.isArray(workspacesList)) {
+        const hit = workspacesList.find(w => w && (w.path === clean || w.workspace === clean))
+        if (hit && (hit.title || hit.name)) return String(hit.title || hit.name).trim()
+      }
+      return basenameOfPath(clean) || clean
+    }
+
+    function formatCrossRefLabel(rawRef, {
+      workspacesList = [],
+      itemMap = null,
+      rawNodeLookup = null,
+      currentWorkspace = '',
+    } = {}) {
+      if (typeof rawRef !== 'string' || !rawRef.trim()) {
+        return { label: '', workspaceName: '', workspacePath: '', nodeId: '', title: '', status: '', isCross: false, tooltip: '' }
+      }
+      const trimmed = rawRef.trim()
+      const cross = parseCrossWorkspaceRef(trimmed)
+      if (cross) {
+        const wsName = resolveWorkspaceDisplayName(cross.workspace, workspacesList)
+        const fedKey = fedNodeId(cross.workspace, cross.nodeId)
+        const lookedUp = rawNodeLookup?.get?.(fedKey) || itemMap?.get?.(fedKey)?.data || null
+        const title = lookedUp?.title || cross.nodeId
+        const isSameWs = Boolean(currentWorkspace && cross.workspace === currentWorkspace)
+        return {
+          label: isSameWs ? title : `${wsName} · ${title}`,
+          workspaceName: wsName,
+          workspacePath: cross.workspace,
+          nodeId: cross.nodeId,
+          title,
+          status: lookedUp?.status || '',
+          isCross: !isSameWs,
+          tooltip: `${wsName} (${cross.workspace}) · ${cross.nodeId}${lookedUp?.title ? ` · ${lookedUp.title}` : ''}`,
+        }
+      }
+      const fed = parseFederatedNodeId(trimmed)
+      if (fed) {
+        const wsName = resolveWorkspaceDisplayName(fed.workspace, workspacesList)
+        const lookedUp = itemMap?.get?.(trimmed)?.data || rawNodeLookup?.get?.(trimmed) || null
+        const title = lookedUp?.title || fed.nodeId
+        const isSameWs = Boolean(currentWorkspace && fed.workspace === currentWorkspace)
+        return {
+          label: isSameWs ? title : `${wsName} · ${title}`,
+          workspaceName: wsName,
+          workspacePath: fed.workspace,
+          nodeId: fed.nodeId,
+          title,
+          status: lookedUp?.status || '',
+          isCross: !isSameWs,
+          tooltip: `${wsName} (${fed.workspace}) · ${fed.nodeId}${lookedUp?.title ? ` · ${lookedUp.title}` : ''}`,
+        }
+      }
+      const localNode = itemMap?.get?.(trimmed)?.data || null
+      const title = localNode?.title || trimmed
+      return {
+        label: title,
+        workspaceName: currentWorkspace ? resolveWorkspaceDisplayName(currentWorkspace, workspacesList) : '',
+        workspacePath: currentWorkspace || '',
+        nodeId: trimmed,
+        title,
+        status: localNode?.status || '',
+        isCross: false,
+        tooltip: localNode?.title ? `${trimmed} · ${localNode.title}` : trimmed,
+      }
+    }
+
     function normalizeGlobalViewState(raw) {
       const uniq = (arr) => Array.from(new Set(
         Array.isArray(arr) ? arr.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim()) : [],
@@ -5503,6 +5847,7 @@ window.__ModuleLoader__.load({
       const nodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : []
       const openItems = Array.isArray(snapshot?.open) ? snapshot.open : []
       const byId = new Map(nodes.map(n => [n.id, n]))
+      let intentCount = 0
       let runningCount = 0
       let needsDecisionCount = 0
       let blockedCount = 0
@@ -5513,7 +5858,12 @@ window.__ModuleLoader__.load({
       let lastActivityMs = Date.parse(snapshot?.updatedAt || '') || 0
 
       for (const n of nodes) {
-        if (n.status === 'running') runningCount += 1
+        if (n.kind === 'intent') {
+          intentCount += 1
+          if (n.status === 'needs_decision') needsDecisionCount += 1
+          else if (n.status === 'blocked') blockedCount += 1
+          else if (n.status === 'correction') correctionCount += 1
+        } else if (n.status === 'running') runningCount += 1
         else if (n.status === 'needs_decision') needsDecisionCount += 1
         else if (n.status === 'blocked') blockedCount += 1
         else if (n.status === 'correction') correctionCount += 1
@@ -5521,7 +5871,7 @@ window.__ModuleLoader__.load({
         else debtCount += 1
 
         const isRoot = !n.parentId || !byId.has(n.parentId)
-        if (isRoot && n.status !== 'accepted') activeRoots += 1
+        if (isRoot && (n.kind === 'intent' || n.status !== 'accepted')) activeRoots += 1
         const ts = Math.max(Date.parse(n.updatedAt || '') || 0, Date.parse(n.createdAt || '') || 0)
         if (ts > lastActivityMs) lastActivityMs = ts
       }
@@ -5536,6 +5886,7 @@ window.__ModuleLoader__.load({
       return {
         totalNodes: nodes.length,
         activeRoots,
+        intentCount,
         runningCount,
         needsDecisionCount,
         blockedCount,
@@ -5732,7 +6083,8 @@ window.__ModuleLoader__.load({
       if ((stats.needsDecisionCount || 0) > 0) parts.push(`${stats.needsDecisionCount} 待拍板`)
       if ((stats.runningCount || 0) > 0) parts.push(`${stats.runningCount} 施工`)
       if ((stats.blockedCount || 0) > 0) parts.push(`${stats.blockedCount} 阻塞`)
-      if (parts.length === 0 && (stats.debtCount || 0) > 0) parts.push(`${stats.debtCount} debt`)
+      if ((stats.intentCount || 0) > 0) parts.push(`${stats.intentCount} 意图`)
+      if (parts.length === 0 && (stats.debtCount || 0) > 0) parts.push(`${stats.debtCount} 待点亮`)
       if (parts.length === 0 && (stats.acceptedCount || 0) > 0) parts.push(`✓ ${stats.acceptedCount}`)
       if ((stats.openTotal || 0) > 0) parts.push(`${stats.openTotal} 灵感`)
       const body = parts.length > 0 ? parts.join(' · ') : '空'
@@ -5850,11 +6202,13 @@ window.__ModuleLoader__.load({
       const effectiveCollapsedIds = new Set()
       const autoCollapsedIds = new Set()
       const heatById = new Map()
+      const liminalById = new Map()
       const workspaceMap = new Map()
       const rawNodeLookup = new Map()
       const rawOpenLookup = new Map()
       const archiveRootNodes = []
       const globalCounts = {
+        intent: 0,
         needs_decision: 0,
         running: 0,
         blocked: 0,
@@ -5867,7 +6221,14 @@ window.__ModuleLoader__.load({
       const tallySnapshotCounts = (snap) => {
         for (const n of snap?.nodes ?? []) {
           const st = n.status || 'debt'
-          globalCounts[st] = (globalCounts[st] || 0) + 1
+          if (n.kind === 'intent') {
+            globalCounts.intent = (globalCounts.intent || 0) + 1
+            if (st !== 'running' && st !== 'debt') {
+              globalCounts[st] = (globalCounts[st] || 0) + 1
+            }
+          } else {
+            globalCounts[st] = (globalCounts[st] || 0) + 1
+          }
         }
         globalCounts.open += (snap?.open ?? []).length
       }
@@ -5994,6 +6355,25 @@ window.__ModuleLoader__.load({
           const mappedParent = n.parentId && localIdMap.has(n.parentId)
             ? localIdMap.get(n.parentId)
             : trunkRootId
+          const mapRefList = (refs) => (Array.isArray(refs) ? refs : [])
+            .map(ref => {
+              if (typeof ref !== 'string' || !ref.trim()) return null
+              const cross = parseCrossWorkspaceRef(ref)
+              if (cross) return cross.raw
+              return localIdMap.get(ref) || fedNodeId(wsKey, ref)
+            })
+            .filter(Boolean)
+          const mapRelationNotes = (notes) => {
+            if (!notes || typeof notes !== 'object') return undefined
+            const mapped = {}
+            for (const [k, v] of Object.entries(notes)) {
+              if (!k || typeof v !== 'string' || !v.trim()) continue
+              const cross = parseCrossWorkspaceRef(k)
+              const mappedKey = cross ? cross.raw : (localIdMap.get(k) || fedNodeId(wsKey, k))
+              mapped[mappedKey] = v
+            }
+            return Object.keys(mapped).length > 0 ? mapped : undefined
+          }
           const nsNode = {
             ...n,
             id: nsId,
@@ -6001,8 +6381,9 @@ window.__ModuleLoader__.load({
             workspacePath: wsKey,
             workspaceName: wsName,
             parentId: mappedParent,
-            dependsOn: (n.dependsOn ?? []).map(did => localIdMap.get(did)).filter(Boolean),
-            relatesTo: (n.relatesTo ?? []).map(rid => localIdMap.get(rid)).filter(Boolean),
+            dependsOn: mapRefList(n.dependsOn),
+            relatesTo: mapRefList(n.relatesTo),
+            ...(n.relationNotes ? { relationNotes: mapRelationNotes(n.relationNotes) } : {}),
           }
           visibleNodes.push(nsNode)
           if (isInternalArchive) {
@@ -6011,6 +6392,16 @@ window.__ModuleLoader__.load({
             rawNodeLookup.set(nsId, nsNode)
           }
           heatById.set(nsId, n.heat || sub.heatById?.get(n.id) || 'warm')
+          const localLiminal = sub.liminalById?.get(n.id)
+          if (localLiminal) {
+            liminalById.set(nsId, {
+              ...localLiminal,
+              directions: (localLiminal.directions || []).map(dir => ({
+                ...dir,
+                id: localIdMap.get(dir.id) || fedNodeId(wsKey, dir.id),
+              })),
+            })
+          }
 
           const st = sub.descendantStats?.[n.id]
           if (st) descendantStats[nsId] = st
@@ -6166,6 +6557,18 @@ window.__ModuleLoader__.load({
         for (const dw of dormantWorkspaces) {
           tallySnapshotCounts(dw.snapshot)
           dormantTotalNodes += dw.stats.totalNodes || 0
+          for (const rawN of dw.snapshot?.nodes ?? []) {
+            const nsId = fedNodeId(dw.workspace, rawN.id)
+            if (!rawNodeLookup.has(nsId)) {
+              rawNodeLookup.set(nsId, {
+                ...rawN,
+                id: nsId,
+                rawNodeId: rawN.id,
+                workspacePath: dw.workspace,
+                workspaceName: dw.name,
+              })
+            }
+          }
         }
         const archiveWsNode = {
           id: ARCHIVE_WORKSPACES_ROOT_ID,
@@ -6235,6 +6638,7 @@ window.__ModuleLoader__.load({
 
       // 4. Cross-workspace links (depends_on -> dashed dep curve, relates_to -> subtle thematic curve)
       const visibleIdSet = new Set(visibleNodes.map(n => n.id))
+      const dormantWsSet = new Set(dormantWorkspaces.map(dw => dw.workspace))
       const resolveCrossEndpoint = (ws, nodeId) => {
         if (!ws) return null
         if (nodeId) {
@@ -6243,9 +6647,16 @@ window.__ModuleLoader__.load({
         }
         const trunk = fedWorkspaceRootId(ws)
         if (visibleIdSet.has(trunk)) return trunk
+        if (dormantWsSet.has(ws) && visibleIdSet.has(ARCHIVE_WORKSPACES_ROOT_ID)) {
+          return ARCHIVE_WORKSPACES_ROOT_ID
+        }
         return null
       }
 
+      const wsNameByPath = new Map([[GLOBAL_WORKSPACE_ID, '✦ 全局']])
+      for (const w of normalizedWorkspaces) {
+        if (w?.workspace) wsNameByPath.set(w.workspace, w.name || basenameOfPath(w.workspace) || w.workspace)
+      }
       const crossLinksResolved = []
       rawCrossLinks.forEach((link, idx) => {
         if (!link) return
@@ -6253,14 +6664,39 @@ window.__ModuleLoader__.load({
         const toId = resolveCrossEndpoint(link.toWorkspace, link.toNodeId)
         if (!fromId || !toId || fromId === toId) return
         const isDep = link.kind === 'depends_on' || link.kind === 'dep'
+        const fromExactId = link.fromNodeId ? fedNodeId(link.fromWorkspace, link.fromNodeId) : ''
+        const toExactId = link.toNodeId ? fedNodeId(link.toWorkspace, link.toNodeId) : ''
+        const fromRawNode = fromExactId ? rawNodeLookup.get(fromExactId) : null
+        const toRawNode = toExactId ? rawNodeLookup.get(toExactId) : null
+        const fromWsName = wsNameByPath.get(link.fromWorkspace) || resolveWorkspaceDisplayName(link.fromWorkspace)
+        const toWsName = wsNameByPath.get(link.toWorkspace) || resolveWorkspaceDisplayName(link.toWorkspace)
+        const toStatus = link.toStatus || toRawNode?.status || ''
+        const fromStatus = link.fromStatus || fromRawNode?.status || ''
+        const satisfied = typeof link.satisfied === 'boolean'
+          ? link.satisfied
+          : Boolean(isDep && toStatus === 'accepted')
         const edge = {
           id: `xlink:${link.id || idx}:${fromId}->${toId}`,
           from: fromId,
           to: toId,
           kind: isDep ? 'dep' : 'relates_to',
-          satisfied: false,
+          satisfied,
           isCrossWorkspace: true,
           crossLink: link,
+          crossMeta: {
+            fromWorkspace: link.fromWorkspace || '',
+            fromWorkspaceName: fromWsName,
+            fromNodeId: link.fromNodeId || '',
+            fromExactId,
+            fromTitle: link.fromTitle || fromRawNode?.title || link.fromNodeId || fromWsName,
+            fromStatus,
+            toWorkspace: link.toWorkspace || '',
+            toWorkspaceName: toWsName,
+            toNodeId: link.toNodeId || '',
+            toExactId,
+            toTitle: link.toTitle || toRawNode?.title || link.toNodeId || toWsName,
+            toStatus,
+          },
         }
         visibleEdges.push(edge)
         crossLinksResolved.push(edge)
@@ -6291,6 +6727,7 @@ window.__ModuleLoader__.load({
         autoCollapsedIds,
         archiveRootNodes,
         heatById,
+        liminalById,
         crossLinksResolved,
       }
     }
@@ -6831,7 +7268,7 @@ window.__ModuleLoader__.load({
       preferWide = false,
       initialScopeMode = null,
     }) {
-      const allowWorkspaceSwitch = Boolean(preferWide)
+      const allowWorkspaceSwitch = true
       const useSessionsSafe = typeof useSessionsProp === 'function' ? useSessionsProp : NOOP_USE_SESSIONS
       const useWorkspacesSafe = typeof useWorkspacesProp === 'function' ? useWorkspacesProp : NOOP_USE_WORKSPACES
 
@@ -6926,13 +7363,16 @@ window.__ModuleLoader__.load({
       const [archiveConfirmId, setArchiveConfirmId] = useState(null)
       const [wrapSearch, setWrapSearch] = useState('')
       const [editStatus, setEditStatus] = useState('')
+      const [editKind, setEditKind] = useState('task')
+      const [newRelNote, setNewRelNote] = useState('')
+      const [wrapAsIntent, setWrapAsIntent] = useState(false)
 
       const [theme, setTheme] = useState('garden')
       const [layoutDirection, setLayoutDirection] = useState(() => readSavedLayoutDirection())
       const [scopeMode, setScopeMode] = useState(() => (
         preferWide && initialScopeMode === 'global' ? 'global' : 'workspace'
       ))
-      const isGlobalMode = Boolean(preferWide && scopeMode === 'global')
+      const isGlobalMode = scopeMode === 'global'
       const [globalData, setGlobalData] = useState(null)
       const [globalViewState, setGlobalViewState] = useState(() => (
         normalizeGlobalViewState(readLocalStorageJson(GLOBAL_VIEW_STORAGE_KEY, null))
@@ -7202,31 +7642,77 @@ window.__ModuleLoader__.load({
 
       const workspaces = useMemo(() => {
         const byPath = new Map()
-        const push = (rawPath, name, workspaceId = null) => {
+        const mergeEntry = (rawPath, meta = {}) => {
           if (!rawPath || typeof rawPath !== 'string') return
           const clean = rawPath.trim()
           if (!clean) return
-          if (!byPath.has(clean)) {
-            byPath.set(clean, {
-              path: clean,
-              name: name || basenameOfPath(clean) || clean,
-              workspaceId,
-            })
-          }
+          const existing = byPath.get(clean)
+          const resolvedName = meta.title || meta.name || existing?.name || basenameOfPath(clean) || clean
+          const nextInitialized = typeof meta.initialized === 'boolean'
+            ? meta.initialized
+            : (typeof meta.hasIntentTree === 'boolean'
+                ? meta.hasIntentTree
+                : existing?.initialized)
+          const nextSessionIds = Array.isArray(meta.sessionIds)
+            ? Array.from(new Set([...(existing?.sessionIds || []), ...meta.sessionIds]))
+            : existing?.sessionIds
+          byPath.set(clean, {
+            ...(existing || {}),
+            path: clean,
+            name: resolvedName,
+            title: meta.title || existing?.title || resolvedName,
+            workspaceId: meta.workspaceId || existing?.workspaceId || null,
+            ...(typeof nextInitialized === 'boolean' ? { initialized: nextInitialized } : {}),
+            ...(typeof meta.hasIntentTree === 'boolean' ? { hasIntentTree: meta.hasIntentTree } : {}),
+            ...(typeof meta.activeCount === 'number' ? { activeCount: meta.activeCount } : {}),
+            ...(typeof meta.runningCount === 'number' ? { runningCount: meta.runningCount } : {}),
+            ...(typeof meta.needsDecisionCount === 'number' ? { needsDecisionCount: meta.needsDecisionCount } : {}),
+            ...(typeof meta.totalCount === 'number' ? { totalCount: meta.totalCount } : {}),
+            ...(typeof meta.isEmpty === 'boolean' ? { isEmpty: meta.isEmpty } : {}),
+            ...(typeof meta.isDormant === 'boolean' ? { isDormant: meta.isDormant } : {}),
+            ...(Array.isArray(nextSessionIds) ? { sessionIds: nextSessionIds } : {}),
+          })
         }
         if (Array.isArray(clientWorkspaceItems)) {
           for (const ws of clientWorkspaceItems) {
-            if (ws?.path) push(ws.path, ws.title || ws.name || basenameOfPath(ws.path), ws.workspaceId || ws.id || null)
+            if (ws?.path) {
+              mergeEntry(ws.path, {
+                title: ws.title,
+                name: ws.name || basenameOfPath(ws.path),
+                workspaceId: ws.workspaceId || ws.id || null,
+                sessionIds: Array.isArray(ws.sessionIds) ? ws.sessionIds : undefined,
+              })
+            }
           }
         }
         for (const ws of serverWorkspaces) {
-          if (ws?.path) push(ws.path, ws.name || basenameOfPath(ws.path), ws.workspaceId || null)
+          if (ws?.path) {
+            mergeEntry(ws.path, {
+              title: ws.title,
+              name: ws.name || basenameOfPath(ws.path),
+              workspaceId: ws.workspaceId || null,
+              initialized: ws.initialized,
+              hasIntentTree: ws.hasIntentTree,
+              activeCount: ws.activeCount,
+              runningCount: ws.runningCount,
+              needsDecisionCount: ws.needsDecisionCount,
+              totalCount: ws.totalCount,
+              isEmpty: ws.isEmpty,
+              isDormant: ws.isDormant,
+              sessionIds: Array.isArray(ws.sessionIds) ? ws.sessionIds : undefined,
+            })
+          }
         }
         if (followedWorkspacePath) {
-          push(followedWorkspacePath, basenameOfPath(followedWorkspacePath))
+          mergeEntry(followedWorkspacePath, { name: basenameOfPath(followedWorkspacePath) })
         }
         return Array.from(byPath.values())
       }, [followedWorkspacePath, clientWorkspaceItems, serverWorkspaces])
+
+      const serverWorkspacesRef = useRef(serverWorkspaces)
+      serverWorkspacesRef.current = serverWorkspaces
+      const knownWorkspacePathsRef = useRef(new Set())
+      knownWorkspacePathsRef.current = new Set(workspaces.map(w => w.path))
 
       useEffect(() => {
         if (!allowWorkspaceSwitch && manualWorkspacePath !== null) {
@@ -7238,9 +7724,12 @@ window.__ModuleLoader__.load({
         const sessionKey = `${boundSessionId}::${followedWorkspacePath}`
         if (prevSessionKeyRef.current && prevSessionKeyRef.current !== sessionKey) {
           setManualWorkspacePath(null)
+          if (!preferWide) {
+            setScopeMode('workspace')
+          }
         }
         prevSessionKeyRef.current = sessionKey
-      }, [boundSessionId, followedWorkspacePath])
+      }, [boundSessionId, followedWorkspacePath, preferWide])
 
       const effectiveManualWorkspace = allowWorkspaceSwitch ? manualWorkspacePath : null
       const targetWorkspacePath = effectiveManualWorkspace || followedWorkspacePath
@@ -7250,53 +7739,77 @@ window.__ModuleLoader__.load({
         (!followedWorkspacePath || effectiveManualWorkspace !== followedWorkspacePath),
       )
 
+      const inflightSnapshotRef = useRef({ key: '', promise: null })
+      const lastLoadedSnapshotRef = useRef({ key: '', ts: 0, snapshot: null })
+
       const loadSnapshot = useCallback(async (targetWs, opts = {}) => {
-        const { silent = false, sessionId = '' } = opts || {}
+        const { silent = false, sessionId = '', force = false } = opts || {}
+        const reqKey = targetWs ? `ws:${targetWs}` : (sessionId ? `sid:${sessionId}` : 'default')
+        if (!force && inflightSnapshotRef.current.key === reqKey && inflightSnapshotRef.current.promise) {
+          return inflightSnapshotRef.current.promise
+        }
+        if (
+          silent &&
+          !force &&
+          lastLoadedSnapshotRef.current.key === reqKey &&
+          lastLoadedSnapshotRef.current.snapshot &&
+          Date.now() - lastLoadedSnapshotRef.current.ts < 350
+        ) {
+          return lastLoadedSnapshotRef.current.snapshot
+        }
         const seq = ++requestSeqRef.current
         if (!silent) {
           setLoading(true)
           setErrorBanner(null)
         }
-        try {
-          const params = new URLSearchParams()
-          if (targetWs) {
-            params.set('workspace', targetWs)
-          } else if (sessionId) {
-            params.set('sessionId', sessionId)
+        const run = (async () => {
+          try {
+            const params = new URLSearchParams()
+            if (targetWs) {
+              params.set('workspace', targetWs)
+            } else if (sessionId) {
+              params.set('sessionId', sessionId)
+            }
+            const q = params.toString() ? `?${params.toString()}` : ''
+            const data = await apiGet(`/api/dsh-intent-tree.snapshot${q}`)
+            if (seq !== requestSeqRef.current) return null
+            const nextSnap = data.snapshot
+            const prevWs = activeWorkspaceRef.current
+            const nextWs = nextSnap?.workspacePath || targetWs || ''
+            setSnapshot(nextSnap)
+            setSseLiveRunningIds(null)
+            if (prevWs && nextWs && prevWs !== nextWs) {
+              setSelectedId(null)
+              setConflictError(null)
+              setFilterStatus(null)
+              setSearchQuery('')
+              initialFitKeyRef.current = ''
+            } else if (!silent) {
+              setConflictError(null)
+            }
+            if (nextWs) {
+              activeWorkspaceRef.current = nextWs
+              setWorkspacePath(nextWs)
+            }
+            activeSessionRef.current = sessionId || boundSessionIdRef.current || ''
+            latestRevisionRef.current = typeof nextSnap?.revision === 'number' ? nextSnap.revision : 0
+            lastLoadedSnapshotRef.current = { key: reqKey, ts: Date.now(), snapshot: nextSnap }
+            return nextSnap
+          } catch (err) {
+            if (seq !== requestSeqRef.current) return null
+            if (!silent) setErrorBanner(err.message || String(err))
+            return null
+          } finally {
+            if (inflightSnapshotRef.current.promise === run) {
+              inflightSnapshotRef.current = { key: '', promise: null }
+            }
+            if (!silent && seq === requestSeqRef.current) {
+              setLoading(false)
+            }
           }
-          const q = params.toString() ? `?${params.toString()}` : ''
-          const data = await apiGet(`/api/dsh-intent-tree.snapshot${q}`)
-          if (seq !== requestSeqRef.current) return null
-          const nextSnap = data.snapshot
-          const prevWs = activeWorkspaceRef.current
-          const nextWs = nextSnap?.workspacePath || targetWs || ''
-          setSnapshot(nextSnap)
-          setSseLiveRunningIds(null)
-          if (prevWs && nextWs && prevWs !== nextWs) {
-            setSelectedId(null)
-            setConflictError(null)
-            setFilterStatus(null)
-            setSearchQuery('')
-            initialFitKeyRef.current = ''
-          } else if (!silent) {
-            setConflictError(null)
-          }
-          if (nextWs) {
-            activeWorkspaceRef.current = nextWs
-            setWorkspacePath(nextWs)
-          }
-          activeSessionRef.current = sessionId || boundSessionIdRef.current || ''
-          latestRevisionRef.current = typeof nextSnap?.revision === 'number' ? nextSnap.revision : 0
-          return nextSnap
-        } catch (err) {
-          if (seq !== requestSeqRef.current) return null
-          if (!silent) setErrorBanner(err.message || String(err))
-          return null
-        } finally {
-          if (!silent && seq === requestSeqRef.current) {
-            setLoading(false)
-          }
-        }
+        })()
+        inflightSnapshotRef.current = { key: reqKey, promise: run }
+        return run
       }, [])
 
       const loadWorkspaces = useCallback(async () => {
@@ -7310,38 +7823,51 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
-      const loadGlobalFederation = useCallback(async ({ silent = false } = {}) => {
+      const inflightGlobalRef = useRef(null)
+
+      const loadGlobalFederation = useCallback(async ({ silent = false, force = false } = {}) => {
+        if (silent && !force && inflightGlobalRef.current) {
+          return inflightGlobalRef.current
+        }
         const seq = ++globalRequestSeqRef.current
         if (!silent) {
           setLoading(true)
           setErrorBanner(null)
         }
-        try {
-          const data = await fetchGlobalFederation()
-          if (seq !== globalRequestSeqRef.current) return null
-          setGlobalData(data)
-          setGlobalFallbackMode(Boolean(data?.synthesizedFallback))
-          if (!globalLoadedOnceRef.current && data?.viewState) {
-            globalLoadedOnceRef.current = true
-            setGlobalViewState(normalizeGlobalViewState(data.viewState))
+        const run = (async () => {
+          try {
+            const data = await fetchGlobalFederation()
+            if (seq !== globalRequestSeqRef.current) return null
+            setGlobalData(data)
+            setGlobalFallbackMode(Boolean(data?.synthesizedFallback))
+            if (!globalLoadedOnceRef.current && data?.viewState) {
+              globalLoadedOnceRef.current = true
+              setGlobalViewState(normalizeGlobalViewState(data.viewState))
+            }
+            if (Array.isArray(data?.errors) && data.errors.length > 0) {
+              const summary = data.errors
+                .map(e => `${e?.name || e?.workspace || '未知工作区'}（${e?.code || 'ERROR'}）`)
+                .join('、')
+              setErrorBanner(`部分工作区账本读取失败（已跳过）：${summary}`)
+            } else if (!silent) {
+              setErrorBanner(null)
+            }
+            return data
+          } catch (err) {
+            if (seq !== globalRequestSeqRef.current) return null
+            if (!silent) setErrorBanner(err?.message || String(err))
+            return null
+          } finally {
+            if (inflightGlobalRef.current === run) {
+              inflightGlobalRef.current = null
+            }
+            if (!silent && seq === globalRequestSeqRef.current) {
+              setLoading(false)
+            }
           }
-          if (Array.isArray(data?.errors) && data.errors.length > 0) {
-            const summary = data.errors
-              .map(e => `${e?.name || e?.workspace || '未知工作区'}（${e?.code || 'ERROR'}）`)
-              .join('、')
-            setErrorBanner(`部分工作区账本读取失败（已跳过）：${summary}`)
-          }
-          setSyncStatus('live')
-          return data
-        } catch (err) {
-          if (seq !== globalRequestSeqRef.current) return null
-          if (!silent) setErrorBanner(err?.message || String(err))
-          return null
-        } finally {
-          if (!silent && seq === globalRequestSeqRef.current) {
-            setLoading(false)
-          }
-        }
+        })()
+        inflightGlobalRef.current = run
+        return run
       }, [])
 
       const updateGlobalViewState = useCallback((updater) => {
@@ -7393,7 +7919,11 @@ window.__ModuleLoader__.load({
       const drillIntoWorkspace = useCallback((wsPath) => {
         if (!wsPath || wsPath === GLOBAL_WORKSPACE_ID) return
         setScopeMode('workspace')
-        setManualWorkspacePath(wsPath)
+        if (followedWorkspacePath && wsPath === followedWorkspacePath) {
+          setManualWorkspacePath(null)
+        } else {
+          setManualWorkspacePath(wsPath)
+        }
         setSelectedId(null)
         setHoveredId(null)
         setFilterStatus(null)
@@ -7401,10 +7931,9 @@ window.__ModuleLoader__.load({
         setHubDrawerOpen(false)
         initialFitKeyRef.current = ''
         void loadSnapshot(wsPath, { silent: false })
-      }, [loadSnapshot])
+      }, [followedWorkspacePath, loadSnapshot])
 
       const returnToGlobalMode = useCallback(() => {
-        if (!preferWide) return
         setScopeMode('global')
         setSelectedId(null)
         setHoveredId(null)
@@ -7412,7 +7941,7 @@ window.__ModuleLoader__.load({
         setSearchQuery('')
         initialFitKeyRef.current = ''
         void loadGlobalFederation({ silent: false })
-      }, [preferWide, loadGlobalFederation])
+      }, [loadGlobalFederation])
 
       const loadHubOverview = useCallback(async ({ silent = false } = {}) => {
         if (!silent) setHubLoading(true)
@@ -7522,30 +8051,40 @@ window.__ModuleLoader__.load({
         if (!tabActions || typeof tabActions.bindCommands !== 'function') return
         return tabActions.bindCommands({
           refresh: () => {
+            if (isGlobalMode) {
+              void loadGlobalFederation({ silent: false, force: true })
+              void loadWorkspaces()
+              return
+            }
             const ws = targetWorkspacePath || (workspaceMatchesCurrentSession ? activeWorkspaceRef.current : '')
             void loadSnapshot(ws, {
               silent: false,
+              force: true,
               sessionId: ws ? '' : boundSessionId,
             })
           },
         })
-      }, [tabActions, loadSnapshot, targetWorkspacePath, boundSessionId, workspaceMatchesCurrentSession])
+      }, [tabActions, isGlobalMode, loadGlobalFederation, loadWorkspaces, loadSnapshot, targetWorkspacePath, boundSessionId, workspaceMatchesCurrentSession])
 
       useEffect(() => {
         const wasVisible = prevTabVisibleRef.current
         prevTabVisibleRef.current = tabVisible
         if (!wasVisible && tabVisible) {
+          if (isGlobalMode) {
+            void loadGlobalFederation({ silent: true })
+            return
+          }
           const ws = targetWorkspacePath || (workspaceMatchesCurrentSession ? activeWorkspaceRef.current : '')
           if (ws || boundSessionId) {
             void loadSnapshot(ws, { silent: true, sessionId: ws ? '' : boundSessionId })
           }
         }
-      }, [tabVisible, targetWorkspacePath, boundSessionId, loadSnapshot, workspaceMatchesCurrentSession])
+      }, [tabVisible, isGlobalMode, loadGlobalFederation, targetWorkspacePath, boundSessionId, loadSnapshot, workspaceMatchesCurrentSession])
 
-      // Real-time SSE sync (/api/dsh-intent-tree.events) — active in single-workspace mode
+      // Real-time SSE sync (/api/dsh-intent-tree.events) — active in both global (workspace=*) and single-workspace modes
       const sseWorkspaceTarget = targetWorkspacePath || (workspaceMatchesCurrentSession ? workspacePath : '')
       const sseSessionFallback = sseWorkspaceTarget ? '' : boundSessionId
-      const shouldStream = Boolean(!isGlobalMode && tabVisible && pageVisible && (sseWorkspaceTarget || sseSessionFallback))
+      const shouldStream = Boolean(tabVisible && pageVisible && (isGlobalMode || sseWorkspaceTarget || sseSessionFallback))
 
       useEffect(() => {
         if (!shouldStream || typeof EventSource === 'undefined') {
@@ -7556,8 +8095,10 @@ window.__ModuleLoader__.load({
         let disposed = false
         let es = null
         let reconnectTimer = null
+        let globalDebounceTimer = null
         let fallbackPollTimer = null
         let retryMs = 1500
+        let hadDisconnect = false
 
         const clearFallbackPoll = () => {
           if (fallbackPollTimer) {
@@ -7566,29 +8107,57 @@ window.__ModuleLoader__.load({
           }
         }
 
+        const clearGlobalDebounce = () => {
+          if (globalDebounceTimer) {
+            clearTimeout(globalDebounceTimer)
+            globalDebounceTimer = null
+          }
+        }
+
+        const scheduleGlobalRefresh = (delayMs = 200, { refreshWorkspaces = false } = {}) => {
+          if (disposed) return
+          clearGlobalDebounce()
+          globalDebounceTimer = setTimeout(() => {
+            globalDebounceTimer = null
+            if (disposed) return
+            void loadGlobalFederation({ silent: true })
+            if (refreshWorkspaces) void loadWorkspaces()
+          }, delayMs)
+        }
+
         const startFallbackPoll = () => {
           if (fallbackPollTimer || disposed) return
           fallbackPollTimer = setInterval(() => {
             if (disposed) return
+            if (isGlobalMode) {
+              void loadGlobalFederation({ silent: true })
+              return
+            }
             const ws = sseWorkspaceTarget || (sseSessionFallback ? '' : activeWorkspaceRef.current)
             void loadSnapshot(ws, {
               silent: true,
               sessionId: ws ? '' : sseSessionFallback,
             })
-          }, 4000)
+          }, isGlobalMode ? 5000 : 4000)
         }
 
         const connect = () => {
           if (disposed) return
           setSyncStatus('connecting')
           const params = new URLSearchParams()
-          if (sseWorkspaceTarget) params.set('workspace', sseWorkspaceTarget)
-          else if (sseSessionFallback) params.set('sessionId', sseSessionFallback)
+          if (isGlobalMode) {
+            params.set('workspace', '*')
+          } else if (sseWorkspaceTarget) {
+            params.set('workspace', sseWorkspaceTarget)
+          } else if (sseSessionFallback) {
+            params.set('sessionId', sseSessionFallback)
+          }
           const url = `/api/dsh-intent-tree.events?${params.toString()}`
 
           try {
             es = new EventSource(url, { withCredentials: true })
           } catch {
+            hadDisconnect = true
             setSyncStatus('reconnecting')
             startFallbackPoll()
             return
@@ -7599,6 +8168,14 @@ window.__ModuleLoader__.load({
             retryMs = 1500
             setSyncStatus('live')
             clearFallbackPoll()
+            if (isGlobalMode) {
+              if (hadDisconnect) {
+                hadDisconnect = false
+                scheduleGlobalRefresh(120, { refreshWorkspaces: true })
+              }
+              return
+            }
+            hadDisconnect = false
             try {
               const msg = JSON.parse(ev.data || '{}')
               const rev = typeof msg.revision === 'number' ? msg.revision : -1
@@ -7615,56 +8192,87 @@ window.__ModuleLoader__.load({
             } catch {}
           })
 
-          es.addEventListener('revision', (ev) => {
-            if (disposed) return
-            setSyncStatus('live')
-            try {
-              const msg = JSON.parse(ev.data || '{}')
-              const rev = typeof msg.revision === 'number' ? msg.revision : -1
-              const msgWs = msg.workspacePath || sseWorkspaceTarget || activeWorkspaceRef.current
-              if (rev > latestRevisionRef.current || (msgWs && msgWs !== activeWorkspaceRef.current)) {
-                void loadSnapshot(msgWs, { silent: true })
-              }
-            } catch {
-              void loadSnapshot(sseWorkspaceTarget || activeWorkspaceRef.current, { silent: true })
-            }
-          })
-
-          es.addEventListener('live_sessions', (ev) => {
-            if (disposed) return
-            try {
-              const msg = JSON.parse(ev.data || '{}')
-              if (Array.isArray(msg.runningIds)) {
-                setSseLiveRunningIds(msg.runningIds)
-              }
-              if (msg.activeSpanBySession && typeof msg.activeSpanBySession === 'object' && Object.keys(msg.activeSpanBySession).length > 0) {
-                const derived = {}
-                for (const [sid, sp] of Object.entries(msg.activeSpanBySession)) {
-                  if (!sp || !sp.open) continue
-                  derived[sid] = {
-                    nodeIds: Array.isArray(sp.activeNodeIds) ? sp.activeNodeIds : (sp.nodeIds || []),
-                    claimedNodeIds: Array.isArray(sp.claimedNodeIds) ? sp.claimedNodeIds : [],
-                    touchedNodeIds: Array.isArray(sp.touchedNodeIds) ? sp.touchedNodeIds : [],
-                    explicit: Array.isArray(sp.claimedNodeIds) && sp.claimedNodeIds.length > 0,
-                    note: sp.note || '',
+          if (isGlobalMode) {
+            const onGlobalUpdate = (ev) => {
+              if (disposed) return
+              retryMs = 1500
+              setSyncStatus('live')
+              clearFallbackPoll()
+              let needRefreshWorkspaces = false
+              try {
+                const msg = JSON.parse(ev.data || '{}')
+                const touchedList = []
+                if (typeof msg.workspace === 'string' && msg.workspace && msg.workspace !== GLOBAL_WORKSPACE_ID && msg.workspace !== '*') {
+                  touchedList.push(msg.workspace)
+                }
+                if (Array.isArray(msg.workspaces)) {
+                  for (const w of msg.workspaces) {
+                    if (typeof w === 'string' && w && w !== GLOBAL_WORKSPACE_ID && w !== '*') {
+                      touchedList.push(w)
+                    }
                   }
                 }
-                setSseLiveFocusBySession(derived)
-              } else if (msg.focusBySession && typeof msg.focusBySession === 'object') {
-                setSseLiveFocusBySession(msg.focusBySession)
+                if (touchedList.some(w => !knownWorkspacePathsRef.current.has(w))) {
+                  needRefreshWorkspaces = true
+                }
+              } catch {}
+              scheduleGlobalRefresh(200, { refreshWorkspaces: needRefreshWorkspaces })
+            }
+            es.addEventListener('global-update', onGlobalUpdate)
+            es.addEventListener('revision', onGlobalUpdate)
+          } else {
+            es.addEventListener('revision', (ev) => {
+              if (disposed) return
+              setSyncStatus('live')
+              try {
+                const msg = JSON.parse(ev.data || '{}')
+                const rev = typeof msg.revision === 'number' ? msg.revision : -1
+                const msgWs = msg.workspacePath || sseWorkspaceTarget || activeWorkspaceRef.current
+                if (rev > latestRevisionRef.current || (msgWs && msgWs !== activeWorkspaceRef.current)) {
+                  void loadSnapshot(msgWs, { silent: true })
+                }
+              } catch {
+                void loadSnapshot(sseWorkspaceTarget || activeWorkspaceRef.current, { silent: true })
               }
-            } catch {}
-          })
+            })
+
+            es.addEventListener('live_sessions', (ev) => {
+              if (disposed) return
+              try {
+                const msg = JSON.parse(ev.data || '{}')
+                if (Array.isArray(msg.runningIds)) {
+                  setSseLiveRunningIds(msg.runningIds)
+                }
+                if (msg.activeSpanBySession && typeof msg.activeSpanBySession === 'object' && Object.keys(msg.activeSpanBySession).length > 0) {
+                  const derived = {}
+                  for (const [sid, sp] of Object.entries(msg.activeSpanBySession)) {
+                    if (!sp || !sp.open) continue
+                    derived[sid] = {
+                      nodeIds: Array.isArray(sp.activeNodeIds) ? sp.activeNodeIds : (sp.nodeIds || []),
+                      claimedNodeIds: Array.isArray(sp.claimedNodeIds) ? sp.claimedNodeIds : [],
+                      touchedNodeIds: Array.isArray(sp.touchedNodeIds) ? sp.touchedNodeIds : [],
+                      explicit: Array.isArray(sp.claimedNodeIds) && sp.claimedNodeIds.length > 0,
+                      note: sp.note || '',
+                    }
+                  }
+                  setSseLiveFocusBySession(derived)
+                } else if (msg.focusBySession && typeof msg.focusBySession === 'object') {
+                  setSseLiveFocusBySession(msg.focusBySession)
+                }
+              } catch {}
+            })
+          }
 
           es.onerror = () => {
             if (disposed) return
+            hadDisconnect = true
             try { es?.close() } catch {}
             es = null
             setSyncStatus('reconnecting')
             startFallbackPoll()
             if (reconnectTimer) clearTimeout(reconnectTimer)
             const wait = retryMs
-            retryMs = Math.min(5000, Math.round(retryMs * 1.7))
+            retryMs = Math.min(isGlobalMode ? 8000 : 5000, Math.round(retryMs * 1.7))
             reconnectTimer = setTimeout(() => {
               reconnectTimer = null
               connect()
@@ -7674,6 +8282,10 @@ window.__ModuleLoader__.load({
 
         const onWindowFocus = () => {
           if (disposed) return
+          if (isGlobalMode) {
+            scheduleGlobalRefresh(150)
+            return
+          }
           const ws = sseWorkspaceTarget || (sseSessionFallback ? '' : activeWorkspaceRef.current)
           if (ws || sseSessionFallback) {
             void loadSnapshot(ws, { silent: true, sessionId: ws ? '' : sseSessionFallback })
@@ -7688,6 +8300,7 @@ window.__ModuleLoader__.load({
         return () => {
           disposed = true
           if (reconnectTimer) clearTimeout(reconnectTimer)
+          clearGlobalDebounce()
           clearFallbackPoll()
           if (es) {
             try { es.close() } catch {}
@@ -7697,7 +8310,7 @@ window.__ModuleLoader__.load({
             window.removeEventListener('focus', onWindowFocus)
           }
         }
-      }, [shouldStream, sseWorkspaceTarget, sseSessionFallback, loadSnapshot])
+      }, [shouldStream, isGlobalMode, sseWorkspaceTarget, sseSessionFallback, loadSnapshot, loadGlobalFederation, loadWorkspaces])
 
       // Shared workspace view state (.intent-tree/view.json) + localStorage fallback for pre-restart servers
       const wsViewKey = snapshot?.workspaceId || workspacePath || ''
@@ -7844,6 +8457,7 @@ window.__ModuleLoader__.load({
       const descendantStats = isGlobalMode ? (globalCanvasView?.descendantStats ?? {}) : canvasView.descendantStats
       const effectiveCollapsedIds = isGlobalMode ? (globalCanvasView?.effectiveCollapsedIds ?? emptySetRef.current) : canvasView.effectiveCollapsedIds
       const autoCollapsedIds = isGlobalMode ? (globalCanvasView?.autoCollapsedIds ?? emptySetRef.current) : canvasView.autoCollapsedIds
+      const activeLiminalById = isGlobalMode ? (globalCanvasView?.liminalById ?? null) : (canvasView?.liminalById ?? null)
       const ruleRoots = canvasView.ruleRoots || []
       const archiveRootNodes = isGlobalMode ? (globalCanvasView?.archiveRootNodes ?? emptyListRef.current) : (canvasView.archiveRootNodes || [])
       const foldedRootIds = canvasView.foldedRootIds || emptySetRef.current
@@ -8397,13 +9011,25 @@ window.__ModuleLoader__.load({
         const unwrapId = (raw) => {
           if (typeof raw !== 'string') return raw
           if (raw.startsWith('fed:node:') || raw.startsWith('fed:open:')) {
-            const idx = raw.indexOf('::')
+            const idx = raw.lastIndexOf('::')
             if (idx > 0) return raw.slice(idx + 2)
           }
           return raw
         }
         const selectedWs = selectedId ? itemMap.get(selectedId)?.data?.workspacePath : ''
         const ws = payload.workspace || (isGlobalMode ? (composerTargetWs || selectedWs || GLOBAL_WORKSPACE_ID) : (snapshot?.workspacePath || workspacePath))
+        const unwrapRefForWs = (raw) => {
+          if (typeof raw !== 'string') return raw
+          const cross = parseCrossWorkspaceRef(raw)
+          if (cross) {
+            return cross.workspace === ws ? cross.nodeId : cross.raw
+          }
+          const fed = parseFederatedNodeId(raw)
+          if (fed) {
+            return fed.workspace === ws ? fed.nodeId : `ws:${fed.workspace}::${fed.nodeId}`
+          }
+          return raw
+        }
 
         if (ws === GLOBAL_WORKSPACE_ID && globalFallbackMode) {
           showToast('全局意图账本将在下次重启服务后启用写入，当前可正常编辑各工作区节点')
@@ -8417,8 +9043,8 @@ window.__ModuleLoader__.load({
         if (cleanPayload.anchorNodeId) cleanPayload.anchorNodeId = unwrapId(cleanPayload.anchorNodeId)
         if (cleanPayload.sourceId) cleanPayload.sourceId = unwrapId(cleanPayload.sourceId)
         if (cleanPayload.targetId) cleanPayload.targetId = unwrapId(cleanPayload.targetId)
-        if (Array.isArray(cleanPayload.dependsOn)) cleanPayload.dependsOn = cleanPayload.dependsOn.map(unwrapId)
-        if (Array.isArray(cleanPayload.relatesTo)) cleanPayload.relatesTo = cleanPayload.relatesTo.map(unwrapId)
+        if (Array.isArray(cleanPayload.dependsOn)) cleanPayload.dependsOn = cleanPayload.dependsOn.map(unwrapRefForWs)
+        if (Array.isArray(cleanPayload.relatesTo)) cleanPayload.relatesTo = cleanPayload.relatesTo.map(unwrapRefForWs)
         if (Array.isArray(cleanPayload.childIds)) cleanPayload.childIds = cleanPayload.childIds.map(unwrapId)
 
         let expectedRev = cleanPayload.expectedRevision
@@ -8652,9 +9278,12 @@ window.__ModuleLoader__.load({
           setEditSummary(d.summary || '')
           setEditParentId(d.parentId || '')
           setEditStatus(d.status || 'debt')
+          setEditKind(d.kind === 'intent' ? 'intent' : (d.kind === 'decision' || d.decisionOnly ? 'decision' : 'task'))
+          setNewRelNote('')
           setWrapTitle('')
           setWrapChildIds([d.id])
           setWrapSearch('')
+          setWrapAsIntent(false)
           setMergeTargetId('')
           setArchiveConfirmId(null)
         }
@@ -8672,27 +9301,59 @@ window.__ModuleLoader__.load({
         showToast(`会话 ID：${sessionId}`)
       }, [ctx, showToast])
 
-      const jumpToSession = useCallback((sessionId, nodeId = null, anchor = null) => {
+      const resolveWorkspaceForSession = useCallback((sessionId, fallbackWs = '') => {
+        const cleanWs = (raw) => {
+          if (typeof raw !== 'string') return ''
+          const t = raw.trim()
+          return t && t !== GLOBAL_WORKSPACE_ID ? t : ''
+        }
+        if (sessionId) {
+          try {
+            const sessionsSvc = readCtxService(ctx, 'sessions')
+            const sessionsSnap = sessionsSvc?.list?.getSnapshot?.() || sessionsSvc?.getSnapshot?.() || null
+            const cwd = cleanWs(readSessionCwd(sessionsSnap, sessionId))
+            if (cwd) return cwd
+          } catch {}
+          try {
+            const workspacesSvc = readCtxService(ctx, 'workspaces')
+            const wsSnap = workspacesSvc?.list?.getSnapshot?.() || workspacesSvc?.getSnapshot?.() || null
+            const matched = cleanWs(readWorkspacePathForSession(wsSnap, sessionId))
+            if (matched) return matched
+          } catch {}
+          const serverMatched = cleanWs(readWorkspacePathForSession(serverWorkspacesRef.current, sessionId))
+          if (serverMatched) return serverMatched
+        }
+        const explicitFallback = cleanWs(fallbackWs)
+        if (explicitFallback) return explicitFallback
+        return cleanWs(snapshot?.workspacePath || activeWorkspaceRef.current || workspacePath || '')
+      }, [ctx, snapshot?.workspacePath, workspacePath])
+
+      const jumpToSession = useCallback((sessionId, nodeId = null, anchor = null, nodeWorkspace = '') => {
         if (!sessionId) return
         openSession(sessionId)
         try {
-          const currentWs = snapshot?.workspacePath || activeWorkspaceRef.current || workspacePath || ''
+          const fedParsed = typeof nodeId === 'string' ? parseFederatedNodeId(nodeId) : null
+          const cleanNodeId = fedParsed ? fedParsed.nodeId : nodeId
+          const itemWs = nodeId ? (itemMap.get(nodeId)?.data?.workspacePath || '') : ''
+          const fallbackWs = nodeWorkspace || anchor?.workspace || anchor?.cwd || fedParsed?.workspace || itemWs || ''
+          const targetWs = resolveWorkspaceForSession(sessionId, fallbackWs)
           if (typeof window !== 'undefined' && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
             window.dispatchEvent(new CustomEvent('dsh:node-tree:focus-session', {
               detail: {
-                workspace: currentWs,
+                workspace: targetWs,
                 sessionId,
-                nodeId,
+                nodeId: cleanNodeId,
                 ...(anchor ? { anchor } : {}),
                 source: 'intent-tree',
               },
             }))
           }
         } catch {}
-      }, [openSession, snapshot?.workspacePath, workspacePath])
+      }, [openSession, itemMap, resolveWorkspaceForSession])
 
       const jumpToAnchor = useCallback(async (rawAnchor, {
         nodeId = null,
+        nodeWorkspace = '',
         fallbackSessionId = null,
         quote = '',
         callId = null,
@@ -8733,13 +9394,17 @@ window.__ModuleLoader__.load({
         }
 
         try {
-          const currentWs = snapshot?.workspacePath || activeWorkspaceRef.current || workspacePath || ''
+          const fedParsed = typeof nodeId === 'string' ? parseFederatedNodeId(nodeId) : null
+          const cleanNodeId = fedParsed ? fedParsed.nodeId : nodeId
+          const itemWs = nodeId ? (itemMap.get(nodeId)?.data?.workspacePath || '') : ''
+          const fallbackWs = nodeWorkspace || resolved?.workspace || resolved?.cwd || fedParsed?.workspace || itemWs || ''
+          const targetWs = resolveWorkspaceForSession(resolved.sessionId, fallbackWs)
           if (typeof window !== 'undefined' && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
             window.dispatchEvent(new CustomEvent('dsh:node-tree:focus-session', {
               detail: {
-                workspace: currentWs,
+                workspace: targetWs,
                 sessionId: resolved.sessionId,
-                nodeId,
+                nodeId: cleanNodeId,
                 anchor: resolved,
                 source: 'intent-tree',
               },
@@ -8749,7 +9414,7 @@ window.__ModuleLoader__.load({
 
         locateAndScrollToAnchor(resolved)
         return resolved
-      }, [openSession, showToast, snapshot?.workspacePath, workspacePath])
+      }, [openSession, showToast, itemMap, resolveWorkspaceForSession])
 
       /* ---- Status Capsule Toggle + Smooth Camera Fly ---- */
       const handleCapsuleClick = (st) => {
@@ -9698,24 +10363,122 @@ window.__ModuleLoader__.load({
         const pendingKids = !isOpen && Array.isArray(d.pendingDecisionChildren) ? d.pendingDecisionChildren : []
         const decisionRec = !isOpen ? (d.lastDecision || d.latestDecision || null) : null
         const isApprovedRunning = !isOpen && d.status === 'running' && Boolean(d.decisionApproved)
-        const upstream = edges.filter(e => e.kind !== 'relates_to' && e.to === d.id).map(e => ({ edge: e, item: itemMap.get(e.from) })).filter(x => x.item)
-        const downstream = edges.filter(e => e.kind !== 'relates_to' && e.from === d.id).map(e => ({ edge: e, item: itemMap.get(e.to) })).filter(x => x.item)
-        const relatedPeers = !isOpen
-          ? edges
-              .filter(e => e.kind === 'relates_to' && (e.from === d.id || e.to === d.id))
-              .map(e => ({ edge: e, item: itemMap.get(e.from === d.id ? e.to : e.from) }))
-              .filter(x => x.item)
-          : []
+        const currentNodeWs = d.workspacePath || (!isGlobalMode ? (snapshot?.workspacePath || workspacePath || '') : '')
+        const crossRefLookup = isGlobalMode ? (globalCanvasView?.rawNodeLookup || null) : null
+        const navigateToCrossNode = (targetWs, targetNodeId, fallbackCanvasId = null) => {
+          if (!targetWs || !targetNodeId) {
+            if (fallbackCanvasId && itemMap.has(fallbackCanvasId)) {
+              setSelectedId(fallbackCanvasId)
+              if (layout.positions[fallbackCanvasId]) focusNodeById(fallbackCanvasId, true)
+            }
+            return
+          }
+          if (isGlobalMode) {
+            const exactId = fedNodeId(targetWs, targetNodeId)
+            if (layout.positions[exactId]) {
+              setSelectedId(exactId)
+              focusNodeById(exactId, true)
+              return
+            }
+            if (targetWs !== GLOBAL_WORKSPACE_ID) {
+              pendingFocusNodeIdRef.current = exactId
+              const isDormantTarget = (globalCanvasView?.dormantWorkspaces || []).some(dw => dw.workspace === targetWs)
+              updateGlobalViewState((cur) => ({
+                ...cur,
+                expandedWorkspaces: Array.from(new Set([...cur.expandedWorkspaces, targetWs])),
+                collapsedWorkspaces: cur.collapsedWorkspaces.filter(w => w !== targetWs),
+                expandedArchiveWorkspaces: isDormantTarget
+                  ? Array.from(new Set([...cur.expandedArchiveWorkspaces, ARCHIVE_WORKSPACES_ROOT_ID, targetWs]))
+                  : cur.expandedArchiveWorkspaces,
+              }))
+              return
+            }
+            if (fallbackCanvasId && itemMap.has(fallbackCanvasId)) {
+              setSelectedId(fallbackCanvasId)
+              if (layout.positions[fallbackCanvasId]) focusNodeById(fallbackCanvasId, true)
+            }
+            return
+          }
+          if (targetWs === GLOBAL_WORKSPACE_ID) {
+            pendingFocusNodeIdRef.current = fedNodeId(GLOBAL_WORKSPACE_ID, targetNodeId)
+            returnToGlobalMode()
+            return
+          }
+          if (currentNodeWs && targetWs === currentNodeWs) {
+            if (itemMap.has(targetNodeId)) {
+              revealNodeOnCanvas(targetNodeId)
+              setSelectedId(targetNodeId)
+              if (layout.positions[targetNodeId]) focusNodeById(targetNodeId, true)
+            }
+            return
+          }
+          pendingFocusNodeIdRef.current = targetNodeId
+          drillIntoWorkspace(targetWs)
+        }
+        const upstream = []
+        const downstream = []
+        const relatedPeers = []
+        for (const e of edges) {
+          if (e.kind === 'relates_to') {
+            if (!isOpen && (e.from === d.id || e.to === d.id)) {
+              const otherId = e.from === d.id ? e.to : e.from
+              const item = itemMap.get(otherId)
+              if (item) relatedPeers.push({ edge: e, item })
+            }
+            continue
+          }
+          if (e.isCrossWorkspace && e.kind === 'dep') {
+            // In crossLinks, fromNode depends on toNode: toNode is upstream prereq, fromNode is downstream consumer.
+            if (e.from === d.id) {
+              const item = itemMap.get(e.to)
+              if (item) upstream.push({ edge: e, item, isCrossDepPrereq: true })
+            } else if (e.to === d.id) {
+              const item = itemMap.get(e.from)
+              if (item) downstream.push({ edge: e, item, isCrossDepConsumer: true })
+            }
+            continue
+          }
+          if (e.to === d.id) {
+            const item = itemMap.get(e.from)
+            if (item) upstream.push({ edge: e, item })
+          } else if (e.from === d.id) {
+            const item = itemMap.get(e.to)
+            if (item) downstream.push({ edge: e, item })
+          }
+        }
+        // In single-workspace mode, surface cross-workspace dependsOn/relatesTo refs in the causal area too
+        const standaloneCrossRefs = []
+        if (!isOpen && !isGlobalMode) {
+          for (const rawDep of Array.isArray(d.dependsOn) ? d.dependsOn : []) {
+            const parsed = parseCrossWorkspaceRef(rawDep)
+            if (!parsed) continue
+            standaloneCrossRefs.push({
+              kind: 'dep',
+              ref: parsed,
+              info: formatCrossRefLabel(rawDep, { workspacesList: workspaces, itemMap, rawNodeLookup: crossRefLookup, currentWorkspace: currentNodeWs }),
+            })
+          }
+          for (const rawRel of Array.isArray(d.relatesTo) ? d.relatesTo : []) {
+            const parsed = parseCrossWorkspaceRef(rawRel)
+            if (!parsed) continue
+            standaloneCrossRefs.push({
+              kind: 'relates_to',
+              ref: parsed,
+              info: formatCrossRefLabel(rawRel, { workspacesList: workspaces, itemMap, rawNodeLookup: crossRefLookup, currentWorkspace: currentNodeWs }),
+            })
+          }
+        }
         const acceptedReferences = (() => {
-          if (isOpen || d.status === 'accepted') return []
+          if (isOpen || (d.status === 'accepted' && d.kind !== 'intent')) return []
           const seen = new Set()
           const out = []
           const addRef = (refId, kind) => {
             if (!refId || refId === d.id || seen.has(refId)) return
             const entry = itemMap.get(refId)
-            if (!entry || entry.kind !== 'node' || entry.data.status !== 'accepted') return
+            if (!entry || entry.kind !== 'node' || entry.data.status !== 'accepted' || entry.data.kind === 'intent') return
             seen.add(refId)
-            out.push({ node: entry.data, kind })
+            const note = (d.relationNotes && d.relationNotes[refId]) || (entry.data.relationNotes && entry.data.relationNotes[d.id]) || ''
+            out.push({ node: entry.data, kind, note })
           }
           for (const rid of Array.isArray(d.relatesTo) ? d.relatesTo : []) addRef(rid, 'relates_to')
           for (const did of Array.isArray(d.dependsOn) ? d.dependsOn : []) addRef(did, 'dep')
@@ -9724,6 +10487,7 @@ window.__ModuleLoader__.load({
           }
           return out
         })()
+        const liminalInfo = !isOpen ? (activeLiminalById?.get(d.id) || null) : null
         const evidenceText = !isOpen ? formatEvidenceList(d) : ''
         const descendantIds = (() => {
           if (isOpen) return new Set()
@@ -10085,7 +10849,7 @@ window.__ModuleLoader__.load({
                 decisionRec.notifiedSessionId && h('button', {
                   type: 'button',
                   className: 'dsh-it-causal-chip',
-                  onClick: () => openSession(decisionRec.notifiedSessionId),
+                  onClick: () => jumpToSession(decisionRec.notifiedSessionId, d.id),
                 }, `查看会话 ${shortSessionLabel(decisionRec.notifiedSessionId)} ↗`),
               ),
             ),
@@ -10197,7 +10961,7 @@ window.__ModuleLoader__.load({
                 decisionRec.notifiedSessionId && h('button', {
                   type: 'button',
                   className: 'dsh-it-causal-chip',
-                  onClick: () => openSession(decisionRec.notifiedSessionId),
+                  onClick: () => jumpToSession(decisionRec.notifiedSessionId, d.id),
                 }, `查看会话 ${shortSessionLabel(decisionRec.notifiedSessionId)} ↗`),
               ),
             ),
@@ -10253,14 +11017,39 @@ window.__ModuleLoader__.load({
               ),
             ),
 
+            liminalInfo && h('div', {
+              className: 'dsh-it-liminal-banner',
+              'data-testid': 'node-liminal-banner',
+            },
+              h('span', { style: { fontWeight: 700, color: 'var(--it-text-primary)' } },
+                liminalInfo.crossDirection ? '⊹ 跨方向拉扯：' : '⊹ 暂未归类',
+              ),
+              liminalInfo.directions.length > 0
+                ? h(React.Fragment, null,
+                    ...liminalInfo.directions.map((dir, idx) => h(React.Fragment, { key: dir.id },
+                      idx > 0 && h('span', { style: { opacity: 0.55 } }, '↔'),
+                      h('button', {
+                        type: 'button',
+                        className: 'dsh-it-causal-chip',
+                        style: { padding: '1px 7px', fontSize: '11px' },
+                        onClick: () => {
+                          setSelectedId(dir.id)
+                          if (layout.positions[dir.id]) focusNodeById(dir.id, true)
+                        },
+                      }, dir.title),
+                    )),
+                  )
+                : h('span', null, '直挂顶层意图，可随演化归入方向或长成新方向'),
+            ),
+
             acceptedReferences.length > 0 && h('div', {
               className: 'dsh-it-accepted-refs',
               'data-testid': 'accepted-ref-chips',
             },
-              h('span', { className: 'dsh-it-accepted-refs-label' }, `关联已完成项（${acceptedReferences.length}）`),
+              h('span', { className: 'dsh-it-accepted-refs-label' }, `锚定底座（${acceptedReferences.length}）`),
               h('div', { className: 'dsh-it-accepted-ref-list' },
-                ...acceptedReferences.map(({ node: refNode }) => {
-                  const refTip = [refNode.reply || refNode.summary || '', formatEvidenceList(refNode)].filter(Boolean).join(' · ')
+                ...acceptedReferences.map(({ node: refNode, note }) => {
+                  const refTip = [note, refNode.reply || refNode.summary || '', formatEvidenceList(refNode)].filter(Boolean).join(' · ')
                   return h('button', {
                     key: `accref-${refNode.id}`,
                     type: 'button',
@@ -10273,14 +11062,17 @@ window.__ModuleLoader__.load({
                         focusNodeById(refNode.id, true)
                       }
                     },
-                  }, `📎 ${refNode.title}`)
+                  },
+                    `📎 ${refNode.title}`,
+                    note && h('span', { className: 'dsh-it-chip-note' }, `· ${note}`),
+                  )
                 }),
               ),
             ),
 
-            (upstream.length > 0 || downstream.length > 0 || relatedPeers.length > 0) && h('div', { className: 'dsh-it-causal-section' },
-              downstream.length > 0 && h('div', { className: 'dsh-it-causal-head' },
-                h('span', null, `关联与子项（${upstream.length + downstream.length + relatedPeers.length}）`),
+            (upstream.length > 0 || downstream.length > 0 || relatedPeers.length > 0 || standaloneCrossRefs.length > 0) && h('div', { className: 'dsh-it-causal-section' },
+              (downstream.length > 0 || standaloneCrossRefs.length > 0) && h('div', { className: 'dsh-it-causal-head' },
+                h('span', null, `关联与子项（${upstream.length + downstream.length + relatedPeers.length + standaloneCrossRefs.length}）`),
                 hiddenDownstreamCount > 0 && h('button', {
                   type: 'button',
                   className: 'dsh-it-summary-toggle',
@@ -10293,49 +11085,122 @@ window.__ModuleLoader__.load({
                 }, '收起'),
               ),
               h('div', { className: 'dsh-it-causal' },
-                ...upstream.map(({ edge, item }) => {
-                  const dotColor = STATUS_META[item.kind === 'open' ? 'open' : (layout.visualStatus[item.data.id] || item.data.status)]?.color || '#94a3b8'
+                ...upstream.map(({ edge, item, isCrossDepPrereq }) => {
+                  const cm = edge.isCrossWorkspace ? edge.crossMeta : null
+                  const dotStatus = isCrossDepPrereq && cm?.toStatus
+                    ? cm.toStatus
+                    : (edge.isCrossWorkspace && edge.satisfied
+                        ? 'accepted'
+                        : (item.kind === 'open' ? 'open' : (layout.visualStatus[item.data.id] || item.data.status)))
+                  const dotColor = STATUS_META[dotStatus]?.color || '#94a3b8'
+                  const labelTitle = isCrossDepPrereq && cm
+                    ? (cm.toTitle || cm.toNodeId || item.data.title)
+                    : item.data.title
+                  const wsPrefix = isCrossDepPrereq && cm?.toWorkspaceName ? `${cm.toWorkspaceName} · ` : ''
+                  const tip = isCrossDepPrereq && cm
+                    ? `${cm.toWorkspaceName} (${cm.toWorkspace}) · ${cm.toNodeId}${cm.toTitle && cm.toTitle !== cm.toNodeId ? ` · ${cm.toTitle}` : ''}${edge.satisfied ? '（已满足）' : '（等待前置完工）'}`
+                    : undefined
                   return h('button', {
                     key: `u-${edge.id}`,
                     type: 'button',
                     className: 'dsh-it-causal-chip',
+                    title: tip,
                     onClick: () => {
+                      if (isCrossDepPrereq && cm) {
+                        navigateToCrossNode(cm.toWorkspace, cm.toNodeId, item.data.id)
+                        return
+                      }
                       setSelectedId(item.data.id)
                       if (layout.positions[item.data.id]) focusNodeById(item.data.id, true)
                     },
                   },
                     h('i', { className: 'dsh-it-causal-dot', style: { background: dotColor } }),
-                    `↑ ${edge.kind === 'dep' ? '前置' : '上级'}：${item.data.title}`,
+                    `↑ ${edge.kind === 'dep' ? '前置' : '上级'}：`,
+                    wsPrefix && h('span', { className: 'dsh-it-cross-ws-tag' }, wsPrefix),
+                    labelTitle,
                   )
                 }),
-                ...visibleDownstream.map(({ edge, item }) => {
-                  const dotColor = STATUS_META[item.kind === 'open' ? 'open' : (layout.visualStatus[item.data.id] || item.data.status)]?.color || '#94a3b8'
+                ...visibleDownstream.map(({ edge, item, isCrossDepConsumer }) => {
+                  const cm = edge.isCrossWorkspace ? edge.crossMeta : null
+                  const dotStatus = isCrossDepConsumer && cm?.fromStatus
+                    ? cm.fromStatus
+                    : (item.kind === 'open' ? 'open' : (layout.visualStatus[item.data.id] || item.data.status))
+                  const dotColor = STATUS_META[dotStatus]?.color || '#94a3b8'
+                  const labelTitle = isCrossDepConsumer && cm
+                    ? (cm.fromTitle || cm.fromNodeId || item.data.title)
+                    : item.data.title
+                  const wsPrefix = isCrossDepConsumer && cm?.fromWorkspaceName ? `${cm.fromWorkspaceName} · ` : ''
+                  const tip = isCrossDepConsumer && cm
+                    ? `${cm.fromWorkspaceName} (${cm.fromWorkspace}) · ${cm.fromNodeId}${cm.fromTitle && cm.fromTitle !== cm.fromNodeId ? ` · ${cm.fromTitle}` : ''}`
+                    : undefined
                   return h('button', {
                     key: `d-${edge.id}`,
                     type: 'button',
                     className: 'dsh-it-causal-chip',
+                    title: tip,
                     onClick: () => {
+                      if (isCrossDepConsumer && cm) {
+                        navigateToCrossNode(cm.fromWorkspace, cm.fromNodeId, item.data.id)
+                        return
+                      }
                       setSelectedId(item.data.id)
                       if (layout.positions[item.data.id]) focusNodeById(item.data.id, true)
                     },
                   },
                     h('i', { className: 'dsh-it-causal-dot', style: { background: dotColor } }),
-                    `${edge.kind === 'dep' ? '→ 下游：' : (item.kind === 'open' ? '☁ ' : '')}${item.data.title}`,
+                    edge.kind === 'dep' ? '→ 下游：' : (item.kind === 'open' ? '☁ ' : ''),
+                    wsPrefix && h('span', { className: 'dsh-it-cross-ws-tag' }, wsPrefix),
+                    labelTitle,
                   )
                 }),
                 ...relatedPeers.map(({ edge, item }) => {
-                  const dotColor = STATUS_META[item.kind === 'open' ? 'open' : (layout.visualStatus[item.data.id] || item.data.status)]?.color || '#94a3b8'
+                  const cm = edge.isCrossWorkspace ? edge.crossMeta : null
+                  const isToSide = edge.from === d.id
+                  const peerWs = cm ? (isToSide ? cm.toWorkspace : cm.fromWorkspace) : ''
+                  const peerWsName = cm ? (isToSide ? cm.toWorkspaceName : cm.fromWorkspaceName) : ''
+                  const peerNodeId = cm ? (isToSide ? cm.toNodeId : cm.fromNodeId) : ''
+                  const peerTitle = cm ? (isToSide ? cm.toTitle : cm.fromTitle) : item.data.title
+                  const peerStatus = cm ? (isToSide ? cm.toStatus : cm.fromStatus) : ''
+                  const dotColor = STATUS_META[peerStatus || (item.kind === 'open' ? 'open' : (layout.visualStatus[item.data.id] || item.data.status))]?.color || '#94a3b8'
+                  const peerNote = edge.note || (d.relationNotes && d.relationNotes[item.data.id]) || (item.data.relationNotes && item.data.relationNotes[d.id]) || ''
+                  const tip = cm
+                    ? `${peerWsName} (${peerWs}) · ${peerNodeId}${peerTitle && peerTitle !== peerNodeId ? ` · ${peerTitle}` : ''}`
+                    : (peerNote ? `${peerTitle || item.data.title} · ${peerNote}` : undefined)
                   return h('button', {
                     key: `r-${edge.id}`,
                     type: 'button',
                     className: 'dsh-it-causal-chip',
+                    title: tip,
                     onClick: () => {
+                      if (cm && peerWs && peerNodeId) {
+                        navigateToCrossNode(peerWs, peerNodeId, item.data.id)
+                        return
+                      }
                       setSelectedId(item.data.id)
                       if (layout.positions[item.data.id]) focusNodeById(item.data.id, true)
                     },
                   },
                     h('i', { className: 'dsh-it-causal-dot', style: { background: dotColor } }),
-                    `↔ ${item.data.title}`,
+                    '↔ ',
+                    peerWsName && h('span', { className: 'dsh-it-cross-ws-tag' }, `${peerWsName} · `),
+                    peerTitle || item.data.title,
+                    peerNote && h('span', { className: 'dsh-it-chip-note' }, `· ${peerNote}`),
+                  )
+                }),
+                ...standaloneCrossRefs.map(({ kind, ref, info }) => {
+                  const dotColor = kind === 'dep' ? '#d97706' : '#7e70b6'
+                  return h('button', {
+                    key: `xref-${kind}-${ref.raw}`,
+                    type: 'button',
+                    className: 'dsh-it-causal-chip',
+                    'data-testid': `cross-ref-chip-${ref.nodeId}`,
+                    title: `${info.tooltip}（点击切换查看）`,
+                    onClick: () => navigateToCrossNode(ref.workspace, ref.nodeId),
+                  },
+                    h('i', { className: 'dsh-it-causal-dot', style: { background: dotColor } }),
+                    kind === 'dep' ? '↑ 前置：' : '↔ ',
+                    info.workspaceName && h('span', { className: 'dsh-it-cross-ws-tag' }, `${info.workspaceName} · `),
+                    `${info.title} ↗`,
                   )
                 }),
               ),
@@ -10375,7 +11240,7 @@ window.__ModuleLoader__.load({
                 )
               : h(React.Fragment, null,
                   d.status !== 'accepted' && h('div', { className: 'dsh-it-btn-row' },
-                    d.status !== 'needs_decision' && h('button', {
+                    d.status !== 'needs_decision' && d.kind !== 'intent' && h('button', {
                       type: 'button',
                       className: 'dsh-it-act-btn secondary-solid',
                       disabled: busy,
@@ -10385,7 +11250,7 @@ window.__ModuleLoader__.load({
                     h('button', {
                       type: 'button',
                       className: 'dsh-it-act-btn danger-ghost',
-                      style: { flex: d.status === 'needs_decision' ? 1 : '0 0 auto', padding: '7px 12px' },
+                      style: { flex: (d.status === 'needs_decision' || d.kind === 'intent') ? 1 : '0 0 auto', padding: '7px 12px' },
                       disabled: busy,
                       'data-testid': 'btn-archive-node',
                       onClick: () => setArchiveConfirmId(prev => (prev === d.id ? null : d.id)),
@@ -10441,12 +11306,12 @@ window.__ModuleLoader__.load({
                         type: 'button',
                         className: 'dsh-it-causal-chip',
                         'data-testid': 'btn-open-inspector-session',
-                        onClick: () => openSession(latestInsp.inspectorSessionId),
+                        onClick: () => jumpToSession(latestInsp.inspectorSessionId, d.id),
                       }, `打开核查会话 ${shortSessionLabel(latestInsp.inspectorSessionId)} ↗`),
                       latestInsp.status === 'pending' && h('button', {
                         type: 'button',
                         className: 'dsh-it-causal-chip',
-                        onClick: () => loadSnapshot(workspacePath),
+                        onClick: () => (isGlobalMode ? loadGlobalFederation({ silent: false }) : loadSnapshot(workspacePath)),
                       }, '↻ 刷新状态'),
                     ),
                     latestInsp.reportPath && h('div', {
@@ -10538,7 +11403,20 @@ window.__ModuleLoader__.load({
                           onChange: e => setEditSummary(e.target.value),
                         }),
                       ),
-                      d.status !== 'accepted' && h('label', { className: 'dsh-it-field' },
+                      h('label', { className: 'dsh-it-field' },
+                        h('span', null, '节点性质'),
+                        h('select', {
+                          className: 'dsh-it-select',
+                          'data-testid': 'edit-node-kind',
+                          value: editKind,
+                          onChange: e => setEditKind(e.target.value),
+                        },
+                          h('option', { value: 'task' }, '落地任务'),
+                          h('option', { value: 'intent' }, '架构意图（常驻层）'),
+                          h('option', { value: 'decision' }, '纯拍板门'),
+                        ),
+                      ),
+                      d.status !== 'accepted' && editKind !== 'intent' && h('label', { className: 'dsh-it-field' },
                         h('span', null, '状态'),
                         h('select', {
                           className: 'dsh-it-select',
@@ -10570,20 +11448,24 @@ window.__ModuleLoader__.load({
                         className: 'dsh-it-act-btn secondary-solid',
                         disabled: busy || !editTitle.trim(),
                         'data-testid': 'btn-save-node-structure',
-                        onClick: () => void runStructureMutate(
-                          {
-                            action: 'update',
-                            id: d.id,
-                            expectedEpoch: d.epoch,
-                            title: editTitle.trim(),
-                            summary: editSummary.trim(),
-                            parentId: editParentId || null,
-                            ...(editStatus && editStatus !== d.status && editStatus !== 'needs_decision'
-                              ? { status: editStatus }
-                              : {}),
-                          },
-                          '✓ 已保存修改',
-                        ),
+                        onClick: () => {
+                          const currentKind = d.kind === 'intent' ? 'intent' : (d.kind === 'decision' || d.decisionOnly ? 'decision' : 'task')
+                          void runStructureMutate(
+                            {
+                              action: 'update',
+                              id: d.id,
+                              expectedEpoch: d.epoch,
+                              title: editTitle.trim(),
+                              summary: editSummary.trim(),
+                              parentId: editParentId || null,
+                              ...(editKind !== currentKind ? { kind: editKind } : {}),
+                              ...(editKind !== 'intent' && editStatus && editStatus !== d.status && editStatus !== 'needs_decision'
+                                ? { status: editStatus }
+                                : {}),
+                            },
+                            '✓ 已保存修改',
+                          )
+                        },
                       }, '保存修改'),
 
                       h('div', { className: 'dsh-it-struct-divider' }),
@@ -10593,9 +11475,14 @@ window.__ModuleLoader__.load({
                         h('span', null, '前置依赖（完成后自动解锁）'),
                         currentDeps.length > 0 && h('div', { className: 'dsh-it-rel-tags' },
                           ...currentDeps.map(depId => {
-                            const depNode = itemMap.get(depId)?.data
-                            return h('span', { key: depId, className: 'dsh-it-rel-tag is-dep' },
-                              depNode?.title || depId,
+                            const info = formatCrossRefLabel(depId, {
+                              workspacesList: workspaces,
+                              itemMap,
+                              rawNodeLookup: crossRefLookup,
+                              currentWorkspace: currentNodeWs,
+                            })
+                            return h('span', { key: depId, className: 'dsh-it-rel-tag is-dep', title: info.tooltip || depId },
+                              info.label || depId,
                               h('button', {
                                 type: 'button',
                                 className: 'dsh-it-rel-tag-rm',
@@ -10634,18 +11521,29 @@ window.__ModuleLoader__.load({
                           },
                         },
                           h('option', { value: '' }, '＋ 添加前置依赖…'),
-                          ...addableDeps.map(n => h('option', { key: n.id, value: n.id }, `${n.title}`)),
+                          ...addableDeps.map(n => {
+                            const wsPrefix = isGlobalMode && n.workspacePath && n.workspacePath !== currentNodeWs
+                              ? `[${n.workspaceName || resolveWorkspaceDisplayName(n.workspacePath, workspaces)}] `
+                              : ''
+                            return h('option', { key: n.id, value: n.id }, `${wsPrefix}${n.title}`)
+                          }),
                         ),
                       ),
 
-                      // relatesTo quick add/remove
+                      // relatesTo quick add/remove (with optional short note)
                       h('div', { className: 'dsh-it-field' },
-                        h('span', null, '跨树关联'),
+                        h('span', null, '跨树关联 / 张力'),
                         currentRels.length > 0 && h('div', { className: 'dsh-it-rel-tags' },
                           ...currentRels.map(relId => {
-                            const relNode = itemMap.get(relId)?.data
-                            return h('span', { key: relId, className: 'dsh-it-rel-tag is-rel' },
-                              relNode?.title || relId,
+                            const info = formatCrossRefLabel(relId, {
+                              workspacesList: workspaces,
+                              itemMap,
+                              rawNodeLookup: crossRefLookup,
+                              currentWorkspace: currentNodeWs,
+                            })
+                            const note = d.relationNotes?.[relId] || ''
+                            return h('span', { key: relId, className: 'dsh-it-rel-tag is-rel', title: [info.tooltip || relId, note].filter(Boolean).join(' · ') },
+                              note ? `${info.label || relId}（${note}）` : (info.label || relId),
                               h('button', {
                                 type: 'button',
                                 className: 'dsh-it-rel-tag-rm',
@@ -10664,6 +11562,15 @@ window.__ModuleLoader__.load({
                             )
                           }),
                         ),
+                        addableRels.length > 0 && h('input', {
+                          type: 'text',
+                          className: 'dsh-it-input',
+                          'data-testid': 'input-relates-note',
+                          placeholder: '可选短注（如：安全↔效率边界，留空直接加）',
+                          maxLength: 60,
+                          value: newRelNote,
+                          onChange: e => setNewRelNote(e.target.value),
+                        }),
                         addableRels.length > 0 && h('select', {
                           className: 'dsh-it-select',
                           disabled: busy,
@@ -10672,19 +11579,27 @@ window.__ModuleLoader__.load({
                           onChange: (e) => {
                             const picked = e.target.value
                             if (!picked) return
+                            const trimmedNote = newRelNote.trim()
                             void runStructureMutate(
                               {
                                 action: 'update',
                                 id: d.id,
                                 expectedEpoch: d.epoch,
                                 relatesTo: [...currentRels, picked],
+                                ...(trimmedNote ? { relationNotes: { [picked]: trimmedNote } } : {}),
                               },
                               '已建立跨树关联',
                             )
+                            setNewRelNote('')
                           },
                         },
                           h('option', { value: '' }, '＋ 添加关联…'),
-                          ...addableRels.map(n => h('option', { key: n.id, value: n.id }, `${n.title}`)),
+                          ...addableRels.map(n => {
+                            const wsPrefix = isGlobalMode && n.workspacePath && n.workspacePath !== currentNodeWs
+                              ? `[${n.workspaceName || resolveWorkspaceDisplayName(n.workspacePath, workspaces)}] `
+                              : ''
+                            return h('option', { key: n.id, value: n.id }, `${wsPrefix}${n.title}`)
+                          }),
                         ),
                       ),
 
@@ -10727,6 +11642,14 @@ window.__ModuleLoader__.load({
                             )
                           }),
                         ),
+                        h('label', { className: 'dsh-it-wrap-peer', style: { marginTop: '2px' } },
+                          h('input', {
+                            type: 'checkbox',
+                            checked: wrapAsIntent,
+                            onChange: e => setWrapAsIntent(e.target.checked),
+                          }),
+                          '作为架构方向（常驻层）',
+                        ),
                         h('button', {
                           type: 'button',
                           className: 'dsh-it-act-btn',
@@ -10739,11 +11662,13 @@ window.__ModuleLoader__.load({
                                 title: wrapTitle.trim(),
                                 childIds: wrapChildIds,
                                 parentId: d.parentId || null,
+                                ...(wrapAsIntent ? { kind: 'intent' } : {}),
                               },
                               `↑ 已归拢为「${wrapTitle.trim()}」`,
                             )
                             if (res?.result?.nodeId) {
                               setWrapTitle('')
+                              setWrapAsIntent(false)
                               setSelectedId(res.result.nodeId)
                             }
                           },
@@ -10884,6 +11809,7 @@ window.__ModuleLoader__.load({
       const [formDecisionQuestion, setFormDecisionQuestion] = useState('')
       const [formParent, setFormParent] = useState('')
       const [formDeps, setFormDeps] = useState([])
+      const [formKind, setFormKind] = useState('task')
       const [formStatus, setFormStatus] = useState('debt')
       const [formPath, setFormPath] = useState('')
       const [ruleFormScope, setRuleFormScope] = useState('roots')
@@ -10913,6 +11839,7 @@ window.__ModuleLoader__.load({
           : (isGlobalMode ? '' : (nodes[0]?.id || ''))
         setFormParent(defaultParent)
         setFormDeps([])
+        setFormKind('task')
         setFormStatus('debt')
         setFormPath(selectedEntry?.kind === 'node' ? (selectedEntry.data.handoffPath || '') : '')
         if (mode === 'rule_root') {
@@ -11027,8 +11954,9 @@ window.__ModuleLoader__.load({
               userQuote: formQuote,
               parentId: formParent || null,
               dependsOn: formDeps,
-              status: formStatus,
-              ...(formStatus === 'needs_decision' && formDecisionQuestion.trim()
+              kind: formKind,
+              status: formKind === 'intent' ? 'running' : formStatus,
+              ...(formKind !== 'intent' && formStatus === 'needs_decision' && formDecisionQuestion.trim()
                 ? { decisionQuestion: formDecisionQuestion.trim() }
                 : {}),
             },
@@ -11309,6 +12237,19 @@ window.__ModuleLoader__.load({
             ),
 
             composerMode === 'create' && h('label', { className: 'dsh-it-field' },
+              h('span', null, '节点性质'),
+              h('select', {
+                className: 'dsh-it-select',
+                value: formKind,
+                onChange: e => setFormKind(e.target.value),
+              },
+                h('option', { value: 'task' }, '落地任务'),
+                h('option', { value: 'intent' }, '◈ 架构意图（常驻层 / 方向）'),
+                h('option', { value: 'decision' }, '纯拍板门'),
+              ),
+            ),
+
+            composerMode === 'create' && formKind !== 'intent' && h('label', { className: 'dsh-it-field' },
               h('span', null, '初始状态'),
               h('select', {
                 className: 'dsh-it-select',
@@ -11322,7 +12263,7 @@ window.__ModuleLoader__.load({
               ),
             ),
 
-            composerMode === 'create' && formStatus === 'needs_decision' && h('label', { className: 'dsh-it-field' },
+            composerMode === 'create' && formKind !== 'intent' && formStatus === 'needs_decision' && h('label', { className: 'dsh-it-field' },
               h('span', null, '待拍板问题（一句话说清分歧或要拍的决定）'),
               h('input', {
                 className: 'dsh-it-input',
@@ -11426,6 +12367,48 @@ window.__ModuleLoader__.load({
         }),
       ), [edgeCurves, layout.worldW, layout.worldH, arrowLocked, arrowOpen, causalFocus, filterStatus, searchMatches, theme])
 
+      const edgeNotesLayer = useMemo(() => {
+        if (!causalFocus) return null
+        const items = []
+        for (const { edge: e, curve } of edgeCurves) {
+          if (e.kind !== 'relates_to') continue
+          if (!causalFocus.edgeIds.has(e.id)) continue
+          const rawNote = typeof e.note === 'string' ? e.note.trim() : ''
+          if (!rawNote || !Number.isFinite(curve.midX) || !Number.isFinite(curve.midY)) continue
+          const noteLabel = rawNote.length > 22 ? `${rawNote.slice(0, 21)}…` : rawNote
+          const noteW = Math.min(220, Math.max(54, noteLabel.length * 10.5 + 18))
+          items.push(
+            h('g', {
+              key: `note:${e.id}`,
+              className: 'dsh-it-edge-note',
+              transform: `translate(${curve.midX.toFixed(1)}, ${curve.midY.toFixed(1)})`,
+            },
+              h('rect', {
+                className: 'dsh-it-edge-note-bg',
+                x: (-noteW / 2).toFixed(1),
+                y: '-10.5',
+                width: noteW.toFixed(1),
+                height: '21',
+                rx: '10.5',
+              }),
+              h('text', {
+                className: 'dsh-it-edge-note-text',
+                x: '0',
+                y: '3.5',
+                textAnchor: 'middle',
+              }, noteLabel),
+            ),
+          )
+        }
+        if (items.length === 0) return null
+        return h('svg', {
+          className: 'dsh-it-edge-notes-layer',
+          width: layout.worldW,
+          height: layout.worldH,
+          viewBox: `0 0 ${layout.worldW} ${layout.worldH}`,
+        }, ...items)
+      }, [edgeCurves, layout.worldW, layout.worldH, causalFocus])
+
       const nodesLayer = useMemo(() => h('div', { className: 'dsh-it-nodes' },
         ...visibleNodes.map(n => {
           const pos = layout.positions[n.id]
@@ -11445,7 +12428,13 @@ window.__ModuleLoader__.load({
           const matchesFilter = filterStatus
             ? (isArchiveRoot
                 ? (n.id === 'rule:completed' && filterStatus === 'accepted')
-                : (isGlobalRoot || isWorkspaceRoot ? false : n.status === filterStatus))
+                : (isGlobalRoot || isWorkspaceRoot
+                    ? false
+                    : (filterStatus === 'intent'
+                        ? n.kind === 'intent'
+                        : (n.kind === 'intent' && (filterStatus === 'running' || filterStatus === 'debt')
+                            ? false
+                            : n.status === filterStatus))))
             : true
           const matchesSearch = searchMatches ? searchMatches.set.has(n.id) : true
           const hasPassiveFilter = Boolean(filterStatus || searchMatches)
@@ -11514,7 +12503,7 @@ window.__ModuleLoader__.load({
                   className: 'dsh-it-label-slot',
                   onMouseEnter: () => { if (!dragRef.current?.moved) setHoveredId(n.id) },
                 },
-                  h('div', { className: 'dsh-it-label', title: n.title }, n.title),
+                  h('div', { className: 'dsh-it-label', title: n.title }, h('span', { className: 'dsh-it-label-text' }, n.title)),
                   h('div', { className: 'dsh-it-label-expand', 'aria-hidden': 'true' }, n.title),
                 ),
                 isWorkspaceRoot
@@ -11595,7 +12584,7 @@ window.__ModuleLoader__.load({
                   className: 'dsh-it-label-slot',
                   onMouseEnter: () => { if (!dragRef.current?.moved) setHoveredId(n.id) },
                 },
-                  h('div', { className: 'dsh-it-label', title: n.title }, n.title),
+                  h('div', { className: 'dsh-it-label', title: n.title }, h('span', { className: 'dsh-it-label-text' }, n.title)),
                   h('div', { className: 'dsh-it-label-expand', 'aria-hidden': 'true' }, n.title),
                 ),
                 h('button', {
@@ -11627,10 +12616,14 @@ window.__ModuleLoader__.load({
           const hasChildren = Boolean(stat?.hasChildren)
           const isCollapsed = hasChildren && effectiveCollapsedIds.has(n.id)
           const isAutoCollapsed = hasChildren && autoCollapsedIds.has(n.id)
+          const isIntent = n.kind === 'intent'
+          const isLiminal = Boolean(activeLiminalById?.has(n.id))
           const collapseLabel = hasChildren
-            ? (isCollapsed
-                ? `▸ ✓ ${stat.accepted}/${stat.total}`
-                : `▾ ${stat.accepted}/${stat.total}`)
+            ? (isIntent
+                ? (isCollapsed ? `▸ ${stat.total} 项` : `▾ ${stat.total} 项`)
+                : (isCollapsed
+                    ? `▸ ✓ ${stat.accepted}/${stat.total}`
+                    : `▾ ${stat.accepted}/${stat.total}`))
             : ''
           const nodeBindings = sessionBindings.byNodeId[n.id] || []
           const liveRunningBindings = n.status !== 'accepted'
@@ -11642,11 +12635,13 @@ window.__ModuleLoader__.load({
 
           return h('div', {
             key: n.id,
-            className: `dsh-it-node${isRoot ? ' is-root' : ''}${hasLiveRunningSession ? ' is-live-running' : ''}${isDimmed ? ' is-dimmed' : ''}${isFocused ? ' is-focused' : ''}${isSelected ? ' is-selected' : ''}`,
+            className: `dsh-it-node${isRoot ? ' is-root' : ''}${isIntent ? ' is-intent' : ''}${isLiminal ? ' is-liminal' : ''}${hasLiveRunningSession ? ' is-live-running' : ''}${isDimmed ? ' is-dimmed' : ''}${isFocused ? ' is-focused' : ''}${isSelected ? ' is-selected' : ''}`,
             'data-it-visual': vStatus,
             'data-it-root': isRoot ? 'true' : undefined,
             'data-node-id': n.id,
+            'data-node-kind': n.kind || 'task',
             'data-node-status': n.status,
+            'data-liminal': isLiminal ? 'true' : undefined,
             'data-heat': nodeHeat,
             'data-live-running': hasLiveRunningSession ? 'true' : undefined,
             'data-collapsed': isCollapsed ? 'true' : undefined,
@@ -11672,6 +12667,8 @@ window.__ModuleLoader__.load({
               onMouseEnter: () => { if (!dragRef.current?.moved) setHoveredId(n.id) },
             },
               isRoot && h('div', { className: 'dsh-it-root-ring' }),
+              isIntent && !isRoot && h('div', { className: 'dsh-it-intent-ring' }),
+              isLiminal && !isRoot && h('div', { className: 'dsh-it-liminal-ring' }),
               pendingChildCount > 0 && h('span', { className: 'dsh-it-micro-pill child-decision' }, `子项待拍板 (${pendingChildCount})`),
               vStatus === 'accepted' && h('span', { className: 'dsh-it-seal dsh-it-seal-check' }, h(Glyph, { name: 'checkMini', size: 10 })),
               hasLiveRunningSession && h(React.Fragment, null,
@@ -11726,19 +12723,23 @@ window.__ModuleLoader__.load({
                 className: 'dsh-it-label-slot',
                 onMouseEnter: () => { if (!dragRef.current?.moved) setHoveredId(n.id) },
               },
-                h('div', { className: 'dsh-it-label', title: n.title }, n.title),
+                h('div', { className: 'dsh-it-label', title: n.title }, h('span', { className: 'dsh-it-label-text' }, n.title)),
                 h('div', { className: 'dsh-it-label-expand', 'aria-hidden': 'true' }, n.title),
               ),
               hasChildren && h('button', {
                 type: 'button',
-                className: `dsh-it-collapse-btn${isCollapsed ? ' is-collapsed' : ''}${stat.accepted === stat.total && stat.total > 0 ? ' is-all-done' : ''}`,
+                className: `dsh-it-collapse-btn${isCollapsed ? ' is-collapsed' : ''}${!isIntent && stat.accepted === stat.total && stat.total > 0 ? ' is-all-done' : ''}`,
                 'data-testid': `btn-collapse-node-${n.id}`,
                 'aria-expanded': !isCollapsed,
-                title: isAutoCollapsed
-                  ? `子任务已全部完成（${stat.accepted}/${stat.total}）并自动收起，点击展开细看`
-                  : (isCollapsed
-                      ? `展开子树（已完成 ${stat.accepted}/${stat.total}，仅画布视图折叠）`
-                      : `收起子树（已完成 ${stat.accepted}/${stat.total}，不改动账本）`),
+                title: isIntent
+                  ? (isCollapsed
+                      ? `展开架构方向（含 ${stat.total} 项，已沉淀 ${stat.accepted}）`
+                      : `收起架构方向（含 ${stat.total} 项，已沉淀 ${stat.accepted}）`)
+                  : (isAutoCollapsed
+                      ? `子任务已全部完成（${stat.accepted}/${stat.total}）并自动收起，点击展开细看`
+                      : (isCollapsed
+                          ? `展开子树（已完成 ${stat.accepted}/${stat.total}，仅画布视图折叠）`
+                          : `收起子树（已完成 ${stat.accepted}/${stat.total}，不改动账本）`)),
                 onPointerDown: (ev) => ev.stopPropagation(),
                 onMouseEnter: (ev) => {
                   ev.stopPropagation()
@@ -11849,6 +12850,7 @@ window.__ModuleLoader__.load({
         autoCollapsedIds,
         sessionBindings,
         canvasView.heatById,
+        activeLiminalById,
         globalCanvasView,
         toggleRuleExpandedOnCanvas,
         toggleGlobalWorkspaceExpanded,
@@ -11867,6 +12869,42 @@ window.__ModuleLoader__.load({
         snapshot?.storagePath ||
         '.intent-tree'
 
+      const isViewingOther = Boolean(isManualOverride || (!preferWide && isGlobalMode))
+      const showFollowSessionBtn = Boolean(allowWorkspaceSwitch && isViewingOther && followedWorkspacePath)
+      const selectValue = isGlobalMode ? GLOBAL_WORKSPACE_ID : (workspacePath || targetWorkspacePath)
+      const syncDotTitle = syncStatus === 'live'
+        ? (isGlobalMode ? '全局实时同步已连接' : '实时同步已连接')
+        : syncStatus === 'reconnecting'
+          ? '实时同步重连中'
+          : '同步就绪'
+      const handleWorkspaceSelectChange = (e) => {
+        const picked = e.target.value
+        if (!picked) return
+        if (picked === GLOBAL_WORKSPACE_ID) {
+          returnToGlobalMode()
+          return
+        }
+        setScopeMode('workspace')
+        if (followedWorkspacePath && picked === followedWorkspacePath) {
+          setManualWorkspacePath(null)
+        } else {
+          setManualWorkspacePath(picked)
+        }
+        setSelectedId(null)
+        setHoveredId(null)
+        initialFitKeyRef.current = ''
+        void loadSnapshot(picked, { silent: false })
+      }
+      const handleFollowCurrentSession = () => {
+        if (!followedWorkspacePath) return
+        setScopeMode('workspace')
+        setManualWorkspacePath(null)
+        setSelectedId(null)
+        setHoveredId(null)
+        initialFitKeyRef.current = ''
+        void loadSnapshot(followedWorkspacePath, { silent: false })
+      }
+
       return h('div', {
         ref: rootRef,
         className: `dsh-it-root${isCompact ? ' is-compact' : ''}`,
@@ -11882,6 +12920,11 @@ window.__ModuleLoader__.load({
                 preferWide
                   ? (isGlobalMode
                       ? h('div', { className: 'dsh-it-breadcrumb', 'data-testid': 'intent-tree-breadcrumb' },
+                          h('span', {
+                            className: 'dsh-it-sync-dot',
+                            'data-sync': syncStatus,
+                            title: syncDotTitle,
+                          }),
                           h('span', { className: 'dsh-it-crumb-cur' }, '✦ 全局意图树'),
                           globalFallbackMode && h('span', {
                             className: 'dsh-it-fallback-pill',
@@ -11899,42 +12942,38 @@ window.__ModuleLoader__.load({
                           h('span', { className: 'dsh-it-crumb-sep' }, '/'),
                           h('span', { className: 'dsh-it-crumb-cur', title: displayWorkspacePath }, displayWorkspaceName),
                         ))
-                  : h('div', { className: 'dsh-it-title' }, '工作区意图树'),
-                !isGlobalMode && h('div', { className: 'dsh-it-ws-row' },
+                  : h('div', { className: 'dsh-it-title' }, isGlobalMode ? '✦ 全局意图树' : '工作区意图树'),
+                (!isGlobalMode || !preferWide) && h('div', { className: 'dsh-it-ws-row' },
                   h('span', {
                     className: 'dsh-it-sync-dot',
                     'data-sync': syncStatus,
-                    title: syncStatus === 'live'
-                      ? '实时同步已连接（改动自动推送）'
-                      : syncStatus === 'reconnecting'
-                        ? '实时流重连中（已启用自动轮询兜底）'
-                        : '同步就绪',
+                    title: syncDotTitle,
                   }),
                   allowWorkspaceSwitch
-                    ? (workspaces.length > 0
-                        ? h('select', {
-                            className: 'dsh-it-ws-select',
-                            'data-testid': 'intent-tree-workspace-select',
-                            value: workspacePath || targetWorkspacePath,
-                            title: `${workspacePath || targetWorkspacePath || ''}${isManualOverride ? '（手动查看中）' : '（自动跟随当前会话）'}`,
-                            onChange: (e) => {
-                              const picked = e.target.value
-                              if (followedWorkspacePath && picked === followedWorkspacePath) {
-                                setManualWorkspacePath(null)
-                              } else {
-                                setManualWorkspacePath(picked)
-                              }
-                              setSelectedId(null)
-                              initialFitKeyRef.current = ''
-                              void loadSnapshot(picked, { silent: false })
+                    ? (workspaces.length > 0 || isGlobalMode
+                        ? h('span', { className: `dsh-it-ws-select-wrap${showFollowSessionBtn ? ' has-follow-btn' : ''}` },
+                            h('select', {
+                              className: `dsh-it-ws-select${isViewingOther ? ' is-override' : ''}`,
+                              'data-testid': 'intent-tree-workspace-select',
+                              'data-workspace-override': isViewingOther ? 'true' : 'false',
+                              value: selectValue,
+                              title: isGlobalMode
+                                ? '✦ 全局意图树（跨工作区查看中）'
+                                : `${workspacePath || targetWorkspacePath || ''}${isManualOverride ? '（跨区查看中）' : '（跟随当前会话）'}`,
+                              onChange: handleWorkspaceSelectChange,
                             },
-                          },
-                            ...(workspaces.some(w => w.path === (workspacePath || targetWorkspacePath))
-                              ? []
-                              : (workspacePath || targetWorkspacePath)
-                                ? [h('option', { key: workspacePath || targetWorkspacePath, value: workspacePath || targetWorkspacePath }, snapshot?.workspaceName || basenameOfPath(workspacePath || targetWorkspacePath))]
+                              h('option', { key: GLOBAL_WORKSPACE_ID, value: GLOBAL_WORKSPACE_ID }, '✦ 全局意图树'),
+                              ...(!isGlobalMode && selectValue && !workspaces.some(w => w.path === selectValue)
+                                ? [h('option', { key: selectValue, value: selectValue }, snapshot?.workspaceName || basenameOfPath(selectValue))]
                                 : []),
-                            ...workspaces.map(w => h('option', { key: w.path, value: w.path }, `${w.name}`)),
+                              ...workspaces.map(w => {
+                                const isCurrentSessionWs = Boolean(followedWorkspacePath && w.path === followedWorkspacePath)
+                                const suffix = isCurrentSessionWs
+                                  ? '（当前）'
+                                  : (w.initialized === false ? '（空）' : '')
+                                return h('option', { key: w.path, value: w.path }, `${w.name}${suffix}`)
+                              }),
+                            ),
                           )
                         : h('span', {
                             style: { fontSize: '10px', color: 'var(--it-text-muted)' },
@@ -11948,17 +12987,12 @@ window.__ModuleLoader__.load({
                           ? `${displayWorkspacePath}（自动跟随当前会话）`
                           : '自动跟随当前会话工作区',
                       }, displayWorkspaceName),
-                  allowWorkspaceSwitch && isManualOverride && followedWorkspacePath && h('button', {
+                  showFollowSessionBtn && h('button', {
                     type: 'button',
                     className: 'dsh-it-ws-follow-btn',
                     title: `切回当前会话工作区：${followedWorkspacePath}`,
                     'data-testid': 'btn-follow-session-ws',
-                    onClick: () => {
-                      setManualWorkspacePath(null)
-                      setSelectedId(null)
-                      initialFitKeyRef.current = ''
-                      void loadSnapshot(followedWorkspacePath, { silent: false })
-                    },
+                    onClick: handleFollowCurrentSession,
                   }, '↩ 当前会话'),
                 ),
               ),
@@ -11982,14 +13016,14 @@ window.__ModuleLoader__.load({
                 title: isGlobalMode ? '新建全局意图' : '新建意图节点',
                 'data-testid': 'btn-add-node',
                 onClick: () => openComposer('create', isGlobalMode ? GLOBAL_WORKSPACE_ID : null),
-              }, isGlobalMode ? '＋全局意图' : '＋节点'),
+              }, isGlobalMode ? (isCompact ? '＋全局' : '＋全局意图') : '＋节点'),
               h('button', {
                 type: 'button',
                 className: 'dsh-it-btn',
                 title: isGlobalMode ? '记录一条全局开放灵感' : '记一条开放灵感',
                 'data-testid': 'btn-add-open',
                 onClick: () => openComposer('open', isGlobalMode ? GLOBAL_WORKSPACE_ID : null),
-              }, isGlobalMode ? '＋全局灵感' : '＋灵感'),
+              }, isGlobalMode ? (isCompact ? '＋灵感' : '＋全局灵感') : '＋灵感'),
               preferWide && h('button', {
                 type: 'button',
                 className: `dsh-it-btn${hubDrawerOpen ? ' active' : ''}`,
@@ -12245,7 +13279,11 @@ window.__ModuleLoader__.load({
             isEmpty
               ? h('div', { className: 'dsh-it-empty', 'data-testid': 'intent-tree-empty' },
                   h('div', { style: { fontSize: '26px' } }, theme === 'garden' ? '❀' : '✦'),
-                  h('h4', null, '还没有意图节点'),
+                  h('h4', null,
+                    !isGlobalMode && (snapshot?.initialized === false || matchedWorkspaceEntry?.initialized === false) && displayWorkspaceName
+                      ? `${displayWorkspaceName} 还没有意图树`
+                      : '还没有意图节点',
+                  ),
                   h('p', null,
                     '可以直接新建第一个主目标，或在对话中提出需求由助手自动梳理。',
                   ),
@@ -12253,15 +13291,21 @@ window.__ModuleLoader__.load({
                     h('button', {
                       type: 'button',
                       className: 'dsh-it-act-btn primary-amber',
-                      onClick: () => openComposer('create'),
+                      onClick: () => openComposer('create', isGlobalMode ? GLOBAL_WORKSPACE_ID : null),
                     }, '＋ 新建主目标'),
-                    h('button', {
-                      type: 'button',
-                      className: 'dsh-it-act-btn secondary-solid',
-                      disabled: busy,
-                      'data-testid': 'btn-seed-demo',
-                      onClick: () => runMutation({ action: 'seed_demo' }, '✦ 已载入花铃小院演示意图树'),
-                    }, '✦ 载入演示树'),
+                    showFollowSessionBtn
+                      ? h('button', {
+                          type: 'button',
+                          className: 'dsh-it-act-btn secondary-solid',
+                          onClick: handleFollowCurrentSession,
+                        }, '↩ 回当前会话')
+                      : h('button', {
+                          type: 'button',
+                          className: 'dsh-it-act-btn secondary-solid',
+                          disabled: busy,
+                          'data-testid': 'btn-seed-demo',
+                          onClick: () => runMutation({ action: 'seed_demo' }, '✦ 已载入花铃小院演示意图树'),
+                        }, '✦ 载入演示树'),
                   ),
                 )
               : h('div', {
@@ -12288,6 +13332,7 @@ window.__ModuleLoader__.load({
                   // Memoized SVG Edges Layer & Interactive Nodes Layer (invariant across pan/zoom!)
                   edgesLayer,
                   nodesLayer,
+                  edgeNotesLayer,
                 ),
 
             // Viewport-Space Unscaled Hover Tooltip
@@ -12411,6 +13456,10 @@ window.__ModuleLoader__.load({
         GLOBAL_TRUNK_ROOT_ID,
         ARCHIVE_WORKSPACES_ROOT_ID,
         MAX_FEDERATED_TRUNK_OPENS,
+        parseCrossWorkspaceRef,
+        parseFederatedNodeId,
+        resolveWorkspaceDisplayName,
+        formatCrossRefLabel,
         normalizeGlobalViewState,
         computeWorkspaceStats,
         synthesizeGlobalFederationPayload,

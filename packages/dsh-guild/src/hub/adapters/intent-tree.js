@@ -29,7 +29,7 @@ function getService(ctx, name) {
   if (!ctx) return undefined
   if (typeof ctx.get === 'function') {
     try {
-      const val = ctx.get(name)
+      const val = ctx.get(name, false)
       if (val !== undefined) return val
     } catch {}
   }
@@ -112,6 +112,16 @@ function collectCandidateWorkspaces({ ctx, config, hubEntries = [] }) {
         add(ws.path || ws.workspace, ws.name || ws.title || null)
       }
     }
+  }
+
+  // 1b. Host IntentTreeService singleton (unified workspace discovery)
+  const intentTreeSvc = getService(ctx, 'intentTree')
+  if (intentTreeSvc && typeof intentTreeSvc.listKnownWorkspaces === 'function') {
+    try {
+      for (const ws of intentTreeSvc.listKnownWorkspaces() ?? []) {
+        if (ws?.path) add(ws.path, ws.title || ws.name || null)
+      }
+    } catch {}
   }
 
   // 2. Host workspaceRegistry
@@ -207,7 +217,7 @@ export function createIntentTreeAdapter({ ctx = null, config = {} } = {}) {
         }
 
         try {
-          const snap = loadWorkspaceSnapshot(item.workspace)
+          const snap = loadWorkspaceSnapshot(item.workspace, { createIfMissing: false })
           const allNodes = Array.isArray(snap.nodes) ? snap.nodes : []
           const mainRootIdSet = new Set(Array.isArray(snap.mainRootIds) ? snap.mainRootIds : [])
           const rootNodes = mainRootIdSet.size > 0
@@ -282,8 +292,19 @@ export function createIntentTreeAdapter({ ctx = null, config = {} } = {}) {
         throw new GuildHubError('INVALID_INPUT', `Unsupported intent-tree mode "${mode}". Expected "node" or "open"`)
       }
 
-      const { IntentTreeService } = await loadIntentTreeModules()
-      const svc = new IntentTreeService({ ctx, defaultWorkspace: workspacePath })
+      const hostSvc = getService(ctx, 'intentTree')
+      let svc = hostSvc && typeof hostSvc.execute === 'function' ? hostSvc : null
+      let ephemeralSvc = null
+      if (!svc) {
+        const { IntentTreeService } = await loadIntentTreeModules()
+        ephemeralSvc = new IntentTreeService({
+          ctx,
+          defaultWorkspace: workspacePath,
+          trackLiveSessions: false,
+          provideService: false,
+        })
+        svc = ephemeralSvc
+      }
 
       const title = cleanText(entry.title || entry.summary || entry.userQuote, { maxLen: 28, fallback: '来自公会' })
       const summaryParts = [entry.summary || entry.userQuote]
@@ -291,51 +312,57 @@ export function createIntentTreeAdapter({ ctx = null, config = {} } = {}) {
       const summary = cleanText(summaryParts.filter(Boolean).join('\n'), { maxLen: 360 })
       const userQuote = cleanText(entry.userQuote || entry.summary || entry.title, { maxLen: 250 })
 
-      if (routeMode === 'open') {
+      try {
+        if (routeMode === 'open') {
+          const res = await svc.execute({
+            action: 'open',
+            workspace: workspacePath,
+            actor,
+            actorRole: 'user',
+            sessionId: entry.originSession || actor,
+            title,
+            text: summary || title,
+            userQuote,
+          })
+          const openId = res?.result?.openId || res?.snapshot?.open?.at(-1)?.id
+          if (!openId) {
+            throw new GuildHubError('INTERNAL_ERROR', 'Failed to obtain created open idea ID from workspace intent tree')
+          }
+          return {
+            ref: formatIntentTreeRef(workspacePath, openId),
+            target: workspacePath,
+            mode: 'open',
+            createdId: openId,
+          }
+        }
+
         const res = await svc.execute({
-          action: 'open',
+          action: 'create',
           workspace: workspacePath,
           actor,
           actorRole: 'user',
           sessionId: entry.originSession || actor,
+          originSession: entry.originSession || undefined,
           title,
-          text: summary || title,
+          summary,
           userQuote,
+          status: 'debt',
+          externalRef: `hub:${entry.id}`,
         })
-        const openId = res?.result?.openId || res?.snapshot?.open?.at(-1)?.id
-        if (!openId) {
-          throw new GuildHubError('INTERNAL_ERROR', 'Failed to obtain created open idea ID from workspace intent tree')
+        const nodeId = res?.result?.nodeId
+        if (!nodeId) {
+          throw new GuildHubError('INTERNAL_ERROR', 'Failed to obtain created node ID from workspace intent tree')
         }
         return {
-          ref: formatIntentTreeRef(workspacePath, openId),
+          ref: formatIntentTreeRef(workspacePath, nodeId),
           target: workspacePath,
-          mode: 'open',
-          createdId: openId,
+          mode: 'node',
+          createdId: nodeId,
         }
-      }
-
-      const res = await svc.execute({
-        action: 'create',
-        workspace: workspacePath,
-        actor,
-        actorRole: 'user',
-        sessionId: entry.originSession || actor,
-        originSession: entry.originSession || undefined,
-        title,
-        summary,
-        userQuote,
-        status: 'debt',
-        externalRef: `hub:${entry.id}`,
-      })
-      const nodeId = res?.result?.nodeId
-      if (!nodeId) {
-        throw new GuildHubError('INTERNAL_ERROR', 'Failed to obtain created node ID from workspace intent tree')
-      }
-      return {
-        ref: formatIntentTreeRef(workspacePath, nodeId),
-        target: workspacePath,
-        mode: 'node',
-        createdId: nodeId,
+      } finally {
+        if (ephemeralSvc) {
+          try { ephemeralSvc.dispose() } catch {}
+        }
       }
     },
 
@@ -355,7 +382,7 @@ export function createIntentTreeAdapter({ ctx = null, config = {} } = {}) {
       }
 
       const { loadWorkspaceSnapshot } = await loadIntentTreeModules()
-      const snap = loadWorkspaceSnapshot(wsReal)
+      const snap = loadWorkspaceSnapshot(wsReal, { createIfMissing: false })
 
       const activeNode = (snap.nodes || []).find(n => n.id === parsed.id)
       if (activeNode) {

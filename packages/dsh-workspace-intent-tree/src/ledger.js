@@ -24,23 +24,27 @@ import {
   DECIDE_ACTION_SET,
   GLOBAL_WORKSPACE_ID,
   INSPECTION_STATUS_SET,
+  NODE_KINDS,
   NODE_STATUS_SET,
   SCHEMA_VERSION,
   IntentTreeError,
   cloneRuleRootDef,
   isCrossWorkspaceRef,
   isGlobalWorkspaceId,
+  isIntentNode,
   normalizeDecisionOptions,
   normalizeHorizonChildrenMode,
+  normalizeNodeKind,
   normalizeNodeStatus,
   normalizeQuoteLinks,
+  normalizeRelationNotes,
   normalizeSessionAnchor,
   normalizeSnapshotDetail,
   normalizeText,
   parseCrossWorkspaceRef,
 } from './schema.js'
 
-export { GLOBAL_WORKSPACE_ID, isGlobalWorkspaceId, isCrossWorkspaceRef, parseCrossWorkspaceRef }
+export { GLOBAL_WORKSPACE_ID, isGlobalWorkspaceId, isCrossWorkspaceRef, parseCrossWorkspaceRef, isIntentNode, normalizeNodeKind, normalizeRelationNotes }
 
 const LOCK_TIMEOUT_MS = 4000
 const STALE_LOCK_MS = 15000
@@ -142,10 +146,10 @@ export function detectCatnestRoot(workspacePath) {
 }
 
 /**
- * Ensure <workspace>/.intent-tree/ (or <dshHome>/intent-tree/ for __global__) exists idempotently.
- * Never copies business source files.
+ * Pure read-only inspection of workspace ledger paths and initialization state.
+ * Never creates any directories or files on disk.
  */
-export function ensureWorkspaceLedger(workspacePath, opts = {}) {
+export function inspectWorkspaceLedgerMeta(workspacePath, opts = {}) {
   const identity = resolveWorkspaceIdentity(workspacePath, opts)
   const intentTreeDir = identity.intentTreeDir
   const baseDir = identity.baseDir
@@ -160,22 +164,7 @@ export function ensureWorkspaceLedger(workspacePath, opts = {}) {
   const catnestOpenDir = catnestRoot ? path.join(catnestRoot, 'open') : null
   const usesCatnestOpen = Boolean(catnestRoot && fs.existsSync(catnestOpenDir))
   const openDir = usesCatnestOpen ? catnestOpenDir : path.join(intentTreeDir, 'open')
-
-  let initialized = false
-  if (!fs.existsSync(intentTreeDir)) {
-    fs.mkdirSync(intentTreeDir, { recursive: true })
-    initialized = true
-  }
-  if (!fs.existsSync(reportsDir)) {
-    fs.mkdirSync(reportsDir, { recursive: true })
-  }
-  if (!usesCatnestOpen && !fs.existsSync(openDir)) {
-    fs.mkdirSync(openDir, { recursive: true })
-  }
-  if (!fs.existsSync(eventsFile)) {
-    fs.writeFileSync(eventsFile, '', 'utf8')
-    initialized = true
-  }
+  const existsOnDisk = fs.existsSync(eventsFile) || fs.existsSync(snapshotFile)
 
   return {
     ...identity,
@@ -190,7 +179,43 @@ export function ensureWorkspaceLedger(workspacePath, opts = {}) {
     lockFile,
     catnestRoot,
     usesCatnestOpen,
-    initialized,
+    existsOnDisk,
+    initialized: existsOnDisk,
+  }
+}
+
+/**
+ * Ensure <workspace>/.intent-tree/ (or <dshHome>/intent-tree/ for __global__) exists idempotently.
+ * When `opts.createIfMissing === false`, behaves strictly read-only and never touches disk.
+ * Never copies business source files.
+ */
+export function ensureWorkspaceLedger(workspacePath, opts = {}) {
+  const meta = inspectWorkspaceLedgerMeta(workspacePath, opts)
+  if (opts?.createIfMissing === false) {
+    return meta
+  }
+
+  let justCreated = false
+  if (!fs.existsSync(meta.intentTreeDir)) {
+    fs.mkdirSync(meta.intentTreeDir, { recursive: true })
+    justCreated = true
+  }
+  if (!fs.existsSync(meta.reportsDir)) {
+    fs.mkdirSync(meta.reportsDir, { recursive: true })
+  }
+  if (!meta.usesCatnestOpen && !fs.existsSync(meta.openDir)) {
+    fs.mkdirSync(meta.openDir, { recursive: true })
+  }
+  if (!fs.existsSync(meta.eventsFile)) {
+    fs.writeFileSync(meta.eventsFile, '', 'utf8')
+    justCreated = true
+  }
+
+  return {
+    ...meta,
+    existsOnDisk: true,
+    initialized: true,
+    justCreated,
   }
 }
 
@@ -541,36 +566,79 @@ export function validateDependsOn(nodesById, nodeId, dependsOn, opts = {}) {
 }
 
 /**
- * Validate relatesTo soft-relation edges: same-workspace existing nodes (or ws:<workspace>::<nodeId>
- * cross-workspace refs), deduped, never self, never blocks.
+ * Parse & validate relatesTo soft-relation edges along with optional short relationNotes.
+ * Accepts string refs ("N-xxx" / "ws:...") or rich objects ({ id | targetId, note? }),
+ * plus an optional relationNotes map ({ [targetId]: shortNote }).
  */
-export function validateRelatesTo(nodesById, nodeId, relatesTo, opts = {}) {
-  if (relatesTo === undefined || relatesTo === null) return []
+export function parseRelatesToInput(nodesById, nodeId, relatesTo, rawRelationNotes = undefined, opts = {}) {
+  if (relatesTo === undefined || relatesTo === null) {
+    return {
+      relatesTo: [],
+      relationNotes: {},
+    }
+  }
   if (!Array.isArray(relatesTo)) {
-    throw new IntentTreeError('INVALID_INPUT', 'relatesTo must be an array of node IDs')
+    throw new IntentTreeError('INVALID_INPUT', 'relatesTo must be an array of node IDs or { id, note } items')
   }
   const currentWs = opts?.workspacePath || null
   const seen = new Set()
   const cleaned = []
+  const inlineNotes = {}
+
   for (const rawRel of relatesTo) {
-    const relId = String(rawRel ?? '').trim()
+    let rawId = rawRel
+    let inlineNote = ''
+    if (rawRel && typeof rawRel === 'object' && !Array.isArray(rawRel)) {
+      rawId = rawRel.id ?? rawRel.targetId ?? rawRel.ref ?? ''
+      if (typeof rawRel.note === 'string') inlineNote = rawRel.note
+    }
+    const relId = String(rawId ?? '').trim()
     if (!relId || relId === nodeId) continue
     const cross = parseCrossWorkspaceRef(relId)
     if (cross) {
       if (currentWs && cross.workspace === currentWs && cross.nodeId === nodeId) continue
-      if (seen.has(cross.raw)) continue
-      seen.add(cross.raw)
-      cleaned.push(cross.raw)
+      if (!seen.has(cross.raw)) {
+        seen.add(cross.raw)
+        cleaned.push(cross.raw)
+      }
+      if (inlineNote.trim()) inlineNotes[cross.raw] = inlineNote
       continue
     }
-    if (seen.has(relId)) continue
     if (!nodesById.has(relId)) {
       throw new IntentTreeError('DEPENDENCY_MISSING', `Related node "${relId}" does not exist in this workspace`)
     }
-    seen.add(relId)
-    cleaned.push(relId)
+    if (!seen.has(relId)) {
+      seen.add(relId)
+      cleaned.push(relId)
+    }
+    if (inlineNote.trim()) inlineNotes[relId] = inlineNote
   }
-  return cleaned
+
+  const mergedRawNotes = { ...inlineNotes }
+  if (rawRelationNotes && typeof rawRelationNotes === 'object' && !Array.isArray(rawRelationNotes)) {
+    for (const [k, v] of Object.entries(rawRelationNotes)) {
+      const key = String(k ?? '').trim()
+      if (!key) continue
+      if (v === null || v === '' || (typeof v === 'string' && !v.trim())) {
+        delete mergedRawNotes[key]
+      } else if (typeof v === 'string') {
+        mergedRawNotes[key] = v
+      }
+    }
+  }
+
+  return {
+    relatesTo: cleaned,
+    relationNotes: normalizeRelationNotes(mergedRawNotes, cleaned),
+  }
+}
+
+/**
+ * Validate relatesTo soft-relation edges: same-workspace existing nodes (or ws:<workspace>::<nodeId>
+ * cross-workspace refs), deduped, never self, never blocks.
+ */
+export function validateRelatesTo(nodesById, nodeId, relatesTo, opts = {}) {
+  return parseRelatesToInput(nodesById, nodeId, relatesTo, undefined, opts).relatesTo
 }
 
 /**
@@ -666,9 +734,189 @@ function recomputeDependencyLocks(nodesById, timestamp) {
 }
 
 /**
+ * Read-only lookup of a single cross-workspace dependency `ws:<workspace>::<nodeId>`.
+ * Strictly never initializes `.intent-tree/` on disk and never recurses into remote cross-workspace deps
+ * (eliminating cross-workspace cycle deadlocks). Reuses `opts.cache` across a pass.
+ */
+export function resolveCrossWorkspaceDepStatus(depRef, opts = {}) {
+  const parsed = parseCrossWorkspaceRef(depRef)
+  if (!parsed) {
+    return {
+      ref: String(depRef ?? ''),
+      workspace: null,
+      nodeId: null,
+      satisfied: false,
+      status: 'invalid_ref',
+      reason: '无效的跨工作区依赖引用',
+    }
+  }
+
+  const isGlobal = isGlobalWorkspaceId(parsed.workspace)
+  let resolvedWs = GLOBAL_WORKSPACE_ID
+  if (!isGlobal) {
+    let absWs
+    try {
+      absWs = path.resolve(parsed.workspace)
+      if (!fs.existsSync(absWs) || !fs.statSync(absWs).isDirectory()) {
+        return {
+          ref: parsed.raw,
+          workspace: parsed.workspace,
+          nodeId: parsed.nodeId,
+          satisfied: false,
+          status: 'missing_workspace',
+          reason: `远端工作区目录不存在：${parsed.workspace}`,
+        }
+      }
+      resolvedWs = fs.realpathSync(absWs)
+    } catch {
+      return {
+        ref: parsed.raw,
+        workspace: parsed.workspace,
+        nodeId: parsed.nodeId,
+        satisfied: false,
+        status: 'missing_workspace',
+        reason: `远端工作区目录无法访问：${parsed.workspace}`,
+      }
+    }
+  }
+
+  const cache = opts.cache instanceof Map ? opts.cache : null
+  let remoteEntry = cache ? cache.get(resolvedWs) : null
+  if (!remoteEntry) {
+    try {
+      const remoteMeta = inspectWorkspaceLedgerMeta(resolvedWs, { dshHome: opts.dshHome, ctx: opts.ctx })
+      if (!remoteMeta.existsOnDisk) {
+        remoteEntry = { initialized: false, workspace: remoteMeta.workspacePath, nodesById: new Map() }
+      } else {
+        const remoteEvents = readEvents(remoteMeta.eventsFile)
+        // Strictly disable recursive cross-workspace dependency resolution to guarantee termination.
+        const remoteState = replayEvents(remoteMeta, remoteEvents, {
+          dshHome: opts.dshHome,
+          ctx: opts.ctx,
+          resolveCrossDeps: false,
+        })
+        remoteEntry = {
+          initialized: true,
+          workspace: remoteMeta.workspacePath,
+          nodesById: remoteState.nodesById,
+        }
+      }
+    } catch (err) {
+      remoteEntry = {
+        initialized: false,
+        workspace: resolvedWs,
+        nodesById: new Map(),
+        error: err instanceof Error ? err.message : String(err),
+      }
+    }
+    if (cache) cache.set(resolvedWs, remoteEntry)
+  }
+
+  if (remoteEntry.error) {
+    return {
+      ref: parsed.raw,
+      workspace: remoteEntry.workspace,
+      nodeId: parsed.nodeId,
+      satisfied: false,
+      status: 'unreadable_workspace',
+      reason: `远端工作区账本不可读：${remoteEntry.error}`,
+    }
+  }
+
+  if (!remoteEntry.initialized) {
+    return {
+      ref: parsed.raw,
+      workspace: remoteEntry.workspace,
+      nodeId: parsed.nodeId,
+      satisfied: false,
+      status: 'uninitialized_workspace',
+      reason: `远端工作区尚未初始化意图树：${remoteEntry.workspace}`,
+    }
+  }
+
+  const remoteNode = remoteEntry.nodesById.get(parsed.nodeId)
+  if (!remoteNode) {
+    return {
+      ref: parsed.raw,
+      workspace: remoteEntry.workspace,
+      nodeId: parsed.nodeId,
+      satisfied: false,
+      status: 'missing_node',
+      reason: `远端节点不存在：${parsed.nodeId}`,
+    }
+  }
+
+  const satisfied = isDependencySatisfied(remoteNode, null)
+  return {
+    ref: parsed.raw,
+    workspace: remoteEntry.workspace,
+    nodeId: parsed.nodeId,
+    satisfied,
+    status: remoteNode.archivedReason ? `archived:${remoteNode.archivedReason}` : remoteNode.status,
+    title: remoteNode.title || null,
+    archivedReason: remoteNode.archivedReason || null,
+  }
+}
+
+/**
+ * Apply read-only cross-workspace `dependsOn` (`ws:<workspace>::<nodeId>`) blocking across active nodes.
+ * Uses a single per-pass remote workspace cache and never mutates remote disks.
+ */
+function applyCrossWorkspaceDependencyLocks(nodesById, opts = {}) {
+  const cache = opts.cache instanceof Map ? opts.cache : new Map()
+  for (const node of nodesById.values()) {
+    if (node.archivedReason) continue
+    const crossDeps = (node.dependsOn ?? []).filter(d => isCrossWorkspaceRef(d))
+    if (crossDeps.length === 0) {
+      if (node.unmetCrossDependencies) delete node.unmetCrossDependencies
+      continue
+    }
+
+    const unmetCross = []
+    const unmetSet = new Set(Array.isArray(node.unmetDependencies) ? node.unmetDependencies : [])
+    for (const depRef of crossDeps) {
+      const check = resolveCrossWorkspaceDepStatus(depRef, {
+        dshHome: opts.dshHome,
+        ctx: opts.ctx,
+        cache,
+      })
+      if (!check.satisfied) {
+        unmetSet.add(depRef)
+        unmetCross.push({
+          ref: depRef,
+          workspace: check.workspace,
+          nodeId: check.nodeId,
+          status: check.status,
+          ...(check.title ? { title: check.title } : {}),
+          ...(check.reason ? { reason: check.reason } : {}),
+        })
+      }
+    }
+
+    node.unmetDependencies = Array.from(unmetSet)
+    if (unmetCross.length > 0) {
+      node.unmetCrossDependencies = unmetCross
+      if (node.status !== 'accepted') {
+        if (node.status !== 'blocked') {
+          node.readyStatus = node.status
+          node.status = 'blocked'
+        }
+        node.lockedByDeps = true
+      }
+    } else {
+      if (node.unmetCrossDependencies) delete node.unmetCrossDependencies
+      if (node.unmetDependencies.length === 0 && node.lockedByDeps && node.status === 'blocked') {
+        node.lockedByDeps = false
+        node.status = node.readyStatus && node.readyStatus !== 'blocked' ? node.readyStatus : 'debt'
+      }
+    }
+  }
+}
+
+/**
  * Replay all events deterministically into in-memory state.
  */
-export function replayEvents(meta, events) {
+export function replayEvents(meta, events, opts = {}) {
   const nodesById = new Map()
   const openById = new Map()
   const openAnchorsById = new Map()
@@ -755,6 +1003,7 @@ function recordStatusTransition(node, { action, from, to, ev, ts, anchor = null,
         belongsTo: p.belongsTo ?? p.parentId ?? null,
         dependsOn: Array.isArray(p.dependsOn) ? [...p.dependsOn] : [],
         relatesTo: Array.isArray(p.relatesTo) ? [...p.relatesTo] : [],
+        relationNotes: normalizeRelationNotes(p.relationNotes, Array.isArray(p.relatesTo) ? p.relatesTo : []),
         originSession: p.originSession ?? null,
         originAnchor: normalizeSessionAnchor(p.originAnchor),
         userQuoteAnchor: normalizeSessionAnchor(p.userQuoteAnchor),
@@ -766,7 +1015,7 @@ function recordStatusTransition(node, { action, from, to, ev, ts, anchor = null,
         ),
         externalRef: p.externalRef || null,
         guildTicketId: p.guildTicketId || null,
-        kind: p.kind === 'decision' ? 'decision' : (p.kind || 'task'),
+        kind: p.kind === 'decision' ? 'decision' : (p.kind === 'intent' ? 'intent' : 'task'),
         decisionOnly: Boolean(p.decisionOnly || p.kind === 'decision'),
         status: p.status || 'debt',
         readyStatus: p.status && p.status !== 'blocked' ? p.status : 'debt',
@@ -870,7 +1119,15 @@ function recordStatusTransition(node, { action, from, to, ev, ts, anchor = null,
         if (p.parentId !== undefined) node.parentId = p.parentId
         if (p.belongsTo !== undefined) node.belongsTo = p.belongsTo
         if (Array.isArray(p.dependsOn)) node.dependsOn = [...p.dependsOn]
-        if (Array.isArray(p.relatesTo)) node.relatesTo = [...p.relatesTo]
+        if (Array.isArray(p.relatesTo)) {
+          node.relatesTo = [...p.relatesTo]
+          node.relationNotes = normalizeRelationNotes(
+            p.relationNotes !== undefined ? p.relationNotes : node.relationNotes,
+            node.relatesTo,
+          )
+        } else if (p.relationNotes !== undefined) {
+          node.relationNotes = normalizeRelationNotes(p.relationNotes, node.relatesTo)
+        }
         if (p.originSession !== undefined) node.originSession = p.originSession
         if (p.originAnchor !== undefined) node.originAnchor = normalizeSessionAnchor(p.originAnchor)
         if (p.userQuoteAnchor !== undefined) node.userQuoteAnchor = normalizeSessionAnchor(p.userQuoteAnchor)
@@ -891,8 +1148,8 @@ function recordStatusTransition(node, { action, from, to, ev, ts, anchor = null,
         if (p.externalRef !== undefined) node.externalRef = p.externalRef
         if (p.guildTicketId !== undefined) node.guildTicketId = p.guildTicketId
         if (p.kind !== undefined) {
-          node.kind = p.kind === 'decision' ? 'decision' : (p.kind || 'task')
-          if (node.kind === 'decision') node.decisionOnly = true
+          node.kind = p.kind === 'decision' ? 'decision' : (p.kind === 'intent' ? 'intent' : 'task')
+          node.decisionOnly = node.kind === 'decision' ? true : Boolean(p.decisionOnly ?? false)
         }
         if (p.decisionOnly !== undefined) node.decisionOnly = Boolean(p.decisionOnly)
         if (leavingNeedsDecision) {
@@ -1234,6 +1491,14 @@ function recordStatusTransition(node, { action, from, to, ev, ts, anchor = null,
     }
   }
 
+  if (opts?.resolveCrossDeps !== false) {
+    const resolvedDshHome = opts?.dshHome ?? (meta?.isGlobal ? path.dirname(meta.intentTreeDir) : undefined)
+    applyCrossWorkspaceDependencyLocks(nodesById, {
+      dshHome: resolvedDshHome,
+      ctx: opts?.ctx,
+    })
+  }
+
   return {
     meta,
     revision,
@@ -1326,13 +1591,14 @@ function scanFilesystemOpenAndInbox(meta, existingOpenById) {
  * Read-only bounded listing of workspace canon/ (catnest compatible).
  */
 export function readWorkspaceCanon(workspacePath, opts = {}) {
-  const meta = ensureWorkspaceLedger(workspacePath, opts)
+  const meta = inspectWorkspaceLedgerMeta(workspacePath, opts)
   const baseDir = meta.baseDir || meta.workspacePath
   const canonRoot = meta.catnestRoot ? path.join(meta.catnestRoot, 'canon') : path.join(baseDir, 'canon')
   if (!fs.existsSync(canonRoot)) {
     return {
       workspaceId: meta.workspaceId,
       workspacePath: meta.workspacePath,
+      initialized: Boolean(meta.initialized),
       catnestRoot: meta.catnestRoot,
       canonPath: path.relative(baseDir, canonRoot),
       exists: false,
@@ -1369,6 +1635,7 @@ export function readWorkspaceCanon(workspacePath, opts = {}) {
   return {
     workspaceId: meta.workspaceId,
     workspacePath: meta.workspacePath,
+    initialized: Boolean(meta.initialized),
     catnestRoot: meta.catnestRoot,
     canonPath: path.relative(baseDir, canonRoot),
     exists: true,
@@ -1463,6 +1730,10 @@ function matchesRuleRoot(match, { targetNode, subtreeNodes, refCountOf, nowMs })
   if (Array.isArray(match.allStatuses) && match.allStatuses.length > 0) {
     const allowed = new Set(match.allStatuses)
     if (!scopeNodes.every(n => allowed.has(n.status))) return false
+    // Evergreen architectural intent trees are never auto-archived as completed task trees
+    if (allowed.size === 1 && allowed.has('accepted') && scopeNodes.some(n => isIntentNode(n))) {
+      return false
+    }
   }
   if (Array.isArray(match.anyStatuses) && match.anyStatuses.length > 0) {
     const wanted = new Set(match.anyStatuses)
@@ -1609,6 +1880,7 @@ export function buildSnapshot(state) {
 
   const counts = {
     total: activeNodes.length,
+    intent: 0,
     debt: 0,
     running: 0,
     needs_decision: 0,
@@ -1619,6 +1891,15 @@ export function buildSnapshot(state) {
     archived: archivedNodes.length,
   }
   for (const n of activeNodes) {
+    if (isIntentNode(n)) {
+      counts.intent += 1
+      // Evergreen intent nodes in their calm state ('running' / 'debt') belong to counts.intent,
+      // not active task execution counts; urgent states still surface in their urgent counters.
+      if (n.status === 'needs_decision' || n.status === 'correction' || n.status === 'blocked') {
+        counts[n.status] += 1
+      }
+      continue
+    }
     if (counts[n.status] !== undefined) counts[n.status] += 1
   }
 
@@ -1674,34 +1955,39 @@ export function buildSnapshot(state) {
 
   const heatResult = computeNodeHeatMap(activeNodes, { refCountById })
 
-  const projectedActiveNodes = activeNodes.map(n => ({
-    ...n,
-    pinned: Boolean(n.pinned),
-    refCount: refCountById.get(n.id) ?? 0,
-    heat: heatResult.heatById.get(n.id) ?? 'cold',
-    relatesTo: Array.isArray(n.relatesTo)
+  const projectedActiveNodes = activeNodes.map(n => {
+    const activeRelates = Array.isArray(n.relatesTo)
       ? n.relatesTo.filter(rid => rid !== n.id && (isCrossWorkspaceRef(rid) || (nodesById.has(rid) && !nodesById.get(rid).archivedReason)))
-      : [],
-    originSession: n.originSession ?? null,
-    originAnchor: n.originAnchor ?? null,
-    userQuoteAnchor: n.userQuoteAnchor ?? null,
-    statusAnchor: n.statusAnchor ?? null,
-    statusChangedAt: n.statusChangedAt ?? null,
-    statusChangedBy: n.statusChangedBy ?? null,
-    statusChangedRole: n.statusChangedRole ?? null,
-    statusChangedAction: n.statusChangedAction ?? null,
-    statusHistory: Array.isArray(n.statusHistory)
-      ? n.statusHistory.map(item => ({ ...item, ...(item.anchor ? { anchor: { ...item.anchor } } : {}) }))
-      : [],
-    mergedQuotes: Array.isArray(n.mergedQuotes) ? [...n.mergedQuotes] : [],
-    mergedQuoteLinks: Array.isArray(n.mergedQuoteLinks)
-      ? n.mergedQuoteLinks.map(item => ({ quote: item.quote, anchor: item.anchor ? { ...item.anchor } : null }))
-      : [],
-    decisionOnly: isDecisionOnlyNode(n),
-    decisionApproved: Boolean(n.decisionApproved),
-    lastDecision: n.lastDecision ?? n.latestDecision ?? null,
-    pendingDecisionChildren: collectPendingDecisionChildren(n.id),
-  }))
+      : []
+    const activeRelNotes = normalizeRelationNotes(n.relationNotes, activeRelates)
+    return {
+      ...n,
+      pinned: Boolean(n.pinned),
+      refCount: refCountById.get(n.id) ?? 0,
+      heat: heatResult.heatById.get(n.id) ?? 'cold',
+      relatesTo: activeRelates,
+      ...(Object.keys(activeRelNotes).length > 0 ? { relationNotes: activeRelNotes } : {}),
+      originSession: n.originSession ?? null,
+      originAnchor: n.originAnchor ?? null,
+      userQuoteAnchor: n.userQuoteAnchor ?? null,
+      statusAnchor: n.statusAnchor ?? null,
+      statusChangedAt: n.statusChangedAt ?? null,
+      statusChangedBy: n.statusChangedBy ?? null,
+      statusChangedRole: n.statusChangedRole ?? null,
+      statusChangedAction: n.statusChangedAction ?? null,
+      statusHistory: Array.isArray(n.statusHistory)
+        ? n.statusHistory.map(item => ({ ...item, ...(item.anchor ? { anchor: { ...item.anchor } } : {}) }))
+        : [],
+      mergedQuotes: Array.isArray(n.mergedQuotes) ? [...n.mergedQuotes] : [],
+      mergedQuoteLinks: Array.isArray(n.mergedQuoteLinks)
+        ? n.mergedQuoteLinks.map(item => ({ quote: item.quote, anchor: item.anchor ? { ...item.anchor } : null }))
+        : [],
+      decisionOnly: isDecisionOnlyNode(n),
+      decisionApproved: Boolean(n.decisionApproved),
+      lastDecision: n.lastDecision ?? n.latestDecision ?? null,
+      pendingDecisionChildren: collectPendingDecisionChildren(n.id),
+    }
+  })
 
   const projectedArchivedNodes = archivedNodes.map(n => ({
     ...n,
@@ -1744,11 +2030,13 @@ export function buildSnapshot(state) {
       const pairKey = n.id < relId ? `${n.id}<->${relId}` : `${relId}<->${n.id}`
       if (seenRelPairs.has(pairKey)) continue
       seenRelPairs.add(pairKey)
+      const note = (n.relationNotes && n.relationNotes[relId]) || (target.relationNotes && target.relationNotes[n.id]) || ''
       edges.push({
         id: `rel:${pairKey}`,
         from: n.id,
         to: relId,
         kind: 'relates_to',
+        ...(note ? { note } : {}),
       })
     }
   }
@@ -1814,7 +2102,7 @@ export function computeNodeHeatMap(nodes, { nowMs = Date.now(), refCountById = n
   const primaryHotIds = new Set()
   for (const n of list) {
     if (!n || n.archivedReason) continue
-    if (HOT_PRIMARY_STATUS_SET.has(n.status) || Boolean(n.pinned)) {
+    if (HOT_PRIMARY_STATUS_SET.has(n.status) || isIntentNode(n) || Boolean(n.pinned)) {
       primaryHotIds.add(n.id)
     }
   }
@@ -1944,15 +2232,23 @@ function summarizeChildStats(node, childrenByParent, descendantsById) {
   const stats = {
     total: desc.length,
     direct: direct.length,
+    intent: 0,
     running: 0,
     needs_decision: 0,
     blocked: 0,
     correction: 0,
     debt: 0,
     accepted: 0,
-    allChildrenAccepted: direct.length > 0 && desc.length > 0 && desc.every(d => d.status === 'accepted'),
+    allChildrenAccepted: direct.length > 0 && desc.length > 0 && desc.every(d => !isIntentNode(d) && d.status === 'accepted'),
   }
   for (const d of desc) {
+    if (isIntentNode(d)) {
+      stats.intent += 1
+      if (d.status === 'needs_decision' || d.status === 'correction' || d.status === 'blocked') {
+        stats[d.status] += 1
+      }
+      continue
+    }
     if (stats[d.status] !== undefined) stats[d.status] += 1
   }
   return stats
@@ -2078,7 +2374,7 @@ export function computeSharedFoldState(snapshot, rawViewState = null) {
     if (!hasChildren) continue
     if (collapsedNodeIdSet.has(n.id)) {
       effectiveCollapsedIds.add(n.id)
-    } else if (stats.allChildrenAccepted && !expandedOverrideNodeIdSet.has(n.id)) {
+    } else if (!isIntentNode(n) && stats.allChildrenAccepted && !expandedOverrideNodeIdSet.has(n.id)) {
       effectiveCollapsedIds.add(n.id)
       autoCollapsedIds.add(n.id)
     }
@@ -2162,6 +2458,165 @@ export function computeSharedFoldState(snapshot, rawViewState = null) {
   }
 }
 
+/**
+ * Pure architectural topology signals derived from node kinds, parentship, and relatesTo/dependsOn links.
+ * Zero mandatory metadata required: surfaces cross-direction tensions and liminal (uncategorized or
+ * cross-direction) intermediate nodes directly from existing structure.
+ */
+export function computeArchitectureSignals(activeNodes, byId, childrenByParent) {
+  const list = Array.isArray(activeNodes) ? activeNodes : []
+  const intentNodes = list.filter(n => isIntentNode(n))
+  if (intentNodes.length === 0) {
+    return {
+      intentNodeIds: new Set(),
+      containerIntentIds: new Set(),
+      tensions: [],
+      liminalNodes: [],
+      liminalById: new Map(),
+    }
+  }
+
+  const intentNodeIds = new Set(intentNodes.map(n => n.id))
+  const containerIntentIds = new Set()
+  for (const n of intentNodes) {
+    const kids = childrenByParent.get(n.id) ?? []
+    if (kids.some(ch => isIntentNode(ch))) {
+      containerIntentIds.add(n.id)
+    }
+  }
+
+  const resolveNote = (a, b) => (
+    (a?.relationNotes && a.relationNotes[b.id]) ||
+    (b?.relationNotes && b.relationNotes[a.id]) ||
+    ''
+  )
+
+  // 1. Cross-direction tensions: undirected intent <-> intent relatesTo pairs (excluding direct parent-child)
+  const tensions = []
+  const seenTensionPairs = new Set()
+  for (const n of intentNodes) {
+    for (const relId of n.relatesTo ?? []) {
+      if (!intentNodeIds.has(relId) || relId === n.id) continue
+      const target = byId.get(relId)
+      if (!target) continue
+      if (n.parentId === target.id || target.parentId === n.id) continue
+      const pairKey = n.id < relId ? `${n.id}<->${relId}` : `${relId}<->${n.id}`
+      if (seenTensionPairs.has(pairKey)) continue
+      seenTensionPairs.add(pairKey)
+      const note = resolveNote(n, target)
+      tensions.push({
+        from: n.id,
+        fromTitle: n.title,
+        to: target.id,
+        toTitle: target.title,
+        ...(note ? { note } : {}),
+      })
+    }
+  }
+
+  // 2. Inbound links from intent directions to non-intent nodes
+  const inboundIntentsByTarget = new Map()
+  for (const intentNode of intentNodes) {
+    for (const refId of [...(intentNode.relatesTo ?? []), ...(intentNode.dependsOn ?? [])]) {
+      if (!byId.has(refId) || intentNodeIds.has(refId)) continue
+      let bucket = inboundIntentsByTarget.get(refId)
+      if (!bucket) {
+        bucket = new Set()
+        inboundIntentsByTarget.set(refId, bucket)
+      }
+      bucket.add(intentNode.id)
+    }
+  }
+
+  const findNearestDirectionAncestor = (node) => {
+    let cursor = node.parentId
+    const seen = new Set([node.id])
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor)
+      const anc = byId.get(cursor)
+      if (!anc) break
+      if (intentNodeIds.has(anc.id)) {
+        return containerIntentIds.has(anc.id) ? null : anc.id
+      }
+      cursor = anc.parentId
+    }
+    return null
+  }
+
+  const isAncestorOf = (ancestorId, nodeId) => {
+    let cursor = byId.get(nodeId)?.parentId ?? null
+    const seen = new Set([nodeId])
+    while (cursor && !seen.has(cursor)) {
+      if (cursor === ancestorId) return true
+      seen.add(cursor)
+      cursor = byId.get(cursor)?.parentId ?? null
+    }
+    return false
+  }
+
+  // 3. Liminal nodes: uncategorized under an intent container, or pulled across >= 2 distinct directions
+  const liminalNodes = []
+  const liminalById = new Map()
+  for (const n of list) {
+    if (intentNodeIds.has(n.id)) continue
+    const uncategorized = Boolean(n.parentId && containerIntentIds.has(n.parentId))
+    const rawDirections = new Set()
+
+    const nearestDir = findNearestDirectionAncestor(n)
+    if (nearestDir) rawDirections.add(nearestDir)
+
+    for (const refId of [...(n.relatesTo ?? []), ...(n.dependsOn ?? [])]) {
+      if (intentNodeIds.has(refId)) rawDirections.add(refId)
+    }
+    const inbound = inboundIntentsByTarget.get(n.id)
+    if (inbound) {
+      for (const id of inbound) rawDirections.add(id)
+    }
+
+    // Prefer concrete directions over an enclosing intent container
+    const dirList = Array.from(rawDirections).filter(id => {
+      if (!containerIntentIds.has(id)) return true
+      return !Array.from(rawDirections).some(otherId => otherId !== id && isAncestorOf(id, otherId))
+    })
+
+    const crossDirection = dirList.length >= 2
+    if (!uncategorized && !crossDirection) continue
+
+    const directions = dirList.map(id => ({
+      id,
+      title: byId.get(id)?.title || id,
+    }))
+    const entry = {
+      id: n.id,
+      title: n.title,
+      status: n.status,
+      ...(n.parentId ? { parentId: n.parentId } : {}),
+      uncategorized,
+      crossDirection,
+      directions,
+    }
+    liminalNodes.push(entry)
+    liminalById.set(n.id, entry)
+  }
+
+  liminalNodes.sort((a, b) => {
+    if (a.crossDirection !== b.crossDirection) return a.crossDirection ? -1 : 1
+    if (b.directions.length !== a.directions.length) return b.directions.length - a.directions.length
+    const aActive = a.status !== 'accepted' ? 1 : 0
+    const bActive = b.status !== 'accepted' ? 1 : 0
+    if (bActive !== aActive) return bActive - aActive
+    return a.title.localeCompare(b.title)
+  })
+
+  return {
+    intentNodeIds,
+    containerIntentIds,
+    tensions,
+    liminalNodes,
+    liminalById,
+  }
+}
+
 function buildHorizonProjection(snapshot, opts = {}) {
   const allNodes = Array.isArray(snapshot.nodes) ? snapshot.nodes : []
   const fold = computeSharedFoldState(snapshot, opts.viewState !== undefined ? opts.viewState : snapshot?.viewState)
@@ -2186,6 +2641,41 @@ function buildHorizonProjection(snapshot, opts = {}) {
     refCountById,
   })
   const heatOf = (n) => heatById.get(n?.id) ?? 'cold'
+  const archSignals = computeArchitectureSignals(allNodes, byId, childrenByParent)
+
+  const resolveRelNote = (sourceNode, targetId) => {
+    const direct = sourceNode?.relationNotes?.[targetId]
+    if (direct) return direct
+    const target = byId.get(targetId)
+    return target?.relationNotes?.[sourceNode?.id] || ''
+  }
+
+  const collectNodeRelSummary = (n) => {
+    const peerLinks = []
+    let foundationCount = 0
+    for (const relId of n.relatesTo ?? []) {
+      const cross = parseCrossWorkspaceRef(relId)
+      if (cross) {
+        const note = n.relationNotes?.[cross.raw] || ''
+        peerLinks.push({ id: cross.raw, title: cross.raw, crossWorkspace: true, ...(note ? { note } : {}) })
+        continue
+      }
+      const target = byId.get(relId)
+      if (!target) continue
+      if (target.status === 'accepted' && !isIntentNode(target)) {
+        foundationCount += 1
+        continue
+      }
+      const note = resolveRelNote(n, target.id)
+      peerLinks.push({
+        id: target.id,
+        title: target.title,
+        ...(isIntentNode(target) ? { kind: 'intent' } : {}),
+        ...(note ? { note } : {}),
+      })
+    }
+    return { peerLinks, foundationCount }
+  }
 
   const rawFocusIds = []
   if (opts.focusId) rawFocusIds.push(String(opts.focusId).trim())
@@ -2208,20 +2698,36 @@ function buildHorizonProjection(snapshot, opts = {}) {
     const stat = descendantStats[nodeId]
     const rc = refCountOf(n)
     const heat = heatOf(n)
+    const isIntent = isIntentNode(n)
+    const { peerLinks, foundationCount } = collectNodeRelSummary(n)
+    const liminal = archSignals.liminalById.get(nodeId) || null
 
     if (effectiveCollapsedIds.has(nodeId)) {
       const compact = {
         id: n.id,
         title: n.title,
+        ...(isIntent ? { kind: 'intent' } : (n.kind === 'decision' ? { kind: 'decision' } : {})),
         status: n.status,
         heat,
         collapsed: true,
         childCount: stat?.total ?? 0,
         acceptedCount: stat?.accepted ?? 0,
       }
+      if (isIntent && stat) {
+        compact.settledCount = stat.accepted
+        compact.activeCount = (stat.running || 0) + (stat.needs_decision || 0) + (stat.correction || 0) + (stat.blocked || 0)
+        compact.debtCount = stat.debt || 0
+      }
       if (autoCollapsedIds.has(nodeId)) compact.autoCollapsed = true
       if (n.pinned) compact.pinned = true
       if (rc > 0) compact.refCount = rc
+      if (peerLinks.length > 0) compact.peerLinks = peerLinks.slice(0, 6)
+      if (foundationCount > 0) compact.foundationCount = foundationCount
+      if (liminal) {
+        compact.liminal = true
+        if (liminal.uncategorized) compact.uncategorized = true
+        if (liminal.directions.length > 0) compact.pulledByDirections = liminal.directions
+      }
       if (n.status === 'needs_decision') {
         const dq = resolveNodeDecisionQuestion(n)
         if (dq) compact.decisionQuestion = dq
@@ -2235,11 +2741,17 @@ function buildHorizonProjection(snapshot, opts = {}) {
     const row = {
       id: n.id,
       title: n.title,
+      ...(isIntent ? { kind: 'intent' } : (n.kind === 'decision' ? { kind: 'decision' } : {})),
       status: n.status,
       heat,
     }
+    if (isIntent && stat && stat.total > 0) {
+      row.settledCount = stat.accepted
+      row.activeCount = (stat.running || 0) + (stat.needs_decision || 0) + (stat.correction || 0) + (stat.blocked || 0)
+      row.debtCount = stat.debt || 0
+    }
     if (n.summary) row.summary = clipText(n.summary, 90)
-    if (n.status === 'running' && n.holder) row.holder = n.holder
+    if (!isIntent && n.status === 'running' && n.holder) row.holder = n.holder
     if (n.status === 'needs_decision') {
       const dq = resolveNodeDecisionQuestion(n)
       if (dq) row.decisionQuestion = dq
@@ -2252,6 +2764,13 @@ function buildHorizonProjection(snapshot, opts = {}) {
     }
     if (n.pinned) row.pinned = true
     if (rc > 0) row.refCount = rc
+    if (peerLinks.length > 0) row.peerLinks = peerLinks.slice(0, 6)
+    if (foundationCount > 0) row.foundationCount = foundationCount
+    if (liminal) {
+      row.liminal = true
+      if (liminal.uncategorized) row.uncategorized = true
+      if (liminal.directions.length > 0) row.pulledByDirections = liminal.directions
+    }
     const kids = childrenByParent.get(nodeId) ?? []
     if (kids.length > 0) {
       row.children = kids.map(ch => projectVisibleNode(ch.id, nextVisited)).filter(Boolean)
@@ -2335,13 +2854,13 @@ function buildHorizonProjection(snapshot, opts = {}) {
   // Surface accepted foundations referenced by active nodes (including Splay-promoted hot accepted nodes)
   const refAccMap = new Map()
   for (const n of allNodes) {
-    if (n.status === 'accepted') continue
+    if (n.status === 'accepted' && !isIntentNode(n)) continue
     const nHeat = heatOf(n)
-    const isMainOrHot = nHeat === 'hot' || mainRootIds.includes(n.id) || (n.parentId && byId.has(n.parentId))
+    const isMainOrHot = nHeat === 'hot' || isIntentNode(n) || mainRootIds.includes(n.id) || (n.parentId && byId.has(n.parentId))
     if (!isMainOrHot) continue
     for (const refId of [...(n.dependsOn ?? []), ...(n.relatesTo ?? [])]) {
       const target = byId.get(refId)
-      if (!target || target.status !== 'accepted') continue
+      if (!target || target.status !== 'accepted' || isIntentNode(target)) continue
       let entry = refAccMap.get(target.id)
       if (!entry) {
         const targetHeat = heatOf(target)
@@ -2354,13 +2873,23 @@ function buildHorizonProjection(snapshot, opts = {}) {
           evidence: target.evidence || '',
           refCount: refCountOf(target),
           referencedBy: [],
+          referencedByDetails: [],
         }
         refAccMap.set(target.id, entry)
       }
-      if (!entry.referencedBy.includes(n.id)) entry.referencedBy.push(n.id)
+      if (!entry.referencedBy.includes(n.id)) {
+        entry.referencedBy.push(n.id)
+        const note = resolveRelNote(n, target.id)
+        entry.referencedByDetails.push({
+          id: n.id,
+          title: n.title,
+          ...(isIntentNode(n) ? { kind: 'intent' } : {}),
+          ...(note ? { note } : {}),
+        })
+      }
     }
   }
-  const referencedAccepted = Array.from(refAccMap.values())
+  const referencedAccepted = Array.from(refAccMap.values()).sort((a, b) => (b.refCount || 0) - (a.refCount || 0))
 
   // Light open pool projection (compact preview without full text/userQuote/source/path)
   const projectedOpen = (Array.isArray(snapshot.open) ? snapshot.open : []).map(projectOpenItemCompact)
@@ -2390,6 +2919,7 @@ function buildHorizonProjection(snapshot, opts = {}) {
     workspaceName: snapshot.workspaceName,
     workspacePath: snapshot.workspacePath,
     storagePath: snapshot.storagePath,
+    initialized: Boolean(snapshot.initialized),
     revision: snapshot.revision,
     eventCount: snapshot.eventCount,
     counts: snapshot.counts,
@@ -2399,6 +2929,8 @@ function buildHorizonProjection(snapshot, opts = {}) {
     visibleTree,
     archiveRoots,
     ruleRoots: compactRuleRoots,
+    ...(archSignals.tensions.length > 0 ? { tensions: archSignals.tensions } : {}),
+    ...(archSignals.liminalNodes.length > 0 ? { liminalNodes: archSignals.liminalNodes } : {}),
     ...(urgent.length > 0 ? { urgent } : {}),
     referencedAccepted,
     open: projectedOpen,
@@ -2537,11 +3069,14 @@ export function buildNodeReadEntry(snapshot, nodeId, opts = {}) {
       })
     }
     if (Array.isArray(other.relatesTo) && other.relatesTo.includes(node.id)) {
+      const note = (other.relationNotes && other.relationNotes[node.id]) || (node.relationNotes && node.relationNotes[other.id]) || ''
       backlinks.push({
         id: other.id,
         title: other.title,
+        ...(isIntentNode(other) ? { kind: 'intent' } : {}),
         status: other.status,
         edgeKind: 'relates_to',
+        ...(note ? { note } : {}),
       })
     }
   }
@@ -2552,8 +3087,9 @@ export function buildNodeReadEntry(snapshot, nodeId, opts = {}) {
   for (const refId of [...(node.dependsOn ?? []), ...(node.relatesTo ?? [])]) {
     if (!refId || refId === node.id || seenAccepted.has(refId)) continue
     const target = activeById.get(refId)
-    if (!target || target.status !== 'accepted') continue
+    if (!target || target.status !== 'accepted' || isIntentNode(target)) continue
     seenAccepted.add(refId)
+    const note = (node.relationNotes && node.relationNotes[target.id]) || (target.relationNotes && target.relationNotes[node.id]) || ''
     referencedAccepted.push({
       id: target.id,
       title: target.title,
@@ -2562,6 +3098,23 @@ export function buildNodeReadEntry(snapshot, nodeId, opts = {}) {
       reply: target.reply || '',
       evidence: target.evidence || '',
       updatedAt: target.updatedAt,
+      ...(note ? { note } : {}),
+    })
+  }
+
+  // 3b. Related non-accepted peers (with optional note)
+  const relatedPeers = []
+  for (const relId of node.relatesTo ?? []) {
+    if (!relId || relId === node.id) continue
+    const target = activeById.get(relId)
+    if (!target || (target.status === 'accepted' && !isIntentNode(target))) continue
+    const note = (node.relationNotes && node.relationNotes[target.id]) || (target.relationNotes && target.relationNotes[node.id]) || ''
+    relatedPeers.push({
+      id: target.id,
+      title: target.title,
+      ...(isIntentNode(target) ? { kind: 'intent' } : {}),
+      status: target.status,
+      ...(note ? { note } : {}),
     })
   }
 
@@ -2572,6 +3125,7 @@ export function buildNodeReadEntry(snapshot, nodeId, opts = {}) {
     ancestors,
     backlinks,
     referencedAccepted,
+    ...(relatedPeers.length > 0 ? { relatedPeers } : {}),
   }
 
   if (depth >= 1 && activeById.has(node.id)) {
@@ -2690,9 +3244,14 @@ function writeHorizonSnapshot(meta, snapshot, viewState = null) {
 }
 
 export function loadWorkspaceSnapshot(workspacePath, opts = {}) {
-  const meta = ensureWorkspaceLedger(workspacePath, opts)
+  const createIfMissing = opts?.createIfMissing === true
+  const meta = ensureWorkspaceLedger(workspacePath, { ...opts, createIfMissing })
+  if (!meta.existsOnDisk && !createIfMissing) {
+    const state = replayEvents(meta, [], opts)
+    return buildSnapshot(state)
+  }
   const events = readEvents(meta.eventsFile)
-  const state = replayEvents(meta, events)
+  const state = replayEvents(meta, events, opts)
   const snapshot = buildSnapshot(state)
   // Auto-rebuild snapshot.json if missing or out of sync with event log
   let needsWrite = !fs.existsSync(meta.snapshotFile)
@@ -2733,10 +3292,11 @@ export function loadWorkspaceSnapshot(workspacePath, opts = {}) {
  * Execute an atomic, locked, optimistic-concurrency guarded mutation on the workspace ledger.
  */
 export async function mutateWorkspaceLedger(workspacePath, options, mutator) {
-  const meta = ensureWorkspaceLedger(workspacePath, { dshHome: options?.dshHome, ctx: options?.ctx })
+  const meta = ensureWorkspaceLedger(workspacePath, { dshHome: options?.dshHome, ctx: options?.ctx, createIfMissing: true })
+  const replayOpts = { dshHome: options?.dshHome, ctx: options?.ctx }
   return withFileLock(meta.lockFile, async () => {
     const { events, tornLine, needsNewline } = readEventsWithRecovery(meta.eventsFile)
-    const state = replayEvents(meta, events)
+    const state = replayEvents(meta, events, replayOpts)
 
     const idempotencyKey = options?.idempotencyKey ? String(options.idempotencyKey).trim() : ''
     if (idempotencyKey && state.idempotencyResults.has(idempotencyKey)) {
@@ -2800,7 +3360,7 @@ export async function mutateWorkspaceLedger(workspacePath, options, mutator) {
       events.push(ev)
     }
 
-    const nextState = replayEvents(meta, events)
+    const nextState = replayEvents(meta, events, replayOpts)
     const snapshot = buildSnapshot(nextState)
     atomicWriteJson(meta.snapshotFile, snapshot)
     writeHorizonSnapshot(meta, snapshot)
@@ -2846,7 +3406,11 @@ export function validateCreatePayload(state, args) {
   const belongsTo = args.belongsTo !== undefined ? validateParent(state.nodesById, id, args.belongsTo) : parentId
   const depOpts = { workspacePath: state.meta?.workspacePath || null }
   const dependsOn = args.dependsOn ? validateDependsOn(state.nodesById, id, args.dependsOn, depOpts) : []
-  const relatesTo = args.relatesTo ? validateRelatesTo(state.nodesById, id, args.relatesTo, depOpts) : []
+  const parsedRelates = args.relatesTo
+    ? parseRelatesToInput(state.nodesById, id, args.relatesTo, args.relationNotes, depOpts)
+    : { relatesTo: [], relationNotes: {} }
+  const relatesTo = parsedRelates.relatesTo
+  const relationNotes = parsedRelates.relationNotes
   const originSession = args.originSession !== undefined && args.originSession !== null && String(args.originSession).trim()
     ? normalizeText(args.originSession, { maxLen: 120 })
     : null
@@ -2858,7 +3422,10 @@ export function validateCreatePayload(state, args) {
   const mergedQuoteLinks = normalizeQuoteLinks(
     Array.isArray(args.mergedQuoteLinks) ? args.mergedQuoteLinks : mergedQuotes,
   )
-  const status = normalizeNodeStatus(args.status, 'debt')
+  const kind = normalizeNodeKind(args.kind, 'task')
+  const decisionOnly = Boolean(args.decisionOnly || kind === 'decision')
+  const defaultStatus = kind === 'intent' ? 'running' : 'debt'
+  const status = normalizeNodeStatus(args.status, defaultStatus)
   const rawQuestion = args.decisionQuestion !== undefined
     ? args.decisionQuestion
     : (args.question !== undefined ? args.question : (args.needsDecision !== undefined ? args.needsDecision : ''))
@@ -2867,9 +3434,6 @@ export function validateCreatePayload(state, args) {
   const needsDecision = status === 'needs_decision'
     ? (decisionQuestion || normalizeText(summary || title, { maxLen: 240 }) || title)
     : (args.needsDecision ? normalizeText(args.needsDecision, { maxLen: 240 }) : null)
-
-  const kind = args.kind === 'decision' ? 'decision' : (args.kind ? normalizeText(args.kind, { maxLen: 32 }) : 'task')
-  const decisionOnly = Boolean(args.decisionOnly || kind === 'decision')
 
   return {
     id,
@@ -2880,6 +3444,7 @@ export function validateCreatePayload(state, args) {
     belongsTo,
     dependsOn,
     relatesTo,
+    ...(Object.keys(relationNotes).length > 0 ? { relationNotes } : {}),
     originSession,
     originAnchor,
     userQuoteAnchor,
@@ -2922,9 +3487,36 @@ function stripLineAnchor(raw) {
   return clean.trim()
 }
 
-function getAllowedEvidenceRoots(meta) {
+function normalizeExtraEvidenceRoots(baseDir, extraRoots = []) {
+  const out = []
+  const seen = new Set()
+  const addRoot = (raw) => {
+    if (!raw || typeof raw !== 'string') return
+    const trimmed = raw.trim()
+    if (!trimmed || isGlobalWorkspaceId(trimmed)) return
+    try {
+      const resolved = path.resolve(trimmed)
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) return
+      const real = fs.realpathSync(resolved)
+      // Never allow filesystem root (e.g. "/") as an evidence sandbox root
+      if (path.dirname(real) === real) return
+      if (real === baseDir || seen.has(real)) return
+      seen.add(real)
+      out.push(real)
+    } catch {}
+  }
+  for (const item of Array.isArray(extraRoots) ? extraRoots : [extraRoots]) {
+    addRoot(item)
+  }
+  return out
+}
+
+function getAllowedEvidenceRoots(meta, extraRoots = []) {
   const baseDir = meta.baseDir || meta.workspacePath
   const roots = [baseDir]
+  for (const extra of normalizeExtraEvidenceRoots(baseDir, extraRoots)) {
+    roots.push(extra)
+  }
   try {
     roots.push(fs.realpathSync(os.tmpdir()))
   } catch {
@@ -2937,29 +3529,35 @@ function getAllowedEvidenceRoots(meta) {
   return roots
 }
 
-export function resolveVerifiedFileEvidence(meta, rawCandidate) {
+export function resolveVerifiedFileEvidence(meta, rawCandidate, opts = {}) {
   const candidate = stripLineAnchor(rawCandidate)
   if (!candidate || candidate.includes('\n')) return null
   const baseDir = meta.baseDir || meta.workspacePath
+  const extraRoots = normalizeExtraEvidenceRoots(baseDir, opts?.extraRoots ?? opts?.originCwd ?? [])
 
-  let absPath
+  let absPath = null
   if (path.isAbsolute(candidate)) {
     const resolved = path.resolve(candidate)
     if (!fs.existsSync(resolved)) return null
     let realPath
     try { realPath = fs.realpathSync(resolved) } catch { return null }
-    const allowedRoots = getAllowedEvidenceRoots(meta)
+    const allowedRoots = getAllowedEvidenceRoots(meta, extraRoots)
     const inAllowed = allowedRoots.some(root => realPath === root || isPathInside(root, realPath))
     if (!inAllowed) return null
     absPath = realPath
   } else {
-    const resolved = path.resolve(baseDir, candidate)
-    if (!isPathInside(baseDir, resolved)) return null
-    if (!fs.existsSync(resolved)) return null
-    let realPath
-    try { realPath = fs.realpathSync(resolved) } catch { return null }
-    if (!isPathInside(baseDir, realPath)) return null
-    absPath = realPath
+    const searchRoots = [baseDir, ...extraRoots]
+    for (const root of searchRoots) {
+      const resolved = path.resolve(root, candidate)
+      if (!isPathInside(root, resolved)) continue
+      if (!fs.existsSync(resolved)) continue
+      let realPath
+      try { realPath = fs.realpathSync(resolved) } catch { continue }
+      if (!isPathInside(root, realPath)) continue
+      absPath = realPath
+      break
+    }
+    if (!absPath) return null
   }
 
   let stat
@@ -2980,7 +3578,7 @@ export function resolveVerifiedFileEvidence(meta, rawCandidate) {
     : absPath
 }
 
-export function verifyInspectionReportFile(meta, rawReportPath) {
+export function verifyInspectionReportFile(meta, rawReportPath, opts = {}) {
   const candidate = String(rawReportPath ?? '').trim()
   if (!candidate || candidate.includes('\n')) {
     throw new IntentTreeError(
@@ -2990,28 +3588,61 @@ export function verifyInspectionReportFile(meta, rawReportPath) {
     )
   }
   const baseDir = meta.baseDir || meta.workspacePath
+  const extraRoots = normalizeExtraEvidenceRoots(baseDir, opts?.extraRoots ?? opts?.originCwd ?? [])
+  const allowedRoots = [baseDir, ...extraRoots]
 
-  const resolved = path.isAbsolute(candidate)
-    ? path.resolve(candidate)
-    : path.resolve(baseDir, candidate)
-
-  if (!isPathInside(baseDir, resolved)) {
-    throw new IntentTreeError(
-      'INSPECTION_REPORT_MISSING',
-      `督察报告路径必须位于当前工作区内：${candidate}`,
-      { reportPath: candidate },
-    )
-  }
-  if (!fs.existsSync(resolved)) {
-    throw new IntentTreeError(
-      'INSPECTION_REPORT_MISSING',
-      `督察报告文件在磁盘上不存在，禁止推进为 completed：${candidate}`,
-      { reportPath: candidate },
-    )
+  let resolved = null
+  if (path.isAbsolute(candidate)) {
+    const absCandidate = path.resolve(candidate)
+    if (!fs.existsSync(absCandidate)) {
+      throw new IntentTreeError(
+        'INSPECTION_REPORT_MISSING',
+        `督察报告文件在磁盘上不存在，禁止推进为 completed：${candidate}`,
+        { reportPath: candidate },
+      )
+    }
+    const realCandidate = fs.realpathSync(absCandidate)
+    if (!allowedRoots.some(root => isPathInside(root, realCandidate))) {
+      throw new IntentTreeError(
+        'INSPECTION_REPORT_MISSING',
+        `督察报告路径必须位于目标工作区或调用会话工作区内：${candidate}`,
+        { reportPath: candidate },
+      )
+    }
+    resolved = realCandidate
+  } else {
+    let matchedRoot = null
+    for (const root of allowedRoots) {
+      const trial = path.resolve(root, candidate)
+      if (!isPathInside(root, trial)) continue
+      if (fs.existsSync(trial)) {
+        matchedRoot = root
+        resolved = trial
+        break
+      }
+      if (!resolved) {
+        matchedRoot = root
+        resolved = trial
+      }
+    }
+    if (!matchedRoot || !resolved) {
+      throw new IntentTreeError(
+        'INSPECTION_REPORT_MISSING',
+        `督察报告路径必须位于目标工作区或调用会话工作区内：${candidate}`,
+        { reportPath: candidate },
+      )
+    }
+    if (!fs.existsSync(resolved)) {
+      throw new IntentTreeError(
+        'INSPECTION_REPORT_MISSING',
+        `督察报告文件在磁盘上不存在，禁止推进为 completed：${candidate}`,
+        { reportPath: candidate },
+      )
+    }
   }
 
   const realPath = fs.realpathSync(resolved)
-  if (!isPathInside(baseDir, realPath)) {
+  if (!allowedRoots.some(root => isPathInside(root, realPath))) {
     throw new IntentTreeError(
       'INSPECTION_REPORT_MISSING',
       `督察报告符号链接越界工作区：${candidate}`,
@@ -3037,13 +3668,17 @@ export function verifyInspectionReportFile(meta, rawReportPath) {
 
   return {
     absPath: realPath,
-    relPath: path.relative(baseDir, realPath),
+    relPath: isPathInside(baseDir, realPath) ? path.relative(baseDir, realPath) : realPath,
     size: stat.size,
   }
 }
 
 export function verifyFinishEvidence(state, node, args, meta) {
   const verified = []
+  const extraRoots = normalizeExtraEvidenceRoots(
+    meta.baseDir || meta.workspacePath,
+    [args.originCwd, args.cwd].filter(Boolean),
+  )
 
   // 1. Check explicit inspectionId or INSP-... token inside evidence
   const inspectionIds = new Set()
@@ -3062,7 +3697,7 @@ export function verifyFinishEvidence(state, node, args, meta) {
       continue
     }
     try {
-      const checked = verifyInspectionReportFile(meta, insp.reportPath)
+      const checked = verifyInspectionReportFile(meta, insp.reportPath, { extraRoots })
       verified.push({ kind: 'inspection', inspectionId: insp.id, reportPath: checked.relPath })
     } catch {}
   }
@@ -3095,7 +3730,7 @@ export function verifyFinishEvidence(state, node, args, meta) {
 
   const seenPaths = new Set()
   for (const cand of pathCandidates) {
-    const resolved = resolveVerifiedFileEvidence(meta, cand)
+    const resolved = resolveVerifiedFileEvidence(meta, cand, { extraRoots })
     if (resolved && !seenPaths.has(resolved)) {
       seenPaths.add(resolved)
       verified.push({ kind: 'file', path: resolved })
@@ -3105,7 +3740,7 @@ export function verifyFinishEvidence(state, node, args, meta) {
   if (verified.length === 0) {
     throw new IntentTreeError(
       'EVIDENCE_REQUIRED',
-      `节点「${node.title}」验收完工（finish）必须提供至少一条真实可定位的外部证据（工作区内已存在且非空的文件/截图/测试输出路径，或关联一条已 completed 的独立督察单 inspectionId），拒绝空证据或纯口头结论`,
+      `节点「${node.title}」验收完工（finish）必须提供至少一条真实可定位的外部证据（目标工作区或调用会话工作区内已存在且非空的文件/截图/测试输出路径，或关联一条已 completed 的独立督察单 inspectionId），拒绝空证据或纯口头结论`,
       {
         nodeId: node.id,
         providedEvidence: rawEvidenceText || null,
@@ -3151,15 +3786,44 @@ export function validateFinishInvariants(state, node, args, meta = state.meta) {
     )
   }
 
-  const unmetDeps = (node.dependsOn ?? []).filter(depId => {
-    const dep = state.nodesById.get(depId)
-    return dep && !isDependencySatisfied(dep, node)
-  })
+  const unmetDeps = []
+  const unmetCrossDependencies = []
+  const crossDepCache = new Map()
+  const resolvedDshHome = args.dshHome ?? (meta?.isGlobal ? path.dirname(meta.intentTreeDir) : undefined)
+  for (const depId of node.dependsOn ?? []) {
+    if (isCrossWorkspaceRef(depId)) {
+      const check = resolveCrossWorkspaceDepStatus(depId, {
+        dshHome: resolvedDshHome,
+        ctx: args.ctx,
+        cache: crossDepCache,
+      })
+      if (!check.satisfied) {
+        unmetDeps.push(`${depId} (${check.status})`)
+        unmetCrossDependencies.push({
+          ref: depId,
+          workspace: check.workspace,
+          nodeId: check.nodeId,
+          status: check.status,
+          ...(check.title ? { title: check.title } : {}),
+          ...(check.reason ? { reason: check.reason } : {}),
+        })
+      }
+    } else {
+      const dep = state.nodesById.get(depId)
+      if (dep && !isDependencySatisfied(dep, node)) {
+        unmetDeps.push(depId)
+      }
+    }
+  }
   if (unmetDeps.length > 0) {
     throw new IntentTreeError(
       'DEPENDENCY_UNMET',
       `节点「${node.title}」前置依赖尚未验收（${unmetDeps.join(', ')}），拒绝标为已验收`,
-      { nodeId: node.id, unmetDeps },
+      {
+        nodeId: node.id,
+        unmetDeps,
+        ...(unmetCrossDependencies.length > 0 ? { unmetCrossDependencies } : {}),
+      },
     )
   }
 

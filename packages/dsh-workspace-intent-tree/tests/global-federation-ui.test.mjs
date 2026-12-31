@@ -381,7 +381,7 @@ test('1. Federated forest layout (LR & TB): global trunk, active expanded, debt 
   // Debt-only workspace is default collapsed into a crisp capsule (12 debt · 16 灵感)
   const debtWsNode = snap.nodes.find(n => n.id === 'fed:ws:/work/debt-repo')
   assert.equal(debtWsNode.expanded, false)
-  assert.match(debtWsNode.capsuleSummary, /12 debt/)
+  assert.match(debtWsNode.capsuleSummary, /12 待点亮/)
   assert.match(debtWsNode.capsuleSummary, /16 灵感/)
   assert.equal(nodeIds.has('fed:node:/work/debt-repo::d-1'), false)
 

@@ -49,6 +49,35 @@ export const NODE_STATUSES = Object.freeze([
 
 export const NODE_STATUS_SET = new Set(NODE_STATUSES)
 
+export const NODE_KINDS = Object.freeze(['task', 'decision', 'intent'])
+export const NODE_KIND_SET = new Set(NODE_KINDS)
+
+export function normalizeNodeKind(kind, fallback = 'task') {
+  if (kind === undefined || kind === null || kind === '') return fallback
+  const raw = String(kind).trim().toLowerCase()
+  if (NODE_KIND_SET.has(raw)) return raw
+  throw new IntentTreeError('INVALID_INPUT', `Unsupported node kind: "${kind}". Expected one of ${NODE_KINDS.join(', ')}`)
+}
+
+export function isIntentNode(node) {
+  return Boolean(node && node.kind === 'intent')
+}
+
+export function normalizeRelationNotes(rawNotes, allowedRefs = null) {
+  if (!rawNotes || typeof rawNotes !== 'object' || Array.isArray(rawNotes)) return {}
+  const allowSet = allowedRefs ? new Set(allowedRefs) : null
+  const out = {}
+  for (const [rawKey, rawVal] of Object.entries(rawNotes)) {
+    const key = String(rawKey ?? '').trim()
+    if (!key) continue
+    if (allowSet && !allowSet.has(key)) continue
+    if (typeof rawVal !== 'string') continue
+    const clean = rawVal.replace(/\s+/g, ' ').trim().slice(0, 60)
+    if (clean) out[key] = clean
+  }
+  return out
+}
+
 export const NODE_HEATS = Object.freeze(['hot', 'warm', 'cold'])
 export const NODE_HEAT_SET = new Set(NODE_HEATS)
 
@@ -108,6 +137,7 @@ export const BUILTIN_RULE_ROOTS = Object.freeze([
 export const BUILTIN_RULE_ROOT_MAP = new Map(BUILTIN_RULE_ROOTS.map(r => [r.id, r]))
 
 export const INTENT_TREE_ACTIONS = Object.freeze([
+  'list_workspaces',
   'snapshot',
   'overview',
   'read',
@@ -137,6 +167,7 @@ export const INTENT_TREE_ACTIONS = Object.freeze([
 
 export const STATUS_META = Object.freeze({
   root: { label: '阶段主目标', short: '主目标', color: '#a97728' },
+  intent: { label: '架构意图', short: '意图', color: '#7c65d6' },
   accepted: { label: '已完工', short: '已完工', color: '#10b981' },
   running: { label: '施工中', short: '施工', color: '#38bdf8' },
   needs_decision: { label: '待拍板', short: '待拍板', color: '#f59e0b' },
@@ -176,6 +207,7 @@ export function httpStatusForError(err) {
   const code = err?.code
   if (
     code === 'INVALID_INPUT' ||
+    code === 'AMBIGUOUS_WORKSPACE' ||
     code === 'DEPENDENCY_SELF' ||
     code === 'DEPENDENCY_DUPLICATE' ||
     code === 'DEPENDENCY_MISSING' ||

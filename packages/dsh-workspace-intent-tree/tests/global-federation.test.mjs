@@ -7,6 +7,7 @@ import path from 'node:path'
 import { IntentTreeService } from '../src/service.js'
 import {
   GLOBAL_WORKSPACE_ID,
+  ensureWorkspaceLedger,
   loadGlobalViewState,
   loadWorkspaceSnapshot,
 } from '../src/ledger.js'
@@ -81,7 +82,7 @@ test('G1. Global ledger (__global__) CRUD, persistence under <dshHome>/intent-tr
     const http = createHttpHarness(service)
 
     try {
-      // 1. Initial GET snapshot for __global__
+      // 1. Initial GET snapshot for __global__ is strictly read-only (zero disk pollution)
       const s0 = await http.req('/api/dsh-intent-tree.snapshot', {
         query: `workspace=${GLOBAL_WORKSPACE_ID}`,
       })
@@ -89,12 +90,13 @@ test('G1. Global ledger (__global__) CRUD, persistence under <dshHome>/intent-tr
       assert.equal(s0.json.ok, true)
       assert.equal(s0.json.snapshot.workspaceId, GLOBAL_WORKSPACE_ID)
       assert.equal(s0.json.snapshot.workspacePath, GLOBAL_WORKSPACE_ID)
-      assert.equal(fs.existsSync(path.join(dshHome, 'intent-tree', 'ledger.events.jsonl')), true)
-      assert.equal(fs.existsSync(path.join(dshHome, 'intent-tree', 'snapshot.json')), true)
+      assert.equal(s0.json.snapshot.initialized, false)
+      assert.equal(fs.existsSync(path.join(dshHome, 'intent-tree', 'ledger.events.jsonl')), false)
+      assert.equal(fs.existsSync(path.join(dshHome, 'intent-tree', 'snapshot.json')), false)
 
       const bHeaders = await http.bossHeaders()
 
-      // 2. Create global intent & global unanchored open via /api/dsh-intent-tree.action
+      // 2. Create global intent & global unanchored open via /api/dsh-intent-tree.action (first write initializes on disk)
       const created = await http.req('/api/dsh-intent-tree.action', {
         method: 'POST',
         headers: bHeaders,
@@ -114,6 +116,9 @@ test('G1. Global ledger (__global__) CRUD, persistence under <dshHome>/intent-tr
         },
       })
       assert.equal(created.status, 200)
+      assert.equal(created.json.snapshot.initialized, true)
+      assert.equal(fs.existsSync(path.join(dshHome, 'intent-tree', 'ledger.events.jsonl')), true)
+      assert.equal(fs.existsSync(path.join(dshHome, 'intent-tree', 'snapshot.json')), true)
       const gNodeId = created.json.result.nodeId
       assert.ok(gNodeId)
 
@@ -352,8 +357,8 @@ test('G2. GET /api/dsh-intent-tree.global multi-workspace discovery, stats, clas
         actorRole: 'user',
       })
 
-      // Initialize wsEmpty with empty .intent-tree (0 nodes, 0 opens)
-      await service.execute({ action: 'snapshot', workspace: wsEmpty, actorRole: 'user' })
+      // Explicitly initialize wsEmpty with empty .intent-tree (0 nodes, 0 opens); read-only snapshot never pollutes disk
+      ensureWorkspaceLedger(wsEmpty, { createIfMissing: true })
 
       // Populate __global__ with cross-workspace relatesTo & dependsOn
       const realDebt = fs.realpathSync(wsDebt)
@@ -404,6 +409,7 @@ test('G2. GET /api/dsh-intent-tree.global multi-workspace discovery, stats, clas
       assert.deepEqual(entryActive.stats, {
         totalNodes: 2,
         activeRoots: 1,
+        intentCount: 0,
         runningCount: 1,
         needsDecisionCount: 1,
         debtCount: 0,
@@ -420,7 +426,9 @@ test('G2. GET /api/dsh-intent-tree.global multi-workspace discovery, stats, clas
       assert.equal(entryDebt.isEmpty, false)
       assert.equal(entryDebt.isDormant, false)
       assert.equal(entryDebt.defaultExpanded, false)
-      assert.equal(entryDebt.stats.debtCount, 1)
+      // dRoot depends on unsatisfied cross-workspace node aRootId in wsActive -> genuinely blocked!
+      assert.equal(entryDebt.snapshot.nodes[0].status, 'blocked')
+      assert.equal(entryDebt.snapshot.nodes[0].unmetCrossDependencies?.length, 1)
       assert.equal(entryDebt.stats.activeRoots, 1)
 
       const entryDormant = byWs.get(fs.realpathSync(wsDormant))

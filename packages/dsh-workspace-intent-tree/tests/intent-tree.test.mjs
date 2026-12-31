@@ -70,7 +70,7 @@ function createFakeSessionController({ failPromptFor = new Set(), createdPrefix 
   return { controller, createdSessions, renamedSessions, selectedModels, promptedMessages }
 }
 
-test('1. Idempotent .intent-tree/ initialization & snapshot auto-rebuild from event log', async () => {
+test('1. Zero-pollution read-only snapshot, idempotent .intent-tree/ init on first write & snapshot auto-rebuild', async () => {
   const ws = mkWorkspace()
   try {
     fs.writeFileSync(path.join(ws, 'app.js'), 'console.log("business source")\n', 'utf8')
@@ -78,15 +78,9 @@ test('1. Idempotent .intent-tree/ initialization & snapshot auto-rebuild from ev
     const service = new IntentTreeService({ defaultWorkspace: ws })
     const s1 = await service.execute({ action: 'snapshot', workspace: ws, actorRole: 'user' })
     assert.equal(s1.ok, true)
-    assert.equal(s1.snapshot.initialized, true)
+    assert.equal(s1.snapshot.initialized, false)
     assert.equal(s1.snapshot.revision, 0)
-    assert.equal(fs.existsSync(path.join(ws, '.intent-tree', 'ledger.events.jsonl')), true)
-    assert.equal(fs.existsSync(path.join(ws, '.intent-tree', 'snapshot.json')), true)
-    assert.equal(fs.existsSync(path.join(ws, '.intent-tree', 'app.js')), false)
-
-    const s2 = await service.execute({ action: 'snapshot', workspace: ws, actorRole: 'user' })
-    assert.equal(s2.snapshot.initialized, false)
-    assert.equal(s2.snapshot.workspaceId, s1.snapshot.workspaceId)
+    assert.equal(fs.existsSync(path.join(ws, '.intent-tree')), false, 'Read-only snapshot must not create .intent-tree/')
 
     const created = await service.execute({
       action: 'create',
@@ -95,7 +89,15 @@ test('1. Idempotent .intent-tree/ initialization & snapshot auto-rebuild from ev
       summary: '验证事件重放重建快照',
       actorRole: 'user',
     })
+    assert.equal(created.snapshot.initialized, true)
     assert.equal(created.snapshot.revision, 1)
+    assert.equal(fs.existsSync(path.join(ws, '.intent-tree', 'ledger.events.jsonl')), true)
+    assert.equal(fs.existsSync(path.join(ws, '.intent-tree', 'snapshot.json')), true)
+    assert.equal(fs.existsSync(path.join(ws, '.intent-tree', 'app.js')), false)
+
+    const s2 = await service.execute({ action: 'snapshot', workspace: ws, actorRole: 'user' })
+    assert.equal(s2.snapshot.initialized, true)
+    assert.equal(s2.snapshot.workspaceId, s1.snapshot.workspaceId)
 
     fs.unlinkSync(path.join(ws, '.intent-tree', 'snapshot.json'))
     const rebuilt = loadWorkspaceSnapshot(ws)
@@ -2852,7 +2854,7 @@ test('21. Left-to-Right (LR) default mindmap canvas layout: geometry, bezier dir
   }
 })
 
-test('22. Right sidebar (!preferWide) removes workspace <select> and forces real-time follow of left-side active session across useSessions & ctx subscriptions', () => {
+test('22. Right sidebar (!preferWide) supports lightweight workspace <select> while defaulting to real-time follow of left-side active session across useSessions & ctx subscriptions', () => {
   const clientCode = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
   let loadedModule = null
   const fetchCalls = []
@@ -2991,7 +2993,7 @@ test('22. Right sidebar (!preferWide) removes workspace <select> and forces real
     return tree
   }
 
-  // Case A: Right-sidebar mode (!preferWide) — no <select>, shows read-only badge, immediately follows left active session
+  // Case A: Right-sidebar mode (!preferWide) — renders compact workspace <select>, defaults to following left active session
   // even when props.sessionId / sourceSessionId stays stuck on the tab's originating session!
   let currentSessionsState = {
     byId: {
@@ -3019,13 +3021,10 @@ test('22. Right sidebar (!preferWide) removes workspace <select> and forces real
     tabVisible: true,
     preferWide: false,
   })
-  assert.equal(findNodes(treeA, n => n.type === 'select').length, 0, 'right sidebar must NOT render workspace <select>')
-  assert.equal(findNodes(treeA, n => n.props?.['data-testid'] === 'intent-tree-workspace-select').length, 0)
-  assert.equal(findNodes(treeA, n => n.props?.['data-testid'] === 'btn-follow-session-ws').length, 0)
-  const badgeA = findNodes(treeA, n => n.props?.['data-testid'] === 'intent-tree-workspace-readonly')
-  assert.equal(badgeA.length, 1, 'right sidebar must render read-only workspace badge')
-  assert.equal(badgeA[0].props['data-workspace-path'], '/root/ws-a')
-  assert.equal(badgeA[0].children[0], 'alpha-ws')
+  const selectA = findNodes(treeA, n => n.props?.['data-testid'] === 'intent-tree-workspace-select')
+  assert.equal(selectA.length, 1, 'right sidebar must render workspace <select>')
+  assert.equal(selectA[0].props.value, '/root/ws-a')
+  assert.equal(findNodes(treeA, n => n.props?.['data-testid'] === 'btn-follow-session-ws').length, 0, 'no return-to-session button while following current session')
   assert.ok(fetchCalls.some(u => u.includes('workspace=%2Froot%2Fws-a')), 'initial load must target ws-a')
 
   // Simulate switching active session on the LEFT from sess-a -> sess-b while right tab still holds stale sessionId='sess-a'
@@ -3045,11 +3044,9 @@ test('22. Right sidebar (!preferWide) removes workspace <select> and forces real
     tabVisible: true,
     preferWide: false,
   })
-  assert.equal(findNodes(treeB, n => n.type === 'select').length, 0)
-  const badgeB = findNodes(treeB, n => n.props?.['data-testid'] === 'intent-tree-workspace-readonly')
-  assert.equal(badgeB.length, 1)
-  assert.equal(badgeB[0].props['data-workspace-path'], '/root/ws-b', 'right sidebar must switch immediately to sess-b workspace')
-  assert.equal(badgeB[0].children[0], 'beta-ws')
+  const selectB = findNodes(treeB, n => n.props?.['data-testid'] === 'intent-tree-workspace-select')
+  assert.equal(selectB.length, 1)
+  assert.equal(selectB[0].props.value, '/root/ws-b', 'right sidebar must switch immediately to sess-b workspace')
   assert.ok(fetchCalls.some(u => u.includes('workspace=%2Froot%2Fws-b')), 'switching left session must fetch ws-b snapshot')
 
   // Case B: Reactive ctx.sessions.list & ctx.uiWorkspace subscription works even when useSessions prop is omitted
@@ -3088,7 +3085,7 @@ test('22. Right sidebar (!preferWide) removes workspace <select> and forces real
     tabVisible: true,
     preferWide: false,
   })
-  assert.equal(findNodes(ctxTree1, n => n.props?.['data-testid'] === 'intent-tree-workspace-readonly')[0].props['data-workspace-path'], '/root/ws-a')
+  assert.equal(findNodes(ctxTree1, n => n.props?.['data-testid'] === 'intent-tree-workspace-select')[0].props.value, '/root/ws-a')
   assert.equal(listeners.size, 1, 'must subscribe to ctx.sessions.list')
 
   ctxSessionsSnap = {
@@ -3108,7 +3105,7 @@ test('22. Right sidebar (!preferWide) removes workspace <select> and forces real
     tabVisible: true,
     preferWide: false,
   })
-  assert.equal(findNodes(ctxTree2, n => n.props?.['data-testid'] === 'intent-tree-workspace-readonly')[0].props['data-workspace-path'], '/root/ws-b')
+  assert.equal(findNodes(ctxTree2, n => n.props?.['data-testid'] === 'intent-tree-workspace-select')[0].props.value, '/root/ws-b')
   assert.ok(fetchCalls.some(u => u.includes('workspace=%2Froot%2Fws-b')))
 
   // Case C: Standalone main panel mode (preferWide: true) preserves workspace <select>
@@ -5824,6 +5821,190 @@ test('39. Materialized .intent-tree/horizon.json syncs on load/mutate/view and a
       assert.match(combined, /FORBIDDEN|boss|老板|权限/i)
     }
     assert.equal(decideFailed, true, 'CLI must enforce actorRole="agent" and reject boss-only decide')
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('40. Living intent architecture tree: kind="intent", optional relationNotes, derived tensions/liminal, outline & canvas isomorphism', async () => {
+  const { renderIntentTreeOutput } = await import('../src/host/render-outline.js')
+  const ws = mkWorkspace('it-arch-tree-')
+  try {
+    const service = new IntentTreeService({ defaultWorkspace: ws })
+    const evidenceFile = path.join(ws, 'proof.txt')
+    fs.writeFileSync(evidenceFile, 'verified architecture pillar\n')
+
+    // 1. Create evergreen L0 intent + 2 coarse directions
+    const rootRes = await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-arch-root',
+      title: '螺栓锁附机器人',
+      kind: 'intent',
+      userQuote: '顶层是总体意图，往下是粗略方向，越往下越贴近现实',
+      actorRole: 'agent',
+    })
+    assert.equal(rootRes.ok, true)
+
+    const dirSafe = await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-dir-safe',
+      title: '物理安全与边界',
+      parentId: 'N-arch-root',
+      kind: 'intent',
+      actorRole: 'agent',
+    })
+    assert.equal(dirSafe.ok, true)
+
+    const dirEff = await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-dir-eff',
+      title: '定位规划与作业链',
+      parentId: 'N-arch-root',
+      kind: 'intent',
+      relatesTo: ['N-dir-safe'],
+      relationNotes: { 'N-dir-safe': '安全包络↔作业节拍' },
+      actorRole: 'agent',
+    })
+    assert.equal(dirEff.ok, true)
+
+    // 2. Add accepted pillar capability under N-dir-safe (all children accepted!)
+    await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-safe-cap',
+      title: '包络限位保护',
+      parentId: 'N-dir-safe',
+      status: 'running',
+      holder: 'w1',
+      actorRole: 'agent',
+    })
+    await service.execute({
+      action: 'finish',
+      workspace: ws,
+      id: 'N-safe-cap',
+      reply: '已落地包络限位',
+      evidence: 'proof.txt',
+      actor: 'w1',
+      actorRole: 'agent',
+    })
+    // Anchor accepted pillar onto N-dir-eff with optional note
+    await service.execute({
+      action: 'update',
+      workspace: ws,
+      id: 'N-dir-eff',
+      relatesTo: ['N-dir-safe', 'N-safe-cap'],
+      relationNotes: { 'N-safe-cap': '规划必须遵守限位底座' },
+      actorRole: 'agent',
+    })
+
+    // 3. Add uncategorized & cross-direction liminal node directly under L0
+    await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-liminal-sim',
+      title: '模拟器物理与体验增强',
+      parentId: 'N-arch-root',
+      status: 'debt',
+      relatesTo: ['N-dir-safe', 'N-dir-eff'],
+      relationNotes: { 'N-dir-safe': '碰撞可视化', 'N-dir-eff': '路径预演' },
+      actorRole: 'agent',
+    })
+
+    // 4. Verify honest counts: 3 evergreen intents do NOT pollute running/debt counts
+    const fullSnap = loadWorkspaceSnapshot(ws)
+    assert.equal(fullSnap.counts.intent, 3)
+    assert.equal(fullSnap.counts.running, 0, 'evergreen kind="intent" nodes must not inflate running task count')
+    assert.equal(fullSnap.counts.debt, 1)
+    assert.equal(fullSnap.counts.accepted, 1)
+
+    // Verify relates_to edge carries optional note
+    const tensionEdge = fullSnap.edges.find(e => e.kind === 'relates_to' && ((e.from === 'N-dir-eff' && e.to === 'N-dir-safe') || (e.from === 'N-dir-safe' && e.to === 'N-dir-eff')))
+    assert.ok(tensionEdge)
+    assert.equal(tensionEdge.note, '安全包络↔作业节拍')
+
+    // 5. Horizon projection: N-dir-safe must NOT auto-collapse despite all children accepted
+    const horizonRes = await service.execute({
+      action: 'snapshot',
+      workspace: ws,
+      detail: 'horizon',
+      actorRole: 'agent',
+    })
+    const hSnap = horizonRes.snapshot
+    const rootTree = hSnap.visibleTree.find(n => n.id === 'N-arch-root')
+    assert.ok(rootTree)
+    assert.equal(rootTree.kind, 'intent')
+    const safeTree = rootTree.children.find(n => n.id === 'N-dir-safe')
+    assert.ok(safeTree)
+    assert.notEqual(safeTree.collapsed, true, 'intent direction with all-accepted children must NOT auto-collapse')
+    assert.equal(safeTree.settledCount, 1)
+    assert.ok(Array.isArray(safeTree.children) && safeTree.children[0].id === 'N-safe-cap')
+
+    // Derived tensions, liminal nodes & anchored foundations
+    assert.equal(hSnap.tensions.length, 1)
+    assert.equal(hSnap.tensions[0].note, '安全包络↔作业节拍')
+    assert.ok(hSnap.liminalNodes.some(l => l.id === 'N-liminal-sim' && l.uncategorized && l.crossDirection && l.directions.length === 2))
+    assert.ok(hSnap.referencedAccepted.some(r => r.id === 'N-safe-cap' && r.referencedByDetails.some(d => d.id === 'N-dir-eff' && d.note === '规划必须遵守限位底座')))
+
+    // 6. Outline rendering surfaces intent badge, honest settled count, tension note, liminal pull & anchored foundations
+    const rendered = renderIntentTreeOutput({ action: 'snapshot' }, horizonRes)[0].text
+    assert.match(rendered, /架构意图 3/)
+    assert.doesNotMatch(rendered, /进行中 3/)
+    assert.match(rendered, /\[◈ 意图\] 物理安全与边界 \(N-dir-safe\) · 沉淀 1/)
+    assert.doesNotMatch(rendered, /物理安全与边界 \(N-dir-safe\) · 1\/1/)
+    assert.match(rendered, /安全包络↔作业节拍/)
+    assert.match(rendered, /跨界拉扯:/)
+    assert.match(rendered, /## 锚定底座/)
+    assert.match(rendered, /包络限位保护 \(N-safe-cap\)/)
+
+    // 7. Canvas view isomorphism via client.js helpers
+    const clientCode = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+    let loadedClient = null
+    vm.runInNewContext(clientCode, {
+      window: { __ModuleLoader__: { load(def) { loadedClient = def } } },
+      console,
+      URLSearchParams,
+    }, { filename: 'client.js' })
+    const mod = loadedClient.factory((id) => (id === 'react' ? {
+      createElement: () => null,
+      Fragment: Symbol('F'),
+      useState: (x) => [x, () => {}],
+      useEffect: () => {},
+      useMemo: (fn) => fn(),
+      useRef: (x) => ({ current: x }),
+      useCallback: (fn) => fn,
+    } : {}))
+    const canvasView = mod.__testHelpers.buildCanvasViewSnapshot(fullSnap, { autoCollapseCompletedSubtrees: true })
+    assert.equal(canvasView.effectiveCollapsedIds.has('N-dir-safe'), false, 'canvas must not auto-collapse intent direction')
+    assert.equal(canvasView.liminalById.get('N-liminal-sim')?.crossDirection, true)
+    const layout = mod.__testHelpers.computeTreeLayout(canvasView.viewSnapshot, { direction: 'lr' })
+    assert.equal(layout.visualStatus['N-dir-safe'], 'intent')
+
+    // 8. Wrap with kind="intent" & merge preserves relationNotes
+    await service.execute({
+      action: 'create',
+      workspace: ws,
+      id: 'N-extra-src',
+      title: '零散校验项',
+      parentId: 'N-arch-root',
+      relatesTo: ['N-dir-safe'],
+      relationNotes: { 'N-dir-safe': '合并迁移短注' },
+      actorRole: 'agent',
+    })
+    await service.execute({
+      action: 'merge',
+      workspace: ws,
+      sourceId: 'N-extra-src',
+      targetId: 'N-liminal-sim',
+      actorRole: 'agent',
+    })
+    const afterMerge = loadWorkspaceSnapshot(ws)
+    const mergedSim = afterMerge.nodes.find(n => n.id === 'N-liminal-sim')
+    assert.equal(mergedSim.relationNotes['N-dir-safe'], '碰撞可视化', 'existing target note must not be clobbered')
+
+    service.dispose()
   } finally {
     fs.rmSync(ws, { recursive: true, force: true })
   }

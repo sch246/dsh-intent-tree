@@ -13,7 +13,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { loadWorkspaceSnapshot } from '../ledger.js'
-import { IntentTreeError, httpStatusForError, isGlobalWorkspaceId } from '../schema.js'
+import { GLOBAL_WORKSPACE_ID, IntentTreeError, httpStatusForError, isGlobalWorkspaceId } from '../schema.js'
 
 export const UI_TOKEN_HEADER = 'x-dsh-intent-tree-ui-token'
 export const UI_SOURCE_HEADER = 'x-dsh-intent-tree-source'
@@ -280,10 +280,166 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
   })
 
   // GET /api/dsh-intent-tree.events?workspace=...&sessionId=... — real-time SSE revision stream
+  // Also supports global federation stream via `workspace=*` or `scope=global` (debounced `event: global-update`).
   mount('/api/dsh-intent-tree.events', ['GET'], async (req, url) => {
     const workspace = url.searchParams.get('workspace') || undefined
     const workspaceId = url.searchParams.get('workspaceId') || undefined
     const sessionId = url.searchParams.get('sessionId') || undefined
+    const scopeParam = (url.searchParams.get('scope') || '').trim().toLowerCase()
+    const isGlobalEventsStream = workspace === '*' || scopeParam === 'global'
+    const encoder = new TextEncoder()
+
+    if (isGlobalEventsStream) {
+      let closed = false
+      let cleanupRef = () => {}
+
+      const stream = new ReadableStream({
+        start(controller) {
+          let heartbeatTimer = null
+          let debounceTimer = null
+          let unsubGlobal = null
+          let unsubLiveSessions = null
+          const pendingWorkspaces = new Set()
+          let latestEvt = null
+
+          const enqueueText = (text) => {
+            if (closed) return
+            try {
+              controller.enqueue(encoder.encode(text))
+            } catch {
+              cleanup()
+            }
+          }
+
+          const sendEvent = (eventName, payload) => {
+            enqueueText(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`)
+          }
+
+          const flushGlobalUpdate = () => {
+            debounceTimer = null
+            if (closed || !latestEvt) return
+            const evt = latestEvt
+            const workspaces = Array.from(pendingWorkspaces)
+            pendingWorkspaces.clear()
+            latestEvt = null
+            const rev = typeof evt.rev === 'number' ? evt.rev : (typeof evt.revision === 'number' ? evt.revision : 0)
+            sendEvent('global-update', {
+              type: 'global-update',
+              workspace: evt.workspace || evt.workspacePath || GLOBAL_WORKSPACE_ID,
+              workspacePath: evt.workspacePath || evt.workspace || GLOBAL_WORKSPACE_ID,
+              workspaceId: evt.workspaceId || null,
+              workspaces,
+              rev,
+              revision: rev,
+              action: evt.action || 'mutation',
+              ts: Date.now(),
+              updatedAt: evt.updatedAt || new Date().toISOString(),
+            })
+          }
+
+          const cleanup = () => {
+            if (closed) return
+            closed = true
+            activeEventClosers.delete(cleanup)
+            if (heartbeatTimer) {
+              clearInterval(heartbeatTimer)
+              heartbeatTimer = null
+            }
+            if (debounceTimer) {
+              clearTimeout(debounceTimer)
+              debounceTimer = null
+            }
+            if (unsubGlobal) {
+              try { unsubGlobal() } catch {}
+              unsubGlobal = null
+            }
+            if (unsubLiveSessions) {
+              try { unsubLiveSessions() } catch {}
+              unsubLiveSessions = null
+            }
+            try { controller.close() } catch {}
+          }
+
+          cleanupRef = cleanup
+          activeEventClosers.add(cleanup)
+
+          if (req.signal) {
+            if (req.signal.aborted) {
+              cleanup()
+              return
+            }
+            req.signal.addEventListener('abort', cleanup, { once: true })
+          }
+
+          enqueueText(': connected\n\n')
+          sendEvent('ready', {
+            type: 'ready',
+            scope: 'global',
+            workspace: '*',
+            ts: Date.now(),
+            updatedAt: new Date().toISOString(),
+          })
+
+          const subFn = typeof service.subscribeGlobal === 'function'
+            ? (cb) => service.subscribeGlobal(cb)
+            : (typeof service.subscribe === 'function' ? (cb) => service.subscribe('*', cb) : null)
+
+          if (subFn) {
+            unsubGlobal = subFn((evt) => {
+              if (closed || !evt) return
+              const wsKey = evt.workspace || evt.workspacePath
+              if (wsKey) pendingWorkspaces.add(wsKey)
+              latestEvt = evt
+              if (debounceTimer) clearTimeout(debounceTimer)
+              debounceTimer = setTimeout(flushGlobalUpdate, 150)
+              debounceTimer.unref?.()
+            })
+          }
+
+          if (typeof service.subscribeLiveSessions === 'function') {
+            let lastGlobalLiveSig = null
+            unsubLiveSessions = service.subscribeLiveSessions((evt) => {
+              if (closed) return
+              const runningIds = Array.isArray(evt?.runningIds) ? evt.runningIds : []
+              const focusBySession = evt?.focusBySession && typeof evt.focusBySession === 'object' ? evt.focusBySession : {}
+              const focusSig = Object.entries(focusBySession)
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([sid, rec]) => `${sid}@${rec?.workspace || ''}=${rec?.explicit ? 'E' : 'A'}:${(rec?.nodeIds || []).join(',')}`)
+                .join('\u0002')
+              const sig = `${runningIds.join('\u0001')}\u0003${focusSig}`
+              if (sig === lastGlobalLiveSig) return
+              lastGlobalLiveSig = sig
+              sendEvent('live_sessions', {
+                type: 'live_sessions',
+                scope: 'global',
+                runningIds,
+                focusBySession,
+                updatedAt: evt?.observedAt || new Date().toISOString(),
+              })
+            })
+          }
+
+          heartbeatTimer = setInterval(() => {
+            enqueueText(': ping\n\n')
+          }, 25000)
+          heartbeatTimer.unref?.()
+        },
+        cancel() {
+          cleanupRef()
+        },
+      })
+
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          'connection': 'keep-alive',
+          'x-accel-buffering': 'no',
+          ...maybeUiTokenHeader(req),
+        },
+      })
+    }
 
     const initialRes = await service.execute({
       action: 'snapshot',
@@ -296,7 +452,6 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
     const canonicalWs = initialRes.snapshot.workspacePath
     const canonicalWsId = initialRes.snapshot.workspaceId
     let lastRevision = initialRes.snapshot.revision ?? 0
-    const encoder = new TextEncoder()
 
     let closed = false
     let cleanupRef = () => {}
@@ -306,6 +461,7 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
         let heartbeatTimer = null
         let fsDebounceTimer = null
         let fsWatcher = null
+        let parentWatcher = null
         let unsubService = null
         let unsubLiveSessions = null
 
@@ -338,6 +494,10 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
             try { fsWatcher.close() } catch {}
             fsWatcher = null
           }
+          if (parentWatcher) {
+            try { parentWatcher.close() } catch {}
+            parentWatcher = null
+          }
           if (unsubService) {
             try { unsubService() } catch {}
             unsubService = null
@@ -360,12 +520,74 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
           req.signal.addEventListener('abort', cleanup, { once: true })
         }
 
+        const intentTreeDir = typeof service.getIntentTreeDir === 'function'
+          ? service.getIntentTreeDir(canonicalWs)
+          : path.join(canonicalWs, '.intent-tree')
+
+        const scheduleExternalFsRefresh = () => {
+          if (closed) return
+          if (fsDebounceTimer) clearTimeout(fsDebounceTimer)
+          fsDebounceTimer = setTimeout(() => {
+            fsDebounceTimer = null
+            if (closed) return
+            try {
+              const snap = loadWorkspaceSnapshot(
+                canonicalWs,
+                typeof service.getDshHome === 'function'
+                  ? { dshHome: service.getDshHome(), createIfMissing: false }
+                  : { createIfMissing: false },
+              )
+              if ((snap.revision ?? 0) > lastRevision) {
+                lastRevision = snap.revision
+                sendEvent('revision', {
+                  type: 'revision',
+                  workspacePath: canonicalWs,
+                  workspaceId: snap.workspaceId || canonicalWsId,
+                  revision: snap.revision,
+                  action: 'external_fs',
+                  updatedAt: snap.updatedAt || new Date().toISOString(),
+                })
+              }
+            } catch {}
+          }, 120)
+          fsDebounceTimer.unref?.()
+        }
+
+        const attachIntentTreeWatcher = () => {
+          if (closed || fsWatcher || !intentTreeDir || !fs.existsSync(intentTreeDir)) return false
+          try {
+            if (parentWatcher) {
+              try { parentWatcher.close() } catch {}
+              parentWatcher = null
+            }
+            fsWatcher = fs.watch(intentTreeDir, { persistent: false }, (_eventType, filename) => {
+              if (closed) return
+              if (filename === 'activity.jsonl') {
+                try { service.liveSessionTracker?.notifyActivityChanged?.(canonicalWs) } catch {}
+                return
+              }
+              if (filename && filename !== 'ledger.events.jsonl' && filename !== 'snapshot.json') return
+              scheduleExternalFsRefresh()
+            })
+            fsWatcher.on('error', () => {
+              if (fsWatcher) {
+                try { fsWatcher.close() } catch {}
+                fsWatcher = null
+              }
+            })
+            return true
+          } catch {
+            return false
+          }
+        }
+
         // Initial handshake event so client learns authoritative workspacePath + current revision
         enqueueText(': connected\n\n')
         sendEvent('ready', {
           type: 'ready',
           workspacePath: canonicalWs,
           workspaceId: canonicalWsId,
+          initialized: Boolean(initialRes.snapshot.initialized),
           revision: lastRevision,
           updatedAt: initialRes.snapshot.updatedAt || new Date().toISOString(),
         })
@@ -374,6 +596,7 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
         if (typeof service.subscribe === 'function') {
           unsubService = service.subscribe(canonicalWs, (evt) => {
             if (closed) return
+            if (!fsWatcher) attachIntentTreeWatcher()
             const nextRev = typeof evt?.revision === 'number' ? evt.revision : lastRevision + 1
             if (nextRev > lastRevision) lastRevision = nextRev
             sendEvent('revision', {
@@ -435,51 +658,29 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
           })
         }
 
-        // 2. Lightweight fs.watch fallback for out-of-process writers appending directly to .intent-tree/ (or global intent-tree/)
-        const intentTreeDir = typeof service.getIntentTreeDir === 'function'
-          ? service.getIntentTreeDir(canonicalWs)
-          : path.join(canonicalWs, '.intent-tree')
-        try {
-          if (intentTreeDir && fs.existsSync(intentTreeDir)) {
-            fsWatcher = fs.watch(intentTreeDir, { persistent: false }, (_eventType, filename) => {
-              if (closed) return
-              if (filename === 'activity.jsonl') {
-                try { service.liveSessionTracker?.notifyActivityChanged?.(canonicalWs) } catch {}
-                return
-              }
-              if (filename && filename !== 'ledger.events.jsonl' && filename !== 'snapshot.json') return
-              if (fsDebounceTimer) clearTimeout(fsDebounceTimer)
-              fsDebounceTimer = setTimeout(() => {
-                fsDebounceTimer = null
+        // 2. Lightweight fs.watch fallback for out-of-process writers appending directly to .intent-tree/ (or global intent-tree/).
+        // If .intent-tree/ does not exist yet on an uninitialized workspace, watch the parent dir until it appears.
+        if (!attachIntentTreeWatcher() && intentTreeDir) {
+          const parentDir = path.dirname(intentTreeDir)
+          const targetDirName = path.basename(intentTreeDir)
+          try {
+            if (parentDir && fs.existsSync(parentDir)) {
+              parentWatcher = fs.watch(parentDir, { persistent: false }, (_eventType, filename) => {
                 if (closed) return
-                try {
-                  const snap = loadWorkspaceSnapshot(
-                    canonicalWs,
-                    typeof service.getDshHome === 'function' ? { dshHome: service.getDshHome() } : undefined,
-                  )
-                  if ((snap.revision ?? 0) > lastRevision) {
-                    lastRevision = snap.revision
-                    sendEvent('revision', {
-                      type: 'revision',
-                      workspacePath: canonicalWs,
-                      workspaceId: snap.workspaceId || canonicalWsId,
-                      revision: snap.revision,
-                      action: 'external_fs',
-                      updatedAt: snap.updatedAt || new Date().toISOString(),
-                    })
-                  }
-                } catch {}
-              }, 120)
-              fsDebounceTimer.unref?.()
-            })
-            fsWatcher.on('error', () => {
-              if (fsWatcher) {
-                try { fsWatcher.close() } catch {}
-                fsWatcher = null
-              }
-            })
-          }
-        } catch {}
+                if (filename && filename !== targetDirName) return
+                if (attachIntentTreeWatcher()) {
+                  scheduleExternalFsRefresh()
+                }
+              })
+              parentWatcher.on('error', () => {
+                if (parentWatcher) {
+                  try { parentWatcher.close() } catch {}
+                  parentWatcher = null
+                }
+              })
+            }
+          } catch {}
+        }
 
         // 3. Keep-alive heartbeat comment
         heartbeatTimer = setInterval(() => {
@@ -539,9 +740,17 @@ export function registerIntentTreeHttpRoutes(connection, { service }) {
       ? 'boss'
       : String(body.actor || 'http-agent').trim()
 
-    const { actorRole: _ignoredBodyRole, ...safeBody } = body
+    const {
+      actorRole: _ignoredBodyRole,
+      originCwd: bodyOriginCwd,
+      cwd: bodyCwd,
+      ...safeBody
+    } = body
     const res = await service.execute({
       ...safeBody,
+      // Only trusted Boss Web UI requests may pass explicit cwd/originCwd; HTTP agent requests must resolve via sessionId.
+      ...(bossAuth.ok && bodyOriginCwd !== undefined ? { originCwd: bodyOriginCwd } : {}),
+      ...(bossAuth.ok && bodyCwd !== undefined ? { cwd: bodyCwd } : {}),
       actor,
       actorRole,
     })

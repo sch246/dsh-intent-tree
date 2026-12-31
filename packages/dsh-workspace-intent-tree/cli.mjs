@@ -19,9 +19,9 @@ Common actions:
   overview [--scope global]
   read <id> [--depth 1] [--rule <ruleId>] [--open <openId>]
   claim <id1,id2,...> [--mode replace|add|clear] [--note "..."]
-  update <id> [--status <status>] [--title "..."] [--summary "..."] [--holder <id>] [--parent <id>]
+  update <id> [--kind task|decision|intent] [--status <status>] [--title "..."] [--summary "..."] [--relates-to id1,id2] [--relation-notes '<json>'] [--holder <id>] [--parent <id>]
   finish <id> --reply "..." --evidence <path>
-  create --title "..." [--parent <id>] [--status running|debt|...] [--summary "..."] [--quote "..."]
+  create --title "..." [--kind task|decision|intent] [--parent <id>] [--status running|debt|...] [--summary "..."] [--quote "..."]
   open --title "..." [--text "..."] [--anchor <nodeId>]
   exec '<json>'             Execute any intent_tree action via raw JSON payload
 
@@ -161,6 +161,7 @@ async function main() {
   if (opts.depth !== undefined) payload.depth = Number(opts.depth)
   if (opts.includeCompletedChildren) payload.includeCompletedChildren = true
   if (opts.status !== undefined) payload.status = opts.status
+  if (opts.kind !== undefined) payload.kind = opts.kind
   if (opts.title !== undefined) payload.title = opts.title
   if (opts.summary !== undefined) payload.summary = opts.summary
   if (opts.quote !== undefined) payload.userQuote = opts.quote
@@ -168,6 +169,7 @@ async function main() {
   if (opts.parent !== undefined) payload.parentId = opts.parent
   if (opts['depends-on'] !== undefined) payload.dependsOn = parseList(opts['depends-on'])
   if (opts['relates-to'] !== undefined) payload.relatesTo = parseList(opts['relates-to'])
+  if (opts['relation-notes'] !== undefined) payload.relationNotes = JSON.parse(opts['relation-notes'])
   if (opts.mode !== undefined) payload.mode = opts.mode
   if (opts.note !== undefined) payload.note = opts.note
   if (opts.reply !== undefined) payload.reply = opts.reply

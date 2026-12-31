@@ -12,6 +12,7 @@ import {
   SNAPSHOT_DETAILS,
   isGlobalWorkspaceId,
 } from '../schema.js'
+import { renderIntentTreeOutput } from './render-outline.js'
 
 function readSessionId(exec) {
   return exec?.agent?.session?.id ?? exec?.agent?.session?.header?.id ?? null
@@ -27,10 +28,6 @@ async function resolveWorkingDir(ctx, exec) {
   return exec?.agent?.session?.header?.cwd || process.cwd()
 }
 
-function renderJsonText(value) {
-  return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
-}
-
 export function registerIntentTreeTool(ctx, { service }) {
   if (!ctx.tools || typeof ctx.tools.register !== 'function') {
     return () => {}
@@ -39,7 +36,7 @@ export function registerIntentTreeTool(ctx, { service }) {
   const tool = {
     name: 'intent_tree',
     description:
-      'Unified workspace & global federated Intent Tree ledger tool — a living cognitive map, NOT a stone tablet. Supports single-workspace trees (default scope="workspace") AND the Federated Global Forest (scope="global" or workspace="__global__"): call scope="global" with action="snapshot"|"overview"|"read" to get the compact human-agent isomorphic global horizon across all workspaces + the ✦ 全局 ledger (matching global-view.json), or call scope="global" with mutation actions (create/triage/update/open/finish/etc.) to write global cross-repo intents & opens (with ws:<workspace>::<nodeId> cross-workspace links). When switching to a different intent topic or starting a multi-intent serial batch without user intervention, call action="claim" (alias "focus") with nodeIds=[...] and mode="replace"|"add"|"clear" — recorded to append-only activity.jsonl without bumping ledger revision (ordinary single-step turns or casual chats do not need it). Original userQuote facts are immutable, while physical structure (parentId) should be boldly refactored with wrap/merge/update. Built-in auto-archiving applies ONLY to "rule:completed" (已完成, matching roots whose entire subtree is accepted); unstarted debt and quiet trees stay visible on the main canvas (custom archive rule roots can be created explicitly via action="rule_root" op="upsert"). Snapshots returned to AI tools default to detail="horizon", which is 1-to-1 isomorphic with the user’s canvas fold state (.intent-tree/view.json): visibleTree[] mirrors expanded/collapsed branches, archiveRoots[] renders collapsed archive roots as 1 line and expanded ones with their children, plus urgent[] details and 1-line referencedAccepted foundations (pass detail="tiered" or detail="full" when explicitly needed). Use action="read" with nodeId/id (plus optional depth=1..2) to inspect any collapsed subtree, or ruleRootId to inspect an archive root without changing canvas view state. Use action="triage" on mixed messages to split open[] (exploratory ideas), active nodes[], and deferred debt[]. Other actions: snapshot, overview, read, claim (alias focus), rule_root, inbox, open, canon (read-only), create, assign, split, update, finish (requires verifiable disk file or completed inspectionId for agents), decide (user/Web-UI only), inspect, complete_inspect, handoff, promote_open, archive.',
+      'Unified workspace & global federated Intent Tree ledger tool — a living cognitive map, NOT a stone tablet. Supports single-workspace trees (default scope="workspace"), cross-workspace discovery/operations, AND the Federated Global Forest (scope="global" or workspace="__global__"): call action="list_workspaces" to discover all known workspaces (initialized & uninitialized, with workspaceId/title/path/counts) without creating any .intent-tree/ files; pass workspace (absolute path, path relative to your session cwd, unique workspaceId, directory name, or title) or workspaceId to inspect/mutate any workspace directly; read-only actions (snapshot/overview/read/inbox/canon) never create .intent-tree/ on disk and cleanly return initialized: false when empty. Call scope="global" with action="snapshot"|"overview"|"read" for the compact human-agent isomorphic global horizon across all workspaces + the ✦ 全局 ledger (matching global-view.json), or with mutation actions to write global cross-repo intents & opens (with ws:<workspace>::<nodeId> cross-workspace links; cross-workspace dependsOn blocks downstream nodes and finish validation until satisfied). When switching to a different intent topic or starting a multi-intent serial batch without user intervention, call action="claim" (alias "focus") with nodeIds=[...] and mode="replace"|"add"|"clear" — recorded to append-only activity.jsonl without bumping ledger revision (ordinary single-step turns or casual chats do not need it). Original userQuote facts are immutable, while physical structure (parentId) should be boldly refactored with wrap/merge/update. Built-in auto-archiving applies ONLY to "rule:completed" (已完成, matching roots whose entire subtree is accepted); unstarted debt and quiet trees stay visible on the main canvas (custom archive rule roots can be created explicitly via action="rule_root" op="upsert"). Snapshots returned to AI tools default to detail="horizon", which is 1-to-1 isomorphic with the user’s canvas fold state (.intent-tree/view.json): visibleTree[] mirrors expanded/collapsed branches, archiveRoots[] renders collapsed archive roots as 1 line and expanded ones with their children, plus urgent[] details and 1-line referencedAccepted foundations (pass detail="tiered" or detail="full" when explicitly needed). Use action="read" with nodeId/id (plus optional depth=1..2) to inspect any collapsed subtree, or ruleRootId to inspect an archive root without changing canvas view state. Use action="triage" on mixed messages to split open[] (exploratory ideas), active nodes[], and deferred debt[]. Other actions: list_workspaces, snapshot, overview, read, claim (alias focus), rule_root, inbox, open, canon (read-only), create, assign, split, update, finish (requires verifiable disk file in target workspace or caller cwd, or completed inspectionId for agents), decide (user/Web-UI only), inspect, complete_inspect, handoff, promote_open, archive.',
     parameters: {
       type: 'object',
       required: ['action'],
@@ -51,7 +48,11 @@ export function registerIntentTreeTool(ctx, { service }) {
         },
         workspace: {
           type: 'string',
-          description: 'Target workspace root path, or "__global__" for the global ledger (defaults to current session working directory).',
+          description: 'Target workspace: absolute path, path relative to current session cwd, workspaceId, unique directory name/title, or "__global__" for the global ledger (defaults to current session working directory).',
+        },
+        workspaceId: {
+          type: 'string',
+          description: 'Optional target workspace ID (from action="list_workspaces" or workspaceRegistry), resolved cleanly without needing the full path.',
         },
         scope: {
           type: 'string',
@@ -61,6 +62,11 @@ export function registerIntentTreeTool(ctx, { service }) {
           type: 'string',
           enum: [...SNAPSHOT_DETAILS],
           description: 'Snapshot projection detail level: "horizon" (default for AI tools: human-agent isomorphic visibleTree[] + archiveRoots[] matching .intent-tree/view.json + urgent[] details + local write neighborhood), "tiered" (flat hot/cold projection), or "full" (uncompressed snapshot).',
+        },
+        format: {
+          type: 'string',
+          enum: ['outline', 'json'],
+          description: 'Rendered tool output format: "outline" (default, crisp human-readable tree outline matching the Web UI canvas) or "json" (2-space indented JSON for automation/scripting).',
         },
         focusId: {
           type: 'string',
@@ -180,7 +186,12 @@ export function registerIntentTreeTool(ctx, { service }) {
         relatesTo: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Soft thematic cross-tree relation node IDs (deduped, non-blocking; freely connects related ideas across trees).',
+          description: 'Soft thematic cross-tree relation node IDs (deduped, non-blocking; freely connects related ideas, architectural tensions, and accepted foundations across trees).',
+        },
+        relationNotes: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          description: 'Optional short free-form notes (<=60 chars each) keyed by target node ID in relatesTo, e.g. {"N-xxx": "安全↔效率边界"}. Pass "" to clear a note.',
         },
         originSession: {
           type: 'string',
@@ -259,8 +270,8 @@ export function registerIntentTreeTool(ctx, { service }) {
         },
         kind: {
           type: 'string',
-          enum: ['task', 'decision'],
-          description: 'Node kind: "task" (default implementation slice) or "decision" (pure decision gate equivalent to decisionOnly=true).',
+          enum: ['task', 'decision', 'intent'],
+          description: 'Node kind: "task" (default implementation slice), "decision" (pure decision gate equivalent to decisionOnly=true), or "intent" (evergreen top-level intent / coarse architectural direction that never auto-collapses or pollutes active task counts).',
         },
         decisionQuestion: {
           type: 'string',
@@ -307,21 +318,24 @@ export function registerIntentTreeTool(ctx, { service }) {
           action: { type: 'string' },
         },
       },
-      render: (_args, value) => renderJsonText(value),
+      render: (args, value) => renderIntentTreeOutput(args, value),
     },
     async execute(args = {}, exec) {
       const sessionId = readSessionId(exec) || 'agent'
       const callId = typeof exec?.callId === 'string' && exec.callId.trim() ? exec.callId.trim() : null
       const cwd = await resolveWorkingDir(ctx, exec)
       const isGlobalScope = typeof args.scope === 'string' && args.scope.trim().toLowerCase() === 'global'
-      const resolvedWorkspace = isGlobalScope || isGlobalWorkspaceId(args.workspace)
+      const hasExplicitWorkspace = typeof args.workspace === 'string' && args.workspace.trim().length > 0
+      const hasExplicitWorkspaceId = typeof args.workspaceId === 'string' && args.workspaceId.trim().length > 0
+      const resolvedWorkspace = isGlobalScope || isGlobalWorkspaceId(args.workspace) || isGlobalWorkspaceId(args.workspaceId)
         ? GLOBAL_WORKSPACE_ID
-        : (args.workspace || cwd)
+        : (hasExplicitWorkspace ? args.workspace.trim() : (hasExplicitWorkspaceId ? undefined : cwd))
       return service.execute({
         ...args,
         detail: args.detail !== undefined ? args.detail : 'horizon',
-        workspace: resolvedWorkspace,
+        ...(resolvedWorkspace !== undefined ? { workspace: resolvedWorkspace } : { workspace: undefined }),
         cwd,
+        originCwd: cwd,
         actor: sessionId,
         sessionId,
         callId,

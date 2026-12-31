@@ -128,11 +128,11 @@
 > 严禁把尚未实现的演进构想写成已落地能力。
 
 ### 已落地并经实测验证
-- **意图树拆墙与结构自由度**：零外框/零三明治分区连续画布、收窄标签与舒展纵距、`relates_to` 软关联常态轻淡降噪与悬停/选中局部邻域聚焦、一等原子操作 `wrap` / `merge` / `relatesTo` / `anchor_open` / `originSession`、前端详情轻编辑（`/api/dsh-intent-tree.mutate`）、`npm run check && npm test` 18/18 过（含真实 DSH Schema 校验）。
+- **活的意图架构树承载（常驻架构层 × 轻短注 × 自动推导中间态与张力）**：支持 `kind="intent"`（独立 `counts.intent`、跳过 `allChildrenAccepted` 自动折叠与 `rule:completed` 误归档、诚实展示已沉淀与活跃数量而非 `4/4` 封顶错觉）、可选自由短注 `relationNotes`（≤60 字、无强制边分类枚举、画布常态隐藏仅聚焦显影）、纯拓扑推导 `tensions` 与 `liminalNodes`（暂未归类 / 跨方向拉扯中间态显式浮现），以及 `horizon`/大纲与 `catnest_gate.py` 锚定底座展示升级。
+- **意图树拆墙与结构自由度**：零外框/零三明治分区连续画布、收窄标签与舒展纵距、`relates_to` 软关联常态轻淡降噪与悬停/选中局部邻域聚焦、一等原子操作 `wrap` / `merge` / `relatesTo` / `anchor_open` / `originSession`、前端详情轻编辑（`/api/dsh-intent-tree.mutate`）。
 - **节点树纯树状实况投影**：`/root/work/projects/dsh-workspace-node-tree` 彻底移除放射星系，左→右零重叠 Tidy Tree + 悬停血缘链 + ContextOS `placements` 微节点展开 + 搜索飞镜头 + `mtime` 增量缓存。
-- **全局通透与双层全自动痛觉**：`/root/work/catnest/hooks/catnest_gate.py` 自动透传 `[INTENT-TREE-CONTEXT]` 并运行 5 类非阻断物理痛觉（含跨子代理黑盒透传与老板原话扇脸），59/59 单测通过；`/root/work/projects/dsh-awareness` 已支持工作区级 `autoStart: true`（默认 `false`，手动 `stop` 不复活），`/root/pvz/.dsh/awareness.md` 已开启 `autoStart: true`。
+- **全局通透与双层全自动痛觉**：`/root/work/catnest/hooks/catnest_gate.py` 自动透传 `[INTENT-TREE-CONTEXT]` 并运行 5 类非阻断物理痛觉（含跨子代理黑盒透传与老板原话扇脸）；`/root/work/projects/dsh-awareness` 已支持工作区级 `autoStart: true`（默认 `false`，手动 `stop` 不复活），`/root/pvz/.dsh/awareness.md` 已开启 `autoStart: true`。
 
 ### 原理已对齐、保持开放态按需演进
-1. **修补（Bug 漏斗）vs 构成（骨架）的轻量视觉分层与一键升格**：当前模型仍共用同级节点态，后续按实战痛感将短命修补折叠为挂靠在构成节点旁的轻量条目，修完沉底、撬动底层时一键升格。
-2. **中间态的“意愿小径”与关系短注**：后续按需支持 `relatesTo` 附带极短关系注解与冷想法视觉降温（变淡永不删除）。
-3. **意图树 × 节点树 × 痛觉实时叠加**：在意图树节点上直接只读叠加“当前活跃会话数、累计耗时与实时痛觉灯”，把客观运行态彻底从手工填表中剥离出来。
+1. **修补（Bug 漏斗）vs 构成（骨架）的轻量视觉分层与一键升格**：后续按实战痛感将短命修补折叠为挂靠在构成节点旁的轻量条目，修完沉底、撬动底层时一键升格。
+2. **意图树 × 节点树 × 痛觉实时叠加**：持续深化只读客观运行态叠加，减少手工填表。
